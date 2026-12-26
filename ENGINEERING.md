@@ -1,8 +1,24 @@
-# Liverpool v0.7 engineering review and bring-up
+# Liverpool v0.8 engineering review and bring-up
 
 This is a development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. The HAL, firmware and render paths need hardware validation before distribution as production software.
 
-## v0.7 desktop and game startup
+## v0.8 graphics and startup checks
+
+The shared WDDM overlay initializes the frame-copy mutex in LiverpoolGpuStartup before paging starts. The rectangle path rechecks closure after acquisition. native/test-frame-copy.c simulates a timeout while another caller waits. No change to the IOCTL ABI, register sequences, firmware checks or DWM routing. The Stage 8 gate now requires ps4gpu 1.0.10.0 or Pro 1.1.0.4. Previous WDDM installations retain Stage 0 recovery. Pro DWM still defaults to CPU composition.
+
+| Severity | Area | Location | Change or remaining risk | Expected gain |
+|---|---|---|---|---|
+| High | WDDM | native/family.py, liverpool_wddm.c | Eliminate first-use lock publication race | Prevent concurrent use of a partially initialized FAST_MUTEX |
+| High | OpenGL | native/gladius-gl.patch, stw_framebuffer and WGL target | Per-surface timing, bridge recovery and softpipe on failed GPU open | Avoid losing frames and exposing zero formats on a failed GPU open |
+| High | RADV | native/gladius-radv.patch, Win32 WSI | Separate fallback state by swapchain, defer GDI buffers, skip hosted composition setup | Avoid unused full-size copies and cross-window slowdowns |
+| High | D3D11 | src/DxProbe.h | Verify live WDDM, D0, FL11, adapter identity, DXVK and RADV before reporting PS4 success | Distinguish CPU fallback and failed hardware presentation |
+| Open | SDMA | LvpFrameCopyBatch | Coarse sleep granularity can extend timeouts. Outstanding DMA requires verified fencing before CPU fallback | TODO(HW-VERIFY) Trace fence completion, actual elapsed time, recovery and D0/D3 before changing timeout behavior |
+
+The panel launches isolated x64 children with a 20 second deadline. src/OpenGL.cs checks a GLSL 1.10 draw and two swaps. src/Vulkan.cpp checks the System32 loader and reads back a command buffer fill. This is separate from hosted DXVK, which supplies its own RADV route. The Vulkan probe does not present a swapchain. src/DxProbe.h checks a windowed swapchain and present counters. Drivers can accept presents without visible scanout. WARP and softpipe are explicit software comparisons. The optional software ZIP is never staged by either INF. Its private frontend identifies itself to the paired WGL DLL. PS4_GL_GDI=1 and LIBGL_ALWAYS_SOFTWARE=1 are temporary child-process choices for the Pro ICD.
+
+TODO(HW-VERIFY) Compare HDMI output, foreground and background window resizing, switch between two presenting apps, and test D3D11, Vulkan and OpenGL after sleep. Record results with the default profile and a trusted game build. Test normal, GDI and software launches independently. Compare CPU cost and dropped frames over the same time interval. No PS4 benchmarks are available.
+
+## Display timing and game startup
 
 The display-only DDI retains unspecified timing. The full WDDM driver keeps the existing 1080p firmware timing checks. PrimaryMode reads the active primary target, then the path, then DEVMODEW. Clone ambiguity and unknown rates are explicit. DWM counters sample desktop activity independently. No refresh override, new IOCTL, PCI ID or MMIO operation was added.
 
@@ -16,9 +32,9 @@ The source repository is the Liverpool Git checkout. The reference distribution 
 
 | Shipping project or input | Files and role |
 |---|---|
-| Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.9.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
+| Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.10.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
 | Pro 9924 | Gladius/9924/ps4dod.inf, ps4dod.sys 1.0.0.8. native/display.py, gladius.patch, gladius_probe.h, gladius_packets.h and gladius_sdma.h. |
-| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.3. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
+| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.4. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
 | Build and release | Liverpool.proj, Build.cmd, CMakeLists.txt, native/build.py, family.py, display.py, render.py, catalog.py, adl.cmd, radv.cmd, gl.cmd, kit.py, pro-kit.py, verify.ps1. The upstream list compiles 168 kernel translation units plus CRT per target. The display-only legacy and experimental build modes are outside these kits. |
 | Shared code | native/ps4_pixels.h, ps4_model.h, ps4_start.h, ps4gpu_ioctl.h and ps4_metrics.h. Firmware admission, start records, adapter counters and read contract. No new request queues or pool allocations in the kernel. |
 | User software | src/Panel.cs and Shell.cs for UI, Library.cs, Cache.cs, Metrics.cs, Tools.cs, Driver.cs and ConsoleDevice.cs. OpenGL.cs, Display.h, Gpu.cpp and Frames.h for DXGI, PDH, ETW and D3D11. Compact.cpp for the independent Win32 edition. Install.cs, Sign.ps1 and ps4gpu/set-stage.cmd and .ps1 handle privileged installation and stage changes. |

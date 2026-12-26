@@ -1,4 +1,4 @@
-"""Build the PS4 Pro-only distribution from the verified v0.7 driver binaries."""
+"""Build the PS4 Pro-only distribution from the verified v0.8 driver binaries."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.7.0-test.1.zip'
-output = root / 'Liverpool-PS4-Pro-ONLY-v0.7.0-pro.1.zip'
+source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.8.0-test.1.zip'
+output = root / 'Liverpool-PS4-Pro-ONLY-v0.8.0-pro.1.zip'
 
 
 
