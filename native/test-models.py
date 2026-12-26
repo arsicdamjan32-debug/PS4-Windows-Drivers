@@ -194,7 +194,11 @@ def extract(signature):
     extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
 sequence=pro_sequence
 (b/'engine-pro.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
-    extract('BOOLEAN LiverpoolEntryFullTable(')+extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
+    extract('BOOLEAN LiverpoolEntryFullTable(')+extract('static ULONG FullTableFollow(')+
+    extract('void Ps4CancelQueue(')+extract('void Ps4FinishQueue(')+extract('void LiverpoolStageRun('))
+assert 'FullTableFollow(requested, arm)' not in extract('void LiverpoolStagePrepare(').split('g_PendingArm = arm;')[0]
+probe=(b/'pro3d/source/liverpool.c').read_text()
+assert probe.index('probeStatus = LiverpoolProbe(')<probe.index('Ps4FinishQueue(Device,')<probe.index('LiverpoolStageRun(Device,')
 (b/'model-tests.c').write_text(program)
 clang=b/'llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe'
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c','-o','model-tests.exe'],cwd=b,check=True)

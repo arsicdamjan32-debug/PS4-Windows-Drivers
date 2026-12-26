@@ -71,9 +71,17 @@ static ULONG g_EntryArm,mockUnconfirmed;
 static NTSTATUS g_RequestStatus,openError,readError,trying=STATUS_OBJECT_NAME_NOT_FOUND,token=STATUS_OBJECT_NAME_NOT_FOUND;
 static BOOLEAN g_EntryFullTable;
 static int badReadback;
-#define GuardUnconfirmedStartCount() mockUnconfirmed
+#define LVP_PRO_UNCONFIRMED 4
+#define STATUS_GRAPHICS_INVALID_FREQUENCY -14
+static ULONG g_PendingArm,mockLevel=8,mockToken=123;
+static BOOLEAN g_EntryClear;
+static NTSTATUS countError;
+static NTSTATUS ReadRequest(BC250_DEVICE *dev,ULONG *level,ULONG *request){
+    *level=mockLevel;*request=mockToken;return 0;
+}
 #define DriverStateOpenData(k) (*(k)=1,openError)
 static NTSTATUS DriverStateRawNumber(int name,ULONG *value){
+    if(name==LVP_PRO_UNCONFIRMED){*value=mockUnconfirmed;return countError;}
     if(name==LVP_VALUE_TRYING)return trying;
     if(name==LVP_VALUE_TRYING_ARM)return token;
     *value=badReadback?0:arm;
@@ -97,6 +105,8 @@ int main(void){
 #ifdef PRO_QUEUE
     assert(step==9 && !code && LiverpoolEntryFullTable() && g_EntryArm==123);
     mockUnconfirmed=1; assert(!LiverpoolEntryFullTable());mockUnconfirmed=0;
+    countError=STATUS_OBJECT_NAME_NOT_FOUND;assert(!LiverpoolEntryFullTable() && !g_EntryArm);
+    countError=STATUS_DATA_ERROR;assert(!LiverpoolEntryFullTable());countError=-5;assert(!LiverpoolEntryFullTable());countError=0;
     trying=0;assert(!LiverpoolEntryFullTable());token=0;assert(!LiverpoolEntryFullTable());
     trying=STATUS_OBJECT_NAME_NOT_FOUND;assert(!LiverpoolEntryFullTable());
     arm=0; FullTableFollow(8,123);assert(!arm && g_QueueStatus==STATUS_INVALID_DEVICE_STATE);
@@ -108,6 +118,19 @@ int main(void){
     flushStatus=-7;FullTableFollow(8,123);assert(!arm && g_QueueStatus==-7);flushStatus=0;
     arm=123;FullTableFollow(8,125);assert(arm==123 && g_QueueStatus==STATUS_INVALID_DEVICE_STATE);
     g_RequestStatus=-8;Ps4ReportQueue(&dev);assert(step==12 && code==-8);g_RequestStatus=0;
+    arm=0;assert(!LiverpoolEntryFullTable() && g_EntryClear);
+    mockUnconfirmed=1;
+    for(int reason=0;reason<10;reason++){
+        const ULONG expected[]={10,13,14,11,12,12,12,12,12,9};
+        g_PendingArm=123;step=0;
+        mockUnconfirmed=reason==4?2:1;mockLevel=reason==5?0:8;mockToken=reason==6?124:123;
+        countError=reason==7?-5:0;
+        if(reason==8){Ps4CancelQueue(-1);Ps4ReportQueue(&dev);g_RequestStatus=0;}
+        Ps4FinishQueue(&dev,bar,reason==0?sizeof(page)-1:sizeof(page),reason!=1,reason!=2,reason!=3);
+        assert(!g_PendingArm && step==expected[reason] && (reason==9?arm==123 && !code:!arm && code<0));
+    }
+    assert(!LiverpoolEntryFullTable());mockUnconfirmed=0;assert(LiverpoolEntryFullTable());
+    puts("PASS Pro deferred queue, crash counter, cancelled or changed request, MSI, BAR, scanout and timing checks");
     puts("PASS Pro startup guard, partial and stale requests, rejected state reads and verified queue rollback");
 #else
     assert(step==0);

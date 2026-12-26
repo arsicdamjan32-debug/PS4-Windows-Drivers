@@ -32,7 +32,10 @@ def generate(root, src, folder):
         ('             (ULONG)levelStatus);', '             (ULONG)levelStatus);\n    return levelStatus;'),
         ('static BOOLEAN g_EntryFullTable;', '''static BOOLEAN g_EntryFullTable;
 static ULONG g_EntryArm;
-static NTSTATUS g_RequestStatus;'''),
+static NTSTATUS g_RequestStatus;
+static ULONG g_PendingArm;
+static BOOLEAN g_EntryClear;
+#define LVP_PRO_UNCONFIRMED L"UnconfirmedStarts"'''),
         ('    Ps4RecordEngine(Device,g_QueueAttempt ?', '''    if (!NT_SUCCESS(g_RequestStatus)) {
         Ps4RecordEngine(Device,12u,g_RequestStatus);
         return;
@@ -46,6 +49,17 @@ static NTSTATUS g_RequestStatus;'''),
     // Missing is different from unreadable. Incomplete crash records block activation.
     const BOOLEAN clean = levelStatus == STATUS_OBJECT_NAME_NOT_FOUND && tokenStatus == STATUS_OBJECT_NAME_NOT_FOUND;
     const BOOLEAN wanted = clean && NT_SUCCESS(armStatus) && arm && arm <= MAXLONG;'''),
+        ('''    const ULONG unconfirmed = GuardUnconfirmedStartCount();
+    g_EntryFullTable = wanted && LVP_FULL_TABLE_BUILT && unconfirmed == 0;''','''    // DriverEntry has a prepared state handle, but OpenData needs StartDevice.
+    // Only a confirmed previous desktop may select the full DDI table.
+    ULONG unconfirmed = 0;
+    const NTSTATUS countStatus = DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &unconfirmed);
+    g_EntryClear = clean && NT_SUCCESS(countStatus) && unconfirmed == 0;
+    g_EntryFullTable = wanted && LVP_FULL_TABLE_BUILT && g_EntryClear;
+    if (wanted && !NT_SUCCESS(countStatus))
+        GuardLog("gladius: entry: guard count unavailable 0x%08X", (ULONG)countStatus);'''),
+        ('wanted ? "full table armed, but not built into this image: display-only table"',
+         'wanted ? "full table blocked by guard or build: display-only table"'),
         ('    if (wanted && unconfirmed != 0)','    g_EntryArm = g_EntryFullTable ? arm : 0;\n    if (wanted && unconfirmed != 0)'),
         ('''    if (!NT_SUCCESS(DriverStateOpenData(&key))) return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
     status = ReadValue(key, LVP_VALUE_FULL_ARM, &armed);
@@ -86,14 +100,68 @@ static NTSTATUS g_RequestStatus;'''),
         }
         g_QueueStatus = status;'''),
         ('level 8 requested: full table armed for the next driver load','level 8 request: queue result'),
-        ('    ReadRequest(Device, &requested, &arm);','''    g_RequestStatus = ReadRequest(Device, &requested, &arm);
+        ('''    // A full-table load must bring the engines up whatever is requested now (the table cannot fall back to stage 0),
+    // and the request is followed for the next load: a level below 8 disarms the table there.
+    if (g_EntryFullTable) {
+        if (requested != LVP_STAGE_FULL_TABLE) {
+            (void)FullTableFollow(requested, arm);
+            GuardLog("liverpool: stage: full table loaded but level %lu requested: engines up for this load, the next "
+                     "load is display-only", requested);
+        }
+        requested = LVP_STAGE_FULL_TABLE;
+    } else requested = FullTableFollow(requested, arm);''','''    // Keep Stage 8 private until the read-only probe and durable start count succeed.
+    if (!g_EntryFullTable && requested == LVP_STAGE_FULL_TABLE) {
+        g_PendingArm = arm;
+        requested = 0;
+    } else if (!g_EntryFullTable) requested = FullTableFollow(requested, arm);'''),
+        ('    return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;\n}', '''    return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
+}
+
+void Ps4CancelQueue(NTSTATUS Reason)
+{
+    g_PendingArm = 0;
+    g_RequestStatus = Reason;
+}
+
+// A rejected preflight must leave the inherited desktop usable. Report the
+// exact failing check without programming the GPU or changing the request.
+void Ps4FinishQueue(BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG Bytes,
+                    BOOLEAN Message, BOOLEAN Surface, BOOLEAN Timing)
+{
+    ULONG starts = 0, level = 0, token = 0;
+    const ULONG pending = g_PendingArm;
+    NTSTATUS status;
+    if (!pending) return;
+    g_PendingArm = 0;
+    status = DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &starts);
+    if (NT_SUCCESS(status) && (!g_EntryClear || starts != 1)) status = STATUS_INVALID_DEVICE_STATE;
+    if (NT_SUCCESS(status)) status = ReadRequest(Device, &level, &token);
+    if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending)) status = STATUS_INVALID_DEVICE_STATE;
+    if (!NT_SUCCESS(status)) Ps4RecordEngine(Device,12,status);
+    else if (!Bar.QuadPart || Bytes < LVP_MMIO_MIN_BYTES) Ps4RecordEngine(Device,10,STATUS_DEVICE_CONFIGURATION_ERROR);
+    else if (!Message) Ps4RecordEngine(Device,13,STATUS_DEVICE_CONFIGURATION_ERROR);
+    else if (!Surface) Ps4RecordEngine(Device,14,STATUS_DEVICE_CONFIGURATION_ERROR);
+    else if (!Timing) Ps4RecordEngine(Device,11,STATUS_GRAPHICS_INVALID_FREQUENCY);
+    else {
+        (void)FullTableFollow(level, token);
+        Ps4ReportQueue(Device);
+    }
+}'''),
+        ('    ReadRequest(Device, &requested, &arm);','''    g_PendingArm = 0;
+    g_RequestStatus = ReadRequest(Device, &requested, &arm);
     if (!NT_SUCCESS(g_RequestStatus)) return;
     // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.
     if (g_EntryFullTable && (requested != LVP_STAGE_FULL_TABLE || arm != g_EntryArm)) {
         g_RequestStatus = STATUS_INVALID_DEVICE_STATE;
         return;
     }'''))
-    edit('liverpool.c', ('    Ps4ReportQueue(Device);','''    Ps4ReportQueue(Device);
+    edit('liverpool.c',
+         ('extern void Ps4ReportQueue(BC250_DEVICE*);','''extern void Ps4ReportQueue(BC250_DEVICE*);
+extern void Ps4CancelQueue(NTSTATUS);
+extern void Ps4FinishQueue(BC250_DEVICE*, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, BOOLEAN);'''),
+         ('        GuardStage(StageRefusedByGuard);','''        Ps4CancelQueue(status);
+        GuardStage(StageRefusedByGuard);'''),
+         ('    Ps4ReportQueue(Device);','''    Ps4ReportQueue(Device);
     if (LiverpoolFullTable() && (!Device->LiverpoolHw || !((LVP_HW*)Device->LiverpoolHw)->Level)) {
         status = STATUS_INVALID_DEVICE_STATE;
         goto failed;
@@ -104,8 +172,11 @@ static NTSTATUS g_RequestStatus;'''),
     edit('liverpool.c',('!Ps4Liverpool(Device->PciId)','Device->PciId != 0x99241002u'),
          ('unexpected device, expected Fat or Slim','expected PS4 Pro 1002:9924'),
          ('    LiverpoolStageRun(Device, bar, barBytes, message);','''    // Never start a Pro engine on a guessed framebuffer or line interrupt.
-    if (message && scanout.Width && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
-        Device->Post.Width, Device->Post.Height, Device->Post.Pitch, scanout.Pitch)) {
+    const BOOLEAN surfaceOk = scanout.Width && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
+        Device->Post.Width, Device->Post.Height, Device->Post.Pitch, scanout.Pitch);
+    Ps4FinishQueue(Device, bar, barBytes, message, surfaceOk,
+                   (BOOLEAN)Ps4FullTiming(Device->Post.Width, Device->Post.Height, g_CrtcHTotal, g_CrtcVTotal));
+    if (message && surfaceOk) {
         LiverpoolStageRun(Device, bar, barBytes, message);
     } else if (Device->LiverpoolHw && ((LVP_HW*)Device->LiverpoolHw)->Level) {
         Ps4RecordEngine(Device,1,STATUS_DEVICE_CONFIGURATION_ERROR);
