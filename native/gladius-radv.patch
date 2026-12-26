@@ -56,3 +56,442 @@
                 ws->gpu_info.family == CHIP_LIVERPOOL ? "AMD Liverpool (PlayStation 4)" : "AMD BC-250");
     } else if (!NT_SUCCESS(status)) {
        amdgpu_wddm_log("Can't query marketing name\n");
+--- a/src/amd/vulkan/radv_wsi.c
++++ b/src/amd/vulkan/radv_wsi.c
+@@ -98,6 +98,13 @@
+    const struct radv_instance *instance = radv_physical_device_instance(pdev);
+ 
+    bool sw = false;
++#ifdef _WIN32
++   /* The PS4 WDDM winsys uses a linear image and a D3D11 bridge, never a
++    * D3D12 queue. Select that WSI path before common init tries creating
++    * a DXGI factory and DComp device inside the hosted D3D11 renderer.
++    * This does not change RADV rendering or skip the image-ready fence. */
++   sw = pdev->info.family == CHIP_LIVERPOOL;
++#endif
+ 
+    VkResult result =
+       wsi_device_init(&pdev->wsi_device, radv_physical_device_to_handle(pdev), radv_wsi_proc_addr, &instance->vk.alloc,
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -29,6 +29,7 @@
+ #include "util/cnd_monotonic.h"
+ #include "util/timespec.h"
+ #include "util/u_thread.h"
++#include "util/u_atomic.h"
+ #include "vk_format.h"
+ #include "vk_instance.h"
+ #include "vk_physical_device.h"
+@@ -50,19 +51,28 @@
+ 
+ struct wsi_win32;
+ 
+-/* PS4_WSI_TIMING=1: every WSI entry that took 100 ms or more, and the first 12 of each, on stderr. */
++/* No timer calls, environment scans or diagnostic writes on the default path. */
++static bool
++wsi_win32_timing_enabled(void)
++{
++   static const bool enabled = [] {
++      const char *value = getenv("PS4_WSI_TIMING");
++      return value && value[0] == '1';
++   }();
++   return enabled;
++}
++
+ struct wsi_win32_timed {
+    const char *what;
+    ULONGLONG t0;
+-   wsi_win32_timed(const char *w) : what(w), t0(GetTickCount64()) {}
++   wsi_win32_timed(const char *w) : what(w), t0(wsi_win32_timing_enabled() ? GetTickCount64() : 0) {}
+    ~wsi_win32_timed()
+    {
+-      static int on = -1;
+-      static unsigned count;
+-      if (on < 0)
+-         on = getenv("PS4_WSI_TIMING") != NULL;
++      static LONG count;
++      if (!t0)
++         return;
+       const ULONGLONG ms = GetTickCount64() - t0;
+-      if (on && (ms >= 100 || count++ < 36))
++      if (ms >= 100 || InterlockedIncrement(&count) <= 36)
+          fprintf(stderr, "wsi: [%llu] %s: %llu ms\n", t0 % 100000, what, ms);
+    }
+ };
+@@ -133,6 +143,7 @@
+    HWND wnd;
+    VkFormat format;
+    bool retired;
++   uint64_t bridge_retry_ms; /* Zero until a bridge failure on this swapchain. */
+    ID3D12Fence              **d3d12_blit_fences;
+    struct wsi_win32_image     images[0];
+ };
+@@ -805,26 +816,37 @@
+    chain->wnd = win32_surface->hwnd;
+    image->chain = chain;
+ 
+-   if (chain->dxgi)
++   return VK_SUCCESS;
++}
++
++/* Allocate GDI storage only on fallback. A successful D3D bridge needs no
++ * extra 32-bit DIB per swapchain image (about 8 MiB each at 1080p). */
++static VkResult
++wsi_win32_ensure_dib(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
++{
++   if (image->sw.bmp)
+       return VK_SUCCESS;
+ 
+-   BITMAPINFO info = { 0 };
++   BITMAPINFO info = {};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+-   info.bmiHeader.biWidth = create_info->imageExtent.width;
+-   info.bmiHeader.biHeight = -(LONG)create_info->imageExtent.height;
++   info.bmiHeader.biWidth = chain->extent.width;
++   info.bmiHeader.biHeight = -(LONG)chain->extent.height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+ 
+-   image->sw.bmp = CreateDIBSection(NULL, &info, DIB_RGB_COLORS,
+-                                    &image->sw.ppvBits, NULL, 0);
+-   if (!image->sw.bmp || !image->sw.ppvBits)
++   void *bits = NULL;
++   BITMAP header;
++   HBITMAP bmp = CreateDIBSection(NULL, &info, DIB_RGB_COLORS, &bits, NULL, 0);
++   if (!bmp || !bits || GetObject(bmp, sizeof(header), &header) != sizeof(header) ||
++       header.bmWidthBytes <= 0 || (uint32_t)header.bmWidthBytes / 4 < chain->extent.width) {
++      if (bmp)
++         DeleteObject(bmp);
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+-   BITMAP header;
+-   if (GetObject(image->sw.bmp, sizeof(header), &header) != sizeof(header))
+-      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++   image->sw.bmp = bmp;
++   image->sw.ppvBits = bits;
+    image->sw.bmp_row_pitch = header.bmWidthBytes;
+-
+    return VK_SUCCESS;
+ }
+ 
+@@ -1073,9 +1095,15 @@
+  */
+ static VkResult
+ wsi_win32_complete_present(struct wsi_win32_swapchain *chain,
+-                           uint64_t present_id, VkResult result)
+-{
++                           uint64_t present_id, VkResult result, struct wsi_win32_image *released = NULL)
++{
++   /* Publish the image and status together so acquire cannot observe an idle
++    * image with the previous success status after a failed presentation. */
+    mtx_lock(&chain->acquire_mutex);
++   if (chain->status == VK_ERROR_DEVICE_LOST)
++      result = VK_ERROR_DEVICE_LOST;
++   if (released && result != VK_ERROR_DEVICE_LOST)
++      released->state = WSI_IMAGE_IDLE;
+    chain->status = result;
+    if (result == VK_SUCCESS && present_id > chain->completed_present_id)
+       chain->completed_present_id = present_id;
+@@ -1138,50 +1166,66 @@
+ typedef long (*wsi_win32_bridge_fn)(void *, unsigned long long, unsigned, unsigned, unsigned, unsigned, unsigned);
+ 
+ static wsi_win32_bridge_fn
++wsi_win32_find_bridge(void)
++{
++   const char *setting = getenv("PS4_WSI_BRIDGE");
++   if (setting && setting[0] == '0')
++      return NULL;
++
++   /* Only use the sibling UMD from this driver package. A basename lookup
++    * can return a different adapter's module without taking a reference. */
++#ifdef _WIN64
++   static const wchar_t name[] = L"bc250d3d_radeonsi.dll";
++#else
++   static const wchar_t name[] = L"bc250d3d_radeonsi32.dll";
++#endif
++   HMODULE self = NULL;
++   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                           (LPCWSTR)(void *)&wsi_win32_find_bridge, &self))
++      return NULL;
++   const DWORD capacity = 32768;
++   wchar_t *path = (wchar_t *)malloc(capacity * sizeof(wchar_t));
++   if (!path)
++      return NULL;
++   HMODULE umd = NULL;
++   DWORD length = GetModuleFileNameW(self, path, capacity);
++   if (length && length < capacity) {
++      wchar_t *slash = wcsrchr(path, L'\\');
++      if (slash && (slash + 1 - path) + ARRAY_SIZE(name) <= capacity) {
++         memcpy(slash + 1, name, sizeof(name));
++         umd = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++      }
++   }
++   free(path);
++   /* WindowBridgePresentLinear starts a process-lifetime presentation worker.
++    * Retain its code while the worker and cached entry point may run. */
++   wsi_win32_bridge_fn fn = umd ? (wsi_win32_bridge_fn)(void *)GetProcAddress(umd, "WindowBridgePresentLinear") : NULL;
++   if (umd && !fn)
++      FreeLibrary(umd);
++   if (wsi_win32_timing_enabled())
++      fprintf(stderr, "wsi: window bridge %s\n", fn ? "found" : "not available");
++   return fn;
++}
++
++static wsi_win32_bridge_fn
+ wsi_win32_bridge(void)
+ {
+-   static wsi_win32_bridge_fn fn;
+-   static bool tried;
+-   if (tried)
+-      return fn;
+-   tried = true;
+-   if (getenv("PS4_WSI_BRIDGE") && getenv("PS4_WSI_BRIDGE")[0] == '0')
+-      return NULL;
+-   /* The driver DLL next to this one (the driver store holds both; the D3D runtime loads the same file from
+-    * there, so the process has one copy of it), else one that is already in the process. */
+-#ifdef _WIN64
+-#define PS4_UMD_DLL "bc250d3d_radeonsi.dll"
+-#else
+-#define PS4_UMD_DLL "bc250d3d_radeonsi32.dll" /* the UMD of 32-bit processes (UserModeDriverNameWow) */
+-#endif
+-   HMODULE umd = GetModuleHandleA(PS4_UMD_DLL);
+-   if (!umd) {
+-      char path[MAX_PATH + 32];
+-      HMODULE self = NULL;
+-      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+-                             (LPCSTR)(void *)&wsi_win32_bridge, &self) &&
+-          GetModuleFileNameA(self, path, MAX_PATH)) {
+-         char *slash = strrchr(path, '\\');
+-         if (slash) {
+-            strcpy(slash + 1, PS4_UMD_DLL);
+-            umd = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+-         }
+-      }
+-   }
+-   fn = umd ? (wsi_win32_bridge_fn)(void *)GetProcAddress(umd, "WindowBridgePresentLinear") : NULL;
+-   fprintf(stderr, "wsi: window bridge %s\n", fn ? "found: presents stay on the GPU" : "not available: CPU presents");
++   /* C++11 local initialisation publishes the pointer once across presenters. */
++   static const wsi_win32_bridge_fn fn = wsi_win32_find_bridge();
+    return fn;
+ }
+ 
+-static bool
+-wsi_win32_present_by_bridge(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
++static VkResult
++wsi_win32_present_by_bridge(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image,
++                            wsi_win32_bridge_fn bridge)
+ {
+    const struct wsi_device *wsi = chain->wsi->wsi;
+-   static bool failed;
+    unsigned format;
+-
+-   if (failed || !wsi->win32.get_memory_va)
+-      return false;
++   if (!bridge || !wsi->win32.get_memory_va)
++      return VK_NOT_READY;
++   const uint64_t retry = p_atomic_read(&chain->bridge_retry_ms);
++   if (retry && GetTickCount64() < retry)
++      return VK_NOT_READY;
+    switch (chain->format) {
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+@@ -1192,87 +1236,46 @@
+       format = 1;
+       break;
+    default:
+-      return false;
+-   }
+-   const ULONGLONG l0 = GetTickCount64();
+-   wsi_win32_bridge_fn bridge = wsi_win32_bridge();
+-   if (getenv("PS4_WSI_TIMING") && GetTickCount64() - l0 >= 100)
+-      fprintf(stderr, "wsi: finding the bridge took %llu ms\n", GetTickCount64() - l0);
+-   if (!bridge)
+-      return false;
++      return VK_NOT_READY;
++   }
+    /* The memory that cpu_map maps: the blit buffer when the image is copied into one, else the image's own. */
+    VkDeviceMemory memory = image->base.blit.memory != VK_NULL_HANDLE ? image->base.blit.memory : image->base.memory;
+    const uint64_t va = wsi->win32.get_memory_va(chain->base.device, memory);
+    if (!va)
+-      return false;
+-   static ULONGLONG last_present;
+-   static unsigned presents;
+-   const ULONGLONG b0 = GetTickCount64();
++      return VK_NOT_READY;
++   /* Pace once in queue_present after either transport, with error reporting. */
+    const long hr = bridge(chain->wnd, va, chain->extent.width, chain->extent.height, image->base.row_pitches[0],
+-                          format, chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 0);
+-   if (getenv("PS4_WSI_TIMING") && presents++ < 8)
+-      fprintf(stderr, "wsi: bridge present %u: %llu ms since the last one returned, %llu ms in the bridge\n", presents,
+-              last_present ? b0 - last_present : 0ull, GetTickCount64() - b0);
+-   last_present = GetTickCount64();
++                          format, 0);
++   /* A hung D3D copy may still reference the image. Do not read it back,
++    * return it to acquire, or let a later success revive the lost chain. */
++   if (hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
++      return VK_ERROR_DEVICE_LOST;
+    if (hr < 0) {
+-      failed = true;
+-      fprintf(stderr, "wsi: window bridge present %08lx: CPU presents from now on\n", (unsigned long)hr);
+-      return false;
+-   }
+-   return true;
+-}
+-
+-static VkResult
+-wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
+-                        uint32_t image_index,
+-                        uint64_t present_id,
+-                        const VkPresentRegionKHR *damage)
+-{
+-   wsi_win32_timed timed("queue_present");
+-   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *) drv_chain;
+-   assert(image_index < chain->base.image_count);
+-   struct wsi_win32_image *image = &chain->images[image_index];
+-
+-   assert(image->state == WSI_IMAGE_DRAWING);
+-
+-   if (chain->dxgi) {
+-      VkResult result = wsi_win32_queue_present_dxgi(chain, image, damage);
+-      if (result == VK_SUCCESS && present_id && FAILED(DwmFlush()))
+-         result = VK_ERROR_SURFACE_LOST_KHR;
+-      return wsi_win32_complete_present(chain, present_id, result);
+-   }
+-
+-   RECT rect;
+-   VkResult result = VK_SUCCESS;
+-   if (!GetClientRect(chain->wnd, &rect))
+-      result = VK_ERROR_SURFACE_LOST_KHR;
+-   else if ((uint32_t)(rect.right - rect.left) != chain->extent.width ||
+-            (uint32_t)(rect.bottom - rect.top) != chain->extent.height)
+-      result = VK_ERROR_OUT_OF_DATE_KHR;
+-   if (result != VK_SUCCESS) {
+-      wsi_win32_set_image_idle(chain, image);
+-      return wsi_win32_complete_present(chain, present_id, result);
+-   }
+-
+-   {
+-      const ULONGLONG q0 = GetTickCount64();
+-      const bool bridged = wsi_win32_present_by_bridge(chain, image);
+-      const ULONGLONG q1 = GetTickCount64();
+-      if (bridged) {
+-         wsi_win32_set_image_idle(chain, image);
+-         const ULONGLONG q2 = GetTickCount64();
+-         VkResult r = wsi_win32_complete_present(chain, present_id, VK_SUCCESS);
+-         if (getenv("PS4_WSI_TIMING") && GetTickCount64() - q0 >= 100)
+-            fprintf(stderr, "wsi: queue_present steps: client rect %llu, bridge %llu, idle %llu, complete %llu ms\n",
+-                    q0 - timed.t0, q1 - q0, q2 - q1, GetTickCount64() - q2);
+-         return r;
+-      }
+-   }
+-
++      /* An occluded or resizing window must not permanently disable the GPU
++       * path for unrelated windows. Bound retries for persistent failures. */
++      p_atomic_set(&chain->bridge_retry_ms, GetTickCount64() + 1000);
++      if (wsi_win32_timing_enabled())
++         fprintf(stderr, "wsi: bridge present %08lx, retry after 1 s\n", (unsigned long)hr);
++      return VK_NOT_READY;
++   }
++   if (retry)
++      p_atomic_set(&chain->bridge_retry_ms, 0);
++   return VK_SUCCESS;
++}
++
++static void
++wsi_win32_copy_to_dib(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
++{
+    const uint8_t *ptr = (const uint8_t *)image->base.cpu_map;
+    uint8_t *dptr = (uint8_t *)image->sw.ppvBits;
++   const size_t bytes = (size_t)chain->extent.width * 4;
++   const bool rgba = chain->format == VK_FORMAT_R8G8B8A8_UNORM || chain->format == VK_FORMAT_R8G8B8A8_SRGB;
++   if (!rgba && bytes == image->base.row_pitches[0] && bytes == (size_t)image->sw.bmp_row_pitch) {
++      memcpy(dptr, ptr, bytes * chain->extent.height);
++      return;
++   }
+    for (unsigned h = 0; h < chain->extent.height; h++) {
+-      if (chain->format == VK_FORMAT_R8G8B8A8_UNORM) {
++      if (rgba) {
+          for (unsigned x = 0; x < chain->extent.width; x++) {
+             dptr[x * 4 + 0] = ptr[x * 4 + 2];
+             dptr[x * 4 + 1] = ptr[x * 4 + 1];
+@@ -1280,11 +1283,20 @@
+             dptr[x * 4 + 3] = ptr[x * 4 + 3];
+          }
+       } else {
+-         memcpy(dptr, ptr, chain->extent.width * 4);
++         memcpy(dptr, ptr, bytes);
+       }
+       dptr += image->sw.bmp_row_pitch;
+       ptr += image->base.row_pitches[0];
+    }
++}
++
++static VkResult
++wsi_win32_present_gdi(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
++{
++   VkResult result = wsi_win32_ensure_dib(chain, image);
++   if (result != VK_SUCCESS)
++      return result;
++   wsi_win32_copy_to_dib(chain, image);
+ 
+    HDC window_dc = GetDC(chain->wnd);
+    HDC memory_dc = window_dc ? CreateCompatibleDC(window_dc) : NULL;
+@@ -1302,11 +1314,53 @@
+       DeleteDC(memory_dc);
+    if (window_dc)
+       ReleaseDC(chain->wnd, window_dc);
+-   if (result == VK_SUCCESS && FAILED(DwmFlush()))
++   return result;
++}
++
++static VkResult
++wsi_win32_queue_present(struct wsi_swapchain *drv_chain,
++                        uint32_t image_index,
++                        uint64_t present_id,
++                        const VkPresentRegionKHR *damage)
++{
++   wsi_win32_timed timed("queue_present");
++   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *) drv_chain;
++   assert(image_index < chain->base.image_count);
++   struct wsi_win32_image *image = &chain->images[image_index];
++
++   assert(image->state == WSI_IMAGE_DRAWING);
++
++   if (chain->dxgi) {
++      VkResult result = wsi_win32_queue_present_dxgi(chain, image, damage);
++      if (result == VK_SUCCESS && present_id && FAILED(DwmFlush()))
++         result = VK_ERROR_SURFACE_LOST_KHR;
++      return wsi_win32_complete_present(chain, present_id, result);
++   }
++
++   RECT rect;
++   VkResult result = VK_SUCCESS;
++   if (!GetClientRect(chain->wnd, &rect))
+       result = VK_ERROR_SURFACE_LOST_KHR;
+-
+-   wsi_win32_set_image_idle(chain, image);
+-   return wsi_win32_complete_present(chain, present_id, result);
++   else if ((uint32_t)(rect.right - rect.left) != chain->extent.width ||
++            (uint32_t)(rect.bottom - rect.top) != chain->extent.height)
++      result = VK_ERROR_OUT_OF_DATE_KHR;
++   if (result == VK_SUCCESS) {
++      const size_t row_bytes = (size_t)chain->extent.width * 4;
++      const uint64_t extent = (uint64_t)image->base.row_pitches[0] * (chain->extent.height - 1) + row_bytes;
++      if (!image->base.cpu_map || !row_bytes || !chain->extent.height ||
++          row_bytes > image->base.row_pitches[0] || extent > image->base.sizes[0]) {
++         result = VK_ERROR_SURFACE_LOST_KHR;
++      } else {
++         result = chain->wsi->wsi->win32.get_memory_va ?
++            wsi_win32_present_by_bridge(chain, image, wsi_win32_bridge()) : VK_NOT_READY;
++         if (result == VK_NOT_READY)
++            result = wsi_win32_present_gdi(chain, image);
++      }
++      if (result == VK_SUCCESS && (present_id || chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR) &&
++          FAILED(DwmFlush()))
++         result = VK_ERROR_SURFACE_LOST_KHR;
++   }
++   return wsi_win32_complete_present(chain, present_id, result, image);
+ }
+ 
+ static VkResult

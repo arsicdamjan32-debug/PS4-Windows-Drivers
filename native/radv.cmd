@@ -13,4 +13,4 @@ set "CXXFLAGS=%CFLAGS%"
 if not exist bin64\build.ninja meson setup bin64 mesa --wrap-mode=nodownload -Dbuildtype=release -Db_ndebug=true -Dforce_fallback_for=zlib -Dllvm=disabled -Damd-use-llvm=false -Dvulkan-drivers=amd -Dgallium-drivers= -Db_vscrt=mt -Ddefault_library=static -Dplatforms=windows -Dvideo-codecs= -Degl=disabled -Dglx=disabled -Dzstd=disabled -Dshared-glapi=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dbuild-tests=false || exit /b 1
 ninja -C bin64 -j 4 src/amd/vulkan/vulkan_radeon.dll src/amd/vulkan/radeon_icd.x86_64.json || exit /b 1
 cd bin64 || exit /b 1
-python.exe ../../../native/test-radv.py
+python.exe ../../../native/test-radv.py --wsi
