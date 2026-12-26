@@ -2,9 +2,17 @@
 
 This is a development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. The HAL, firmware and render paths need hardware validation before distribution as production software.
 
+## v0.8.2 Pro startup and game testing
+
+The panel and the stage script use the same lock and verify the saved values. The driver key now contains optional Ps4GpuRequestTime and Ps4GpuResetTime (UTC FILETIME, QWORD) and Ps4GpuRequestArm (DWORD). These are evidence for the panel. Only the kernel may queue full WDDM. The driver reads the active generation's UnconfirmedStarts through the prepared handle at DriverEntry. Full entry requires a valid zero count, a valid arm and no partial or complete attempt record. The first display-only boot rechecks the request and a durable count of one after probing the inherited surface. It publishes and reads back the arm only when the existing BAR, interrupt, POST and timing checks pass. No new hardware access or IOCTL is required.
+
+The existing 24-byte engine record now reports Pro request or guard failures at step 12, missing message interrupts at 13 and incompatible POST or scanout at 14. Steps 10 and 11 cover BAR and timing. Export the NTSTATUS, boot times and hardware resources before returning to Stage 0. TODO(HW-VERIFY) Compare the actual Pro translated interrupt descriptors, BAR5 range, POST geometry and read-only CRTC totals with the 42EDK II handoff and capture the first failing stage over KD. No physical test has confirmed full WDDM, game performance or a fix for an access violation.
+
+The optional CPU OpenGL comparison uses the same two x64 libraries as the isolated test. Check game creates an undo receipt in the game folder. No system loader, ICD registration or graphics override is installed by that comparison. Undo the comparison before testing the hardware ICD.
+
 ## v0.8 graphics and startup checks
 
-The shared WDDM overlay initializes the frame-copy mutex in LiverpoolGpuStartup before paging starts. The rectangle path rechecks closure after acquisition. native/test-frame-copy.c simulates a timeout while another caller waits. No change to the IOCTL ABI, register sequences, firmware checks or DWM routing. The Stage 8 gate now requires ps4gpu 1.0.10.0 or Pro 1.1.0.4. Previous WDDM installations retain Stage 0 recovery. Pro DWM still defaults to CPU composition.
+The shared WDDM overlay initializes the frame-copy mutex in LiverpoolGpuStartup before paging starts. The rectangle path rechecks closure after acquisition. native/test-frame-copy.c simulates a timeout while another caller waits. No change to the IOCTL ABI, register sequences, firmware checks or DWM routing. The Stage 8 gate now requires ps4gpu 1.0.10.0 or Pro 1.1.0.5. Previous WDDM installations retain Stage 0 recovery. Pro DWM still defaults to CPU composition.
 
 | Severity | Area | Location | Change or remaining risk | Expected gain |
 |---|---|---|---|---|
@@ -34,7 +42,7 @@ The source repository is the Liverpool Git checkout. The reference distribution 
 |---|---|
 | Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.10.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
 | Pro 9924 | Gladius/9924/ps4dod.inf, ps4dod.sys 1.0.0.8. native/display.py, gladius.patch, gladius_probe.h, gladius_packets.h and gladius_sdma.h. |
-| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.4. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
+| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.5. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
 | Build and release | Liverpool.proj, Build.cmd, CMakeLists.txt, native/build.py, family.py, display.py, render.py, catalog.py, adl.cmd, radv.cmd, gl.cmd, kit.py, pro-kit.py, verify.ps1. The upstream list compiles 168 kernel translation units plus CRT per target. The display-only legacy and experimental build modes are outside these kits. |
 | Shared code | native/ps4_pixels.h, ps4_model.h, ps4_start.h, ps4gpu_ioctl.h and ps4_metrics.h. Firmware admission, start records, adapter counters and read contract. No new request queues or pool allocations in the kernel. |
 | User software | src/Panel.cs and Shell.cs for UI, Library.cs, Cache.cs, Metrics.cs, Tools.cs, Driver.cs and ConsoleDevice.cs. OpenGL.cs, Display.h, Gpu.cpp and Frames.h for DXGI, PDH, ETW and D3D11. Compact.cpp for the independent Win32 edition. Install.cs, Sign.ps1 and ps4gpu/set-stage.cmd and .ps1 handle privileged installation and stage changes. |

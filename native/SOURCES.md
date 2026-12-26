@@ -1,6 +1,6 @@
 # Local Windows build inputs
 
-## PS4 Pro only edition v0.8.1-pro.1
+## PS4 Pro only edition v0.8.2-pro.1
 
 Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
 
@@ -62,7 +62,7 @@ The result includes ps4gpu_gl.dll and bc250d3d_radeonsi.dll under build/gl7/out6
 
 Build.cmd and CMake require the Vulkan headers at build/mesa-pro/mesa/include. The Windows loader is resolved dynamically for standalone Vulkan. The panel self-test uses a development machine with OpenGL 2.0 or newer, a Vulkan-capable GPU and x64 system loader, D3D11 FL11 and WARP. Hardware checks reject an unrelated PC GPU when running in PS4 mode.
 
-After Build.cmd and the Pro WDDM build, run build/python/python.exe native/compat.py for Liverpool-Software-OpenGL-x64-v0.8.1.zip. It verifies the WGL binary against the Pro package and runs both extracted SoftGL tests. No installation is performed.
+After Build.cmd and the Pro WDDM build, run build/python/python.exe native/compat.py for Liverpool-Software-OpenGL-x64-v0.8.2.zip. It verifies the WGL binary against the Pro package and runs both extracted SoftGL tests. No installation is performed.
 
 ## Private test runtimes
 
@@ -111,6 +111,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.8.1-test.1.zip.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.8.2-test.1.zip. The Pro-only ZIP filters the embedded manifest to the two 9924 drivers. Run native/test-stage-plan.ps1 -ProKit with its extracted path. Check both panels and the isolated CPU renderer from their extracted folders.
 
-The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks both WDDM variants for identical stage sequencing, exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.
+The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks the shared engine sequence and the Pro preflight for missing or malformed counters, changed requests, missing interrupts and incompatible scanout. It exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.
