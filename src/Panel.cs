@@ -34,7 +34,9 @@ class Dashboard:Form {
     readonly Timer timer=new Timer{Interval=1000};
     readonly ComboBox games=new ComboBox(); readonly ComboBox[] inputs=new ComboBox[6];
     readonly Label[] values=new Label[3]; readonly Chart[] charts=new Chart[3];
-    Label result,status,headline,notice; Button run,arm,reset,test,install; bool installing;
+    readonly Label[] metricTitles=new Label[3];
+    Panel library,diagnostics;
+    Label handoff,startup,result,status,headline,notice; Button run,arm,reset,test,install; bool installing;
     readonly List<Game> entries; bool loading;
     Game Selected {get{return games.SelectedItem as Game;}}
     Label Caption(Control parent,string s,int x,int y,int w,int h,float size,Color color,bool bold=false){
@@ -76,10 +78,17 @@ class Dashboard:Form {
         string[] titles={"GPU   /   3D ENGINE","APU   /   TEMPERATURE","SYSTEM   /   CPU"}; Color[] accents={mint,Color.FromArgb(255,121,136),Color.FromArgb(134,173,255)};
         for(int i=0;i<3;i++){
             var p=Box(24+294*i,202,i==2?284:282,116);
-            Caption(p,titles[i],16,8,255,21,9,muted,true);values[i]=Caption(p,"—",16,29,230,40,20,accents[i],true);
+            metricTitles[i]=Caption(p,titles[i],16,8,255,21,9,muted,true);values[i]=Caption(p,"—",16,29,230,40,20,accents[i],true);
             charts[i]=new Chart{Ink=accents[i],Bounds=new Rectangle(16,70,250,36)};p.Controls.Add(charts[i]);
         }
-        var library=Box(24,330,872,295);
+        diagnostics=Box(24,330,872,295);
+        Caption(diagnostics,"Gladius display",18,10,450,31,14,white,true);
+        Caption(diagnostics,"PS4 PRO    /    1080p DISPLAY ONLY",558,12,302,28,9,muted,true);
+        Caption(diagnostics,"FIRMWARE HANDOFF",18,50,300,23,9,mint,true);
+        handoff=Caption(diagnostics,"",18,74,836,76,10,white);
+        Caption(diagnostics,"DRIVER STARTUP",18,154,300,23,9,mint,true);
+        startup=Caption(diagnostics,"",18,178,836,95,10,white);
+        library=Box(24,330,872,295);
         Caption(library,"Game profiles",18,10,320,31,14,white,true);
         Caption(library,"Saved automatically   /   Applied at launch",525,14,335,27,9,muted);
         AddSelector(library,games,18,52,602);games.DropDownWidth=810;
@@ -107,14 +116,20 @@ class Dashboard:Form {
         dev=detected;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Liverpool;
         run.Visible=!dev.Found || dev.Liverpool;
-        if(dev.Found && !dev.Liverpool)status.Text=dev.Summary()+"    /    1080p";
+        bool pro=dev.Id=="9924";
+        library.Visible=!pro;diagnostics.Visible=pro;
+        metricTitles[0].Text=pro?"STARTUP   /   PRESENTS":"GPU   /   3D ENGINE";
+        metricTitles[1].Text=pro?"STARTUP   /   DATA COPIED":"APU   /   TEMPERATURE";
+        charts[0].Visible=charts[1].Visible=!pro;
+        handoff.Text=dev.ProReport!=""?dev.ProReport:dev.StoreStatus+Environment.NewLine+"The Gladius driver records the display handoff when it starts.";
+        startup.Text=dev.StartReport!=""?dev.StartReport:"No startup record available. After installing the driver, restart and let the desktop run for two minutes, then select Refresh.";
         install.Enabled=!installing && dev.Reason=="";
         install.Text=dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":installing?"Installing…":"Install driver";
         if(dev.CanRender)monitor=Gpu.OpenMonitor(0);
         arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;
         run.Enabled=test.Enabled && Selected!=null;
-        if(dev.ProReport!="")notice.Text=dev.ProReport.Split((char)13)[0]+"    /    Save report for details";
-        else if(dev.Found && !dev.Liverpool)notice.Text="Display-only driver. GPU profiles, 3D engine load and APU temperature require an accelerated driver.";
+        if(pro)notice.Text="Startup figures cover the initial desktop activity. Select Refresh to read the latest record. 3D acceleration is unavailable.";
+        else if(dev.Liverpool)notice.Text=dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.StoreStatus+ (dev.Liverpool?". Starts at Stage 0." : ". Pro supports 1080p display only.");
         Poll();
     }
@@ -132,7 +147,7 @@ class Dashboard:Form {
             });
             installing=false;RefreshDevice();
             if(exit==3)result.Text="Windows accepted the driver. Restart, then use Refresh to check the device.";
-            else if(exit==0)result.Text=dev.Bound?"Installed and detected. Save a report for the driver version and recovery INF.":"Windows accepted the package. Driver binding is unconfirmed. Restart and check Device Manager.";
+            else if(exit==0)result.Text=dev.Current?"Installed and detected. Save a report for the driver version and recovery INF.":"Windows accepted the package. Driver binding is unconfirmed. Restart and check Device Manager.";
             else if(exit==2)result.Text="Installation cancelled.";
             else result.Text="Installation failed. Check the Windows setupapi.dev.log file.";
         }catch(Exception e){Error(e);}finally{
@@ -143,16 +158,18 @@ class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Text files (*.txt)|*.txt",FileName="Liverpool-report.txt"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine("Liverpool v0.2.0-test.1 graphics    "+DateTime.UtcNow.ToString("u"));
+            report.AppendLine("Liverpool v0.2.0-test.2 graphics    "+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
             report.AppendLine(dev.StoreStatus);
+            report.AppendLine(dev.StartReport==""?"Driver startup record unavailable":dev.StartReport);
             if(dev.Id=="9924")report.AppendLine(dev.ProReport==""?"Gladius probe unavailable":dev.ProReport);
             report.AppendLine("Published INF   "+dev.Inf);
             if(dev.Liverpool)report.AppendLine("DXGI 1002:"+dev.Id+"   "+(monitor!=IntPtr.Zero?"available":"unavailable"));
             report.AppendLine(result.Text);
-            report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text+"    CPU   "+values[2].Text);
+            if(dev.Liverpool)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
+            report.AppendLine("CPU   "+values[2].Text);
             using(var search=new System.Management.ManagementObjectSearcher("SELECT Name,DeviceID,DriverVersion FROM Win32_VideoController"))
             using(var rows=search.Get())foreach(System.Management.ManagementObject row in rows)report.AppendLine("Display   "+row["Name"]+"    "+row["DriverVersion"]);
             using(var search=new System.Management.ManagementObjectSearcher("SELECT DeviceID FROM Win32_PnPEntity WHERE Present=True AND PNPClass='Display'"))
@@ -175,6 +192,11 @@ class Dashboard:Form {
         }
         int[] samples={load,temp<0?-1:temp/10,cpu};
         for(int n=0;n<3;n++){
+            if(dev.Id=="9924" && n<2){
+                string value=n==0?dev.StartFrames:dev.StartVolume;
+                values[n].Text=value==""?"\u2014":value;
+                continue;
+            }
             values[n].Text=samples[n]<0?"—":n==1?(temp/10.0).ToString("0.0")+" °C":samples[n]+" %";
             charts[n].Push(samples[n]);
         }

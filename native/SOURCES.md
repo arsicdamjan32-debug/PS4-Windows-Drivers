@@ -40,4 +40,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.2.0-test.2.zip.
+
 The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks.

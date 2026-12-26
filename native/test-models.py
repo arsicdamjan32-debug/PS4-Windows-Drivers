@@ -23,7 +23,12 @@ typedef unsigned int ULONG;
 typedef size_t SIZE_T;
 typedef struct {LONG left,top,right,bottom;} RECT;
 typedef struct {struct {ULONG Width,Height,Pitch;} Post; UCHAR* Framebuffer;} BC250_DEVICE;
-typedef struct {const UCHAR* pSource; int Pitch;} DXGKARG_PRESENT_DISPLAYONLY;
+typedef unsigned long long ULONGLONG;
+typedef unsigned char BOOLEAN;
+#include "ps4_start.h"
+PS4_DISPLAY_STATS Ps4DisplayStats;
+typedef struct {RECT DestRect;} MOVE;
+typedef struct {const UCHAR* pSource; int Pitch; ULONG NumMoves,NumDirtyRects; MOVE* pMoves; RECT* pDirtyRect;} DXGKARG_PRESENT_DISPLAYONLY;
 ''' +copy+ r'''
 int main(void){
     assert(Ps4Liverpool(0x99201002) && Ps4Liverpool(0x99221002) && Ps4Liverpool(0x99231002));
@@ -49,6 +54,12 @@ int main(void){
     assert(!Ps4CompatiblePost(0,1920,0,8192,7680));
     assert(!Ps4CompatiblePost(0,1280,0,0,7680));
     assert(!Ps4CompatiblePost(0,0,720,0,7680));
+    assert(Ps4FrameRange(0x100000000ULL,8294400));
+    assert(!Ps4FrameRange(0,8294400) && !Ps4FrameRange(64,0));
+    assert(!Ps4FrameRange(0x7fffffffffffffffULL,1) && !Ps4FrameRange(~0ULL,1));
+    for(unsigned x=0;x<16;x++)for(unsigned y=0;y<16;y++)
+    for(unsigned a=1;a<=16;a++)for(unsigned b=1;b<=16;b++)
+        assert(Ps4FrameOverlap(x,a,y,b)==(x<y+b && y<x+a));
     unsigned char src[256],dst[256],expect[256];
     for(int i=0;i<256;i++) src[i]=(unsigned char)i;
     int ran=0;
@@ -67,21 +78,30 @@ int main(void){
     RECT pending={0};copies=0;
     for(int y=0;y<5;y++)QueueRect(&dev,&p,&pending,(RECT){0,y,5,y+1});
     CopyRect(&dev,&p,pending);assert(copies==1 && !memcmp(dst,src,100));
+    RECT dirty[40]={{0,0,1,1},{2,2,3,3},{3,1,4,2},{-1,-1,6,6}};
+    MOVE moves[4]={{{0,3,3,5}},{{0,1,2,3}},{{3,0,4,1}},{{4,4,5,5}}};
+    p.pMoves=moves;p.NumMoves=4;p.pDirtyRect=dirty;p.NumDirtyRects=4;
+    Ps4DisplayStats.Collect=1;copies=0;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
+    assert(copies==1 && !memcmp(dst,src,100) && Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Regions==8);
+    assert(Ps4DisplayStats.Copies==1 && Ps4DisplayStats.Bytes==100);
+    Ps4DisplayStats.Collect=0;CopyUpdates(&dev,&p);assert(Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Bytes==100);
+    p.NumMoves=0;p.NumDirtyRects=0;copies=0;CopyUpdates(&dev,&p);assert(copies==0);
     unsigned seed=42;
     for(int k=0;k<32768;k++){
         dev.Post.Pitch=(k&1)?28:20;p.Pitch=(k&2)?28:20;
         memset(dst,0xdd,sizeof(dst));memset(expect,0xdd,sizeof(expect));pending=(RECT){0};
-        for(int i=0;i<12;i++){
+        p.NumMoves=k%5;p.NumDirtyRects=(k/5)%41;
+        for(unsigned i=0;i<p.NumMoves+p.NumDirtyRects;i++){
             int xy[4];
             for(int j=0;j<4;j++){seed=1664525u*seed+1013904223u;xy[j]=(int)(seed>>29)-1;}
             RECT r={xy[0],xy[1],xy[2],xy[3]};
-            QueueRect(&dev,&p,&pending,r);
+            if(i<p.NumMoves)moves[i].DestRect=r;else dirty[i-p.NumMoves]=r;
             for(int y=0;y<5;y++)for(int x=0;x<5;x++) if(x>=r.left && x<r.right && y>=r.top && y<r.bottom)
                 memcpy(expect+y*dev.Post.Pitch+x*4,src+y*p.Pitch+x*4,4);
         }
-        CopyRect(&dev,&p,pending);assert(!memcmp(dst,expect,sizeof(dst)));
+        CopyUpdates(&dev,&p);assert(!memcmp(dst,expect,sizeof(dst)));
     }
-    printf("PASS model, VRAM and scanout guards, %d rectangle cases, 32768 batches, packed rows in one copy\n",ran);
+    printf("PASS model, VRAM and scanout guards, %d rectangle cases, 32768 batches, full redraw in one copy, 65536 memory range pairs\n",ran);
     return 0;
 }
 '''
@@ -89,3 +109,5 @@ int main(void){
 clang=b/'llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe'
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c','-o','model-tests.exe'],cwd=b,check=True)
 sp.run([b/'model-tests.exe'],check=True)
+sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
+sp.run([b/'test-start.exe'],cwd=b,check=True)

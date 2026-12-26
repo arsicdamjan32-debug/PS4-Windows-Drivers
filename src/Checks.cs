@@ -24,9 +24,23 @@ internal static class Checks {
         }
         FixChecksum(a);return a;
     }
+    static byte[] StartRecord(string did,int level){
+        var data=new byte[72];Word(data,0,0x50533401);Word(data,4,(Convert.ToInt32(did,16)<<16)|0x1002);
+        Word(data,8,3);Word(data,16,level);Word(data,20,1920);Word(data,24,1080);Word(data,28,7680);
+        Array.Copy(BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()),0,data,32,8);
+        if(level!=8){Word(data,40,581);Word(data,48,1020);Word(data,56,724);Word(data,64,123*1024*1024);}
+        return data;
+    }
     internal static int Run(string output){
         var log=new StringBuilder();
         Action<bool,string> check=(ok,name)=>{log.AppendLine((ok?"PASS  ":"FAIL  ")+name); File.WriteAllText(output,log.ToString());if(!ok)throw new Exception(name);};
+        string recordPath=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output)),"ps4-start.bin");
+        if(File.Exists(recordPath)){
+            var proDevice=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");
+            proDevice.ReadStart(File.ReadAllBytes(recordPath));
+            check(proDevice.StartFrames=="581" && proDevice.StartReport.Contains("724 regions copied") &&
+                proDevice.StartVolume==4096.0.ToString("N1")+" MiB","Decode native startup record and 64-bit byte count");
+        }
         var snapshot=new byte[28];Word(snapshot,0,unchecked((int)0x99240001u));Word(snapshot,4,2048);Word(snapshot,8,2048);
         Word(snapshot,12,1920);Word(snapshot,16,2);Word(snapshot,20,1);
         check(Device.ReadProReport(snapshot).Contains("consistent    IRQ MSI") && Device.ReadProReport(snapshot).Contains("POST missing"),"Decode Pro read-only snapshot");
@@ -76,6 +90,17 @@ internal static class Checks {
             unit.Stage="0";
             check(unit.Upgrade && unit.Reason=="" && !unit.CanArm,"Upgrade from v0.1 "+did);
             unit.Version=unit.Liverpool?"1.0.4.0":"1.0.0.3";
+            check(unit.Upgrade && !unit.CanArm && !unit.Current,"Upgrade Test 1 at stage 0 "+did);
+            unit.Stage="8";check(unit.Upgrade==!unit.Liverpool,"Test 1 stage 8 guard "+did);
+            unit.Version=unit.Liverpool?"1.0.5.0":"1.0.0.4";
+            var record=StartRecord(did,0);unit.ReadStart(record);
+            check(unit.LastStart.Contains("display only") && unit.StartFrames=="581" && unit.StartReport.Contains("724 regions copied"),"Startup record despite stage 8 request "+did);
+            unit.ReadStart(StartRecord(did,8));check(unit.Liverpool?unit.LastStart.Contains("WDDM stage 8") && unit.StartFrames=="":unit.LastStart=="","Full WDDM restricted "+did);
+            unit.ReadStart(StartRecord(did=="9923"?"9924":"9923",0));check(unit.StartReport=="","Ignore mismatched startup ID "+did);
+            Word(record,8,4);Word(record,12,unchecked((int)0xc0000018));unit.ReadStart(record);
+            check(unit.LastStart.Contains("0xC0000018"),"Startup failure code "+did);
+            Word(record,8,3);Word(record,36,-1);unit.ReadStart(record);check(unit.LastStart=="","Invalid timestamp "+did);
+            Array.Resize(ref record,68);unit.ReadStart(record);check(unit.StartReport=="","Truncated startup record "+did);
             var table=Store(!unit.Liverpool);unit.CheckStore(table);
             check(unit.Firmware && unit.CanArm==unit.Liverpool && !unit.Upgrade,"Stage gate and model firmware "+did);
             unit.CheckStore(Store(unit.Liverpool));check(!unit.Firmware && !unit.CanArm && unit.StoreStatus.Contains("RLC"),"Reject wrong RLC "+did);
@@ -100,7 +125,18 @@ internal static class Checks {
         using(var form=new Dashboard(true)) using(var bmp=new Bitmap(form.ClientSize.Width,form.ClientSize.Height)){
             form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000); form.ShowInTaskbar=false; form.Opacity=0; form.Show(); Application.DoEvents();
             var pro=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");pro.Marker="MCFG";pro.TestMode=true;pro.SupportedOS=true;pro.Service="BasicDisplay";pro.Hardware=@"PCI\VEN_1002&DEV_9924&SUBSYS_01231002";
-            form.DisplayDevice(pro);Application.DoEvents(); using(var g=Graphics.FromImage(bmp))g.Clear(form.BackColor); foreach(Control child in form.Controls)child.DrawToBitmap(bmp,child.Bounds); form.Hide();bmp.Save(output+".png",System.Drawing.Imaging.ImageFormat.Png);
+            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version="1.0.0.4";
+            pro.ReadStart(StartRecord("9924",0));Array.Resize(ref snapshot,40);Word(snapshot,28,1);Word(snapshot,32,2);Word(snapshot,36,2);
+            pro.ProReport=Device.ReadProReport(snapshot);
+            form.DisplayDevice(pro);Application.DoEvents(); using(var g=Graphics.FromImage(bmp))g.Clear(form.BackColor); bool diag=false,games=false;
+            foreach(Control child in form.Controls)if(child.Visible){
+                foreach(Control item in child.Controls)if(item.Visible){
+                    if(item.Text=="Gladius display")diag=true;
+                    if(item.Text=="Game profiles")games=true;
+                }
+                child.DrawToBitmap(bmp,child.Bounds);
+            }
+            check(diag && !games,"Pro diagnostics replace game controls"); form.Hide();bmp.Save(output+".png",System.Drawing.Imaging.ImageFormat.Png);
         }
         check(true,"Pro UI fixture render");
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");

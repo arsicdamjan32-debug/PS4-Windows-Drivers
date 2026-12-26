@@ -1,31 +1,35 @@
-# PS4 Windows graphics test kit v0.2.0-test.1
+# PS4 Windows graphics test kit v0.2.0-test.2
 
 **Experimental. No physical PS4 was attached during development.** Keep your working display driver until you have a backup and a way to reach Safe Mode. A failed graphics start can hang Windows or leave HDMI blank. These community drivers do not include AMD Software Adrenalin. No performance improvement has been measured on a console.
 
 | Console | PCI ID | Driver | What you can test |
 |---|---|---|---|
-| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.4.0 | Stage 0 display and optional Stage 8 WDDM |
-| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.4.0 | Same accelerated Liverpool engine with its own PCI ID |
-| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.4.0 | Updated firmware checks, display, optional Stage 8 and telemetry |
-| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.3 | 1080p display, active surface recovery and last hardware probe. No 3D acceleration |
+| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.5.0 | Stage 0 display and optional Stage 8 WDDM |
+| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.5.0 | Same accelerated Liverpool engine with its own PCI ID |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.5.0 | Updated firmware checks, display, optional Stage 8 and telemetry |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.4 | 1080p display, active surface recovery and last hardware probe. No 3D acceleration |
 
 ## Install on a console
 
 1. Start from a working 42EDK II desktop with an HDMI picture. Use x64 Windows build 19041 or newer with Test Mode already configured. The app leaves boot settings and console firmware alone. Back up Windows and prepare a recovery USB.
 2. Extract the entire ZIP into a new folder. Keep Panel, ps4gpu and Gladius together. Open **Panel\Liverpool.exe** normally. Check the detected model and save a report before installation. Detection uses the live display PCI ID and PS4 ACPI markers. PS4F indicates the presence of a firmware table. Its headers, sizes, ranges and checksum are checked separately. No microcode is included in this kit.
-3. If replacing Fat or Slim ps4gpu 1.0.3.0 or Slim 1.0.2.0 or 1.0.2.1, choose **Stage 0**, let the command finish and restart before updating. The previous Fat and Pro ps4dod 1.0.0.1 packages and Pro 1.0.0.2 can be updated directly. Leave unrelated drivers alone.
+3. If replacing Fat or Slim ps4gpu 1.0.3.0 or 1.0.4.0 or Slim 1.0.2.0 or 1.0.2.1, choose **Stage 0**, let the command finish and restart before updating. The previous Fat and Pro ps4dod 1.0.0.1 packages and Pro 1.0.0.2 and 1.0.0.3 can be updated directly. Leave unrelated drivers alone.
 4. Choose **Install driver** or **Update driver**. Confirm the model in the administrator prompt. The panel verifies package hashes and uses a local PS4 UEFI Test certificate. If needed it creates a nonexportable signing certificate and trusts it in Local Machine Root and Trusted Publishers. Trust persists after driver removal. The Liverpool installer also clears stale full-table requests and configures the shared Windows graphics router defaults. It does not install audio, network or storage drivers.
 5. Restart when requested. Leave the desktop running for two minutes, reopen the panel and **Save report**. Verify the service and version in the table above. A successful install request alone does not confirm that the driver started. If it fails, check Device Manager and Windows\INF\setupapi.dev.log.
 
 ### Display updates on all models
 
-The display-only path combines consecutive changed rectangles when they form a single strip and skips redundant rectangles inside a pending update. A packed full-width strip takes one copy. Partial and padded updates preserve row padding. Active display recovery checks for a zero origin and matching EDK II memory controller settings.
+Before mapping the screen, the driver checks that Windows has reserved its memory. A missing memory map or a conflict prevents startup. A full-screen update in the last 16 dirty rectangles supersedes earlier changes in the same frame. The display-only path combines consecutive changed rectangles when they form a single strip and skips redundant rectangles inside a pending update. A packed full-width strip takes one copy. Partial and padded updates preserve row padding. Active display recovery checks for a zero origin and matching EDK II memory controller settings.
+
+**Refresh** reads the last startup record. **Save report** includes its UTC time, display mode, confirmation status and screen geometry. On Fat and Slim, compare the requested stage with the last recorded mode. A Stage 8 request can still result in a display-only start. Verify acceleration with **Draw test**. The record can be absent or stale and cannot authorize an installation or change stages.
 
 ### Pro
 
+The Gladius panel shows the last firmware handoff and startup record. Wait two minutes with desktop activity, then select **Refresh**. The figures count display presents and bytes copied before the desktop confirmation check. They measure startup work only. A quiet desktop may take longer to confirm. The system CPU chart is live.
+
 The Gladius driver keeps the running firmware display and reads BAR5 through a temporary read-only mapping. If Windows grants ownership with empty display information, the fallback accepts only an active linear 1920 by 1080 GOP surface at the expected VRAM base. It cannot initialize an inactive HDMI link. A partial handoff, including a missing pitch, can be recovered when every supplied geometry and address field matches the verified active screen.
 
-**Save report** includes the last available probe's memory reservation, reported memory size, display pitch, interrupt type, POST handoff and VRAM mapping check. Version 1.0.0.3 also reads the SDMA0 and SDMA1 HALT bits when BAR5 is large enough. A clear bit alone does not demonstrate a working engine. The driver never starts SDMA. The stored snapshot can be absent or from an earlier start. It is diagnostic data only. Share this report for follow-up testing. Gladius needs a four-shader-engine configuration and different raster state. The supplied Mesa build excludes 9924 from its Liverpool support. This kit does not enable GPU gaming, hardware metrics or game launch profiles on Pro.
+**Save report** includes the last available probe's memory reservation, reported memory size, display pitch, interrupt type, POST handoff and VRAM mapping check. Version 1.0.0.4 also reads the SDMA0 and SDMA1 HALT bits when BAR5 is large enough. A clear bit alone does not demonstrate a working engine. The driver never starts SDMA. The stored snapshot can be absent or from an earlier start. It is diagnostic data only. Share this report for follow-up testing. Gladius needs a four-shader-engine configuration and different raster state. The supplied Mesa build excludes 9924 from its Liverpool support. This kit does not enable GPU gaming, 3D engine metrics or game launch profiles on Pro.
 
 ### Fat and Slim
 

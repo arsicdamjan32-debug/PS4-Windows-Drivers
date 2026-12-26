@@ -12,7 +12,32 @@ internal class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
-    public string ProReport="";
+    public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
+    public bool Current {get{return Bound && Version==(Liverpool?"1.0.5.0":"1.0.0.4");}}
+    // This historical record never authorizes a driver change or a game launch.
+    internal void ReadStart(byte[] data){
+        StartReport=LastStart=StartFrames=StartVolume="";
+        if(!Found || data==null || data.Length!=72 || BitConverter.ToUInt32(data,0)!=0x50533401u ||
+           BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
+        uint state=BitConverter.ToUInt32(data,8), code=BitConverter.ToUInt32(data,12), level=BitConverter.ToUInt32(data,16);
+        uint width=BitConverter.ToUInt32(data,20), height=BitConverter.ToUInt32(data,24), pitch=BitConverter.ToUInt32(data,28);
+        long stamp=BitConverter.ToInt64(data,32);
+        ulong frames=BitConverter.ToUInt64(data,40), regions=BitConverter.ToUInt64(data,48), copies=BitConverter.ToUInt64(data,56), bytes=BitConverter.ToUInt64(data,64);
+        if(state<1 || state>6 || level>8 || (!Liverpool && level!=0) || stamp<=0 || copies>regions)return;
+        DateTime utc;try{utc=DateTime.FromFileTimeUtc(stamp);}catch(ArgumentOutOfRangeException){return;}
+        bool started=state==2 || state==3 || state==6;
+        if(started && (width==0 || width>4096 || height==0 || height>4096 || pitch<width*4 || pitch>65536))return;
+        string phase=new[]{"","starting","awaiting confirmation","desktop confirmed","start failed","stopped","confirmation failed"}[state];
+        string mode=level==8?"WDDM stage 8":level==0?"display only":"display with stage "+level;
+        LastStart="Last record    "+(started?mode+"    /    ":"")+phase;
+        if(state==4 || state==6)LastStart+="    0x"+code.ToString("X8");
+        StartReport=LastStart+"    /    "+utc.ToString("u");
+        if(started)StartReport+=Environment.NewLine+"Screen    "+width+" x "+height+"    /    row pitch "+pitch+" bytes";
+        if(started && level!=8 && frames>0){
+            StartFrames=frames.ToString("N0");StartVolume=(bytes/1048576.0).ToString("N1")+" MiB";
+            StartReport+=Environment.NewLine+"Startup    "+StartFrames+" presents    /    "+regions+" input regions    /    "+copies+" regions copied    /    "+StartVolume;
+        }
+    }
     internal static string ReadProReport(byte[] data){
         if(data==null || data.Length<4)return "";
         uint tag=BitConverter.ToUInt32(data,0);
@@ -34,10 +59,10 @@ internal class Device {
     }
     public bool Healthy;
     public string StoreStatus="PS4F missing";
-    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && Version=="1.0.0.2"));}}
-    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3")));}}
+    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
     public bool Upgrade {get{return OldDisplay || (OldLiverpool && Stage=="0");}}
-    public bool CanArm {get{return CanRender && SupportedOS && Version=="1.0.4.0" && Firmware && TestMode;}}
+    public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}
     public bool CanRender {get{return Liverpool && Bound && Edk;}}
     public string Target {get{return Liverpool?"ps4gpu":"ps4dod";}}
     public string Reason {
@@ -119,7 +144,8 @@ internal class Device {
                 if(dev!=null)d.Hardware=HardwareId(d.Id,dev.GetValue("HardwareID") as string[]);
                 string key=dev==null?null:dev.GetValue("Driver") as string;
                 if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){
-                    if(drv!=null && d.Id=="9924" && d.Bound)d.ProReport=ReadProReport(drv.GetValue("GladiusLastProbe") as byte[]);
+                    if(drv!=null && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase))d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
+                    if(drv!=null && d.Id=="9924" && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase))d.ProReport=ReadProReport(drv.GetValue("GladiusLastProbe") as byte[]);
                     if(drv!=null){d.Version=Convert.ToString(drv.GetValue("DriverVersion"));d.Stage=Convert.ToString(drv.GetValue("Ps4GpuStage","unknown"));d.Inf=Convert.ToString(drv.GetValue("InfPath"));}
                 }
             }
@@ -138,7 +164,7 @@ internal class Device {
     }
     public string Summary(){
         if(!Found)return "Supported families    /    PS4 Fat, Slim and Pro";
-        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Liverpool?"   Stage "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
+        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Liverpool?"   Requested "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
     }
     public string PackageDirectory(){
         if(!Found || Ambiguous)throw new InvalidOperationException("No unique PS4 display adapter.");

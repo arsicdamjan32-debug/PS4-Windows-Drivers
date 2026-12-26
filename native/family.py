@@ -21,6 +21,12 @@ def generate(root,src,obj,pro):
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name!='display.c' else original
         if name=='display.c':
+            code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "ps4_start.h"')
+            code=replace(code,'    if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;', '''    if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
+    if (Ps4DisplayStats.Collect) {
+        Ps4DisplayStats.Copies++;
+        Ps4DisplayStats.Bytes += (ULONGLONG)(Rect.right-Rect.left)*(Rect.bottom-Rect.top)*4u;
+    }''')
             code=replace(code,'    for (y = Rect.top; y < Rect.bottom; y++)','''    // A tightly packed full-width update can use one contiguous write.
     // Partial or padded surfaces must preserve the pitch and untouched pixels.
     if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
@@ -42,10 +48,19 @@ def generate(root,src,obj,pro):
             helper='''static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
                       RECT* Pending, RECT Next)
 {
+    if (Next.left < 0) Next.left = 0;
+    if (Next.top < 0) Next.top = 0;
+    if (Next.right > (LONG)Device->Post.Width) Next.right = (LONG)Device->Post.Width;
+    if (Next.bottom > (LONG)Device->Post.Height) Next.bottom = (LONG)Device->Post.Height;
     if (Next.left >= Next.right || Next.top >= Next.bottom) return;
     if (Pending->left < Pending->right) {
         if (Next.left >= Pending->left && Next.right <= Pending->right &&
             Next.top >= Pending->top && Next.bottom <= Pending->bottom) return;
+        if (Next.left <= Pending->left && Next.right >= Pending->right &&
+            Next.top <= Pending->top && Next.bottom >= Pending->bottom) {
+            *Pending = Next;
+            return;
+        }
         if (Next.left == Pending->left && Next.right == Pending->right &&
             Next.top <= Pending->bottom && Next.bottom >= Pending->top) {
             if (Next.top < Pending->top) Pending->top = Next.top;
@@ -64,13 +79,33 @@ def generate(root,src,obj,pro):
 }
 
 '''
-            code=code[:first]+'''    {
-        RECT pending = {0,0,0,0};
-        for (i = 0; i < Present->NumMoves; i++) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
-        for (i = 0; i < Present->NumDirtyRects; i++) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
-        CopyRect(device, Present, pending);
+            helper+='''// The source is the complete new frame. A full-screen dirty rectangle
+// supersedes all move destinations and every other dirty rectangle. Check
+// the most recent 16 updates first so the extra work per frame is bounded.
+static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
+{
+    ULONG i, count = Present->NumDirtyRects;
+    RECT pending = {0,0,0,0};
+    if (Ps4DisplayStats.Collect) {
+        Ps4DisplayStats.Frames++;
+        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
     }
-'''+code[last:]
+    for (i = 0; i < count && i < 16u; ++i) {
+        RECT r = Present->pDirtyRect[count-1u-i];
+        if (r.left <= 0 && r.top <= 0 && r.right >= (LONG)device->Post.Width &&
+            r.bottom >= (LONG)device->Post.Height) {
+            CopyRect(device, Present, r);
+            return;
+        }
+    }
+    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
+    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
+    CopyRect(device, Present, pending);
+}
+
+'''
+            code=code[:first]+'    CopyUpdates(device, Present);\n'+code[last:]
+            code=replace(code,'    ULONG i;\n\n    if (Present->VidPnSourceId', '\n    if (Present->VidPnSourceId')
             code=replace(code,'NTSTATUS Bc250PresentDisplayOnly(',helper+'NTSTATUS Bc250PresentDisplayOnly(')
         if name=='liverpool_gmc.c':
             code=replace(code,'''    status = LvpDirtyStartReset(Hw);
@@ -90,6 +125,24 @@ def generate(root,src,obj,pro):
     if (!NT_SUCCESS(status)) return status;
 '''+code[end:]
         if name=='liverpool.c':
+            code=replace(code,'#include "liverpool_hw.h"','#include "liverpool_hw.h"\n#define PS4_START_IMPLEMENTATION\n#include "ps4_start.h"')
+            code=replace(code,'    GuardStartStep(L"AcquirePostDisplayOwnership");','''    Ps4RecordStart(Device, Ps4Starting, STATUS_SUCCESS);
+    GuardStartStep(L"AcquirePostDisplayOwnership");''')
+            code=replace(code,'    status = DisplayMapFramebuffer(Device);','''    status = Ps4CheckFramebuffer(Device);
+    if (!NT_SUCCESS(status)) goto failed;
+    status = DisplayMapFramebuffer(Device);''')
+            code=replace(code,'    GuardRecordStartStarted();','''    GuardRecordStartStarted();
+    Ps4RecordStart(Device, Ps4Started, STATUS_SUCCESS);''')
+            code=replace(code,'    GuardRecordStartFailed(status);','''    GuardRecordStartFailed(status);
+    Ps4RecordStart(Device, Ps4Failed, status);''')
+            code=replace(code,'    wasStarted = Device->Started;', '''    wasStarted = Device->Started;
+    if (wasStarted) Ps4RecordStart(Device, Ps4Stopped, STATUS_SUCCESS);''')
+            code=replace(code,'''    GuardLog("liverpool: presents for %u s, confirming this start 0x%08X", LIVERPOOL_CONFIRM_SECONDS,
+             (ULONG)GuardConfirmStartDurable());''','''    {
+        NTSTATUS confirmed = GuardConfirmStartDurable();
+        GuardLog("liverpool: start confirmation 0x%08X", (ULONG)confirmed);
+        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);
+    }''')
             code=replace(code,'    ULONG location, offset, ihRing','    ULONG origin, memMiB;\n    ULONG location, offset, ihRing')
             code=replace(code,'    ihRing = ProbeRead','''    origin = ProbeRead(mmio,0x1A09u*4u) | ProbeRead(mmio,0x1A0Au*4u) |
              ProbeRead(mmio,0x1A0Bu*4u) | ProbeRead(mmio,0x1A0Cu*4u);
@@ -168,11 +221,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.3'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.4'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.4.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.5.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -188,7 +241,7 @@ def package(root,out,pro):
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.4.0') { throw 'Install the matching 1.0.4.0 driver first.' }
+    script=script.replace('    $before =',r'''    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.5.0') { throw 'Install the matching 1.0.5.0 driver first.' }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))
     for f in ['set-stage.cmd','uninstall.cmd','uninstall.ps1','NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)

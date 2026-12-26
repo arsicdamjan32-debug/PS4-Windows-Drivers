@@ -7,6 +7,20 @@ static __inline int Ps4Liverpool(LVP_U32 pci)
     return pci == 0x99201002u || pci == 0x99221002u || pci == 0x99231002u;
 }
 
+// Guard the end before mapping the framebuffer. Compare ranges by distance
+// so a malformed memory descriptor cannot wrap an end address.
+static __inline int Ps4FrameRange(unsigned long long start, unsigned long long bytes)
+{
+    return start != 0 && start <= 0x7fffffffffffffffULL && bytes != 0 && bytes <= 0x7fffffffffffffffULL-start;
+}
+
+static __inline int Ps4FrameOverlap(unsigned long long start, unsigned long long bytes,
+                                    unsigned long long base, unsigned long long length)
+{
+    if (!length || !bytes) return 0;
+    return start >= base ? start-base < length : base-start < bytes;
+}
+
 // phase4/gpu.c maps CPU 4 GiB to MC 60 GiB. The inclusive end is in 16 MiB units.
 static __inline int Ps4Reservation(LVP_U32 location, LVP_U32 offset, LVP_U32 memMiB)
 {
