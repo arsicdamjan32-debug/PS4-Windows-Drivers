@@ -8,17 +8,36 @@
  #include "state_kernel.h"
  #include "liverpool_hw.h"
  
-@@ -278,7 +279,8 @@
+@@ -217,6 +218,7 @@
+     PHYSICAL_ADDRESS bar;
+     const UCHAR* mmio;
+     ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
++    ULONG origin, memMiB;
+     ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
+     ULONGLONG surface, vramMc, vramCpu, expected;
+     BOOLEAN message = FALSE, interrupt;
+@@ -254,6 +256,9 @@
+     viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
+     location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
+     offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
++    origin = ProbeRead(mmio,0x1A09u*4u) | ProbeRead(mmio,0x1A0Au*4u) |
++             ProbeRead(mmio,0x1A0Bu*4u) | ProbeRead(mmio,0x1A0Cu*4u);
++    memMiB = ProbeRead(mmio,0x150Au*4u);
+     ihRing = ProbeRead(mmio, LVP_IH_RB_CNTL);
+     ihControl = ProbeRead(mmio, LVP_IH_CNTL);
+     ihRptr = ProbeRead(mmio, LVP_IH_RB_RPTR);
+@@ -278,7 +283,9 @@
      GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
      // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
      // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
 -    if (LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
-+    if (Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
++    if (origin == 0 && Ps4Reservation(location,offset,memMiB) &&
++        Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
 +        LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -514,8 +516,8 @@
+@@ -514,8 +521,8 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -84,3 +103,117 @@
  #else
      // development-kit build (build.sh PS4GPU_KIT_UCODE=1): the owner's kit liverpool_*.bin next to the driver; PS4F unused
      GuardLog("liverpool: ucode: kit build, reading the driver directory");
+--- a/driver/kmd/liverpool_gmc.c
++++ b/driver/kmd/liverpool_gmc.c
+@@ -29,6 +29,7 @@
+ // the first 8 MiB. The CPU reaches the table through a write-combined mapping, because the chip reads VRAM
+ // without regard to the CPU's caches.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ 
+ #define LVP_GART_FIRST_PAGE 256u    // GPU address 0 stays unmapped: a zero address in a packet faults
+@@ -150,8 +151,10 @@
+     ULONGLONG owned;
+     NTSTATUS status = STATUS_SUCCESS;
+ 
+-    status = LvpDirtyStartReset(Hw);
+-    if (!NT_SUCCESS(status)) return status;
++    if (!Ps4Reservation(location,offset,LvpRead(Hw,LVP_mmCONFIG_MEMSIZE))) {
++        GuardLog("liverpool: unexpected EDK II VRAM mapping or size");
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++    }
+ 
+     Hw->VramMc = ((ULONGLONG)(location & 0xFFFFu)) << 24;
+     Hw->VramCpu = ((ULONGLONG)offset) << 22;
+@@ -199,12 +202,14 @@
+     }
+     // The firmware's memory map leaves 2 GiB to 6 GiB out of what it reports as RAM, and Windows must agree:
+     // a page table in memory that Windows hands out would be overwritten, or would overwrite.
+-    if (RangeIsRam(owned, LVP_VRAM_OWNED_BYTES)) {
+-        GuardLog("liverpool: mc: FAIL 0x%llX..0x%llX is RAM that Windows manages", owned, owned + LVP_VRAM_OWNED_BYTES - 1);
+-        status = STATUS_CONFLICTING_ADDRESSES;
+-    }
+-    GuardLog("liverpool: mc: VRAM as a whole %s RAM that Windows manages",
+-             RangeIsRam(Hw->VramCpu, Hw->VramBytes) ? "OVERLAPS" : "is not");
++    if (RangeIsRam(Hw->VramCpu, Hw->VramBytes)) {
++        GuardLog("liverpool: VRAM overlaps Windows memory or the memory map is unavailable");
++        return STATUS_CONFLICTING_ADDRESSES;
++    }
++    if (!NT_SUCCESS(status)) return status;
++    // Only attempt a dirty engine reset after validating the entire reservation.
++    status = LvpDirtyStartReset(Hw);
++    if (!NT_SUCCESS(status)) return status;
+     // Not a failure any more: level 2 programs both as Linux does (LvpMcProgram). Said here, so that a level 1 log
+     // shows what level 2 will change.
+     if (low != (ULONG)(Hw->VramMc >> 12) || high != (ULONG)(top >> 12))
+--- a/driver/kmd/display.c
++++ b/driver/kmd/display.c
+@@ -2223,6 +2223,15 @@
+     if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
+     if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
+ 
++    // A tightly packed full-width update can use one contiguous write.
++    // Partial or padded surfaces must preserve the pitch and untouched pixels.
++    if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
++        Device->Post.Pitch == Device->Post.Width*4u && (ULONG)Present->Pitch == Device->Post.Pitch) {
++        SIZE_T start = (SIZE_T)Rect.top * Device->Post.Pitch;
++        RtlCopyMemory((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
++                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch);
++        return;
++    }
+     for (y = Rect.top; y < Rect.bottom; y++)
+     {
+         const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
+@@ -2231,6 +2240,30 @@
+     }
+ }
+ 
++static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
++                      RECT* Pending, RECT Next)
++{
++    if (Next.left >= Next.right || Next.top >= Next.bottom) return;
++    if (Pending->left < Pending->right) {
++        if (Next.left >= Pending->left && Next.right <= Pending->right &&
++            Next.top >= Pending->top && Next.bottom <= Pending->bottom) return;
++        if (Next.left == Pending->left && Next.right == Pending->right &&
++            Next.top <= Pending->bottom && Next.bottom >= Pending->top) {
++            if (Next.top < Pending->top) Pending->top = Next.top;
++            if (Next.bottom > Pending->bottom) Pending->bottom = Next.bottom;
++            return;
++        }
++        if (Next.top == Pending->top && Next.bottom == Pending->bottom &&
++            Next.left <= Pending->right && Next.right >= Pending->left) {
++            if (Next.left < Pending->left) Pending->left = Next.left;
++            if (Next.right > Pending->right) Pending->right = Next.right;
++            return;
++        }
++        CopyRect(Device, Present, *Pending);
++    }
++    *Pending = Next;
++}
++
+ NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PRESENT_DISPLAYONLY* Present)
+ {
+     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+@@ -2241,11 +2274,18 @@
+     if (!device->Started || device->Framebuffer == NULL || !device->SourceVisible || !device->ModeActive)
+         return STATUS_SUCCESS;
+ 
++    if (!Present->pSource || (ULONG)Present->Pitch < device->Post.Width*4u ||
++        (Present->NumMoves && !Present->pMoves) || (Present->NumDirtyRects && !Present->pDirtyRect))
++        return STATUS_INVALID_PARAMETER;
+     if (!device->PresentSeen) GuardStage(StageFirstPresent);
+ 
+     // The source image is the complete new frame, so a move is just one more rectangle that changed.
+-    for (i = 0; i < Present->NumMoves; i++) CopyRect(device, Present, Present->pMoves[i].DestRect);
+-    for (i = 0; i < Present->NumDirtyRects; i++) CopyRect(device, Present, Present->pDirtyRect[i]);
++    {
++        RECT pending = {0,0,0,0};
++        for (i = 0; i < Present->NumMoves; i++) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
++        for (i = 0; i < Present->NumDirtyRects; i++) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
++        CopyRect(device, Present, pending);
++    }
+     g_Presents++;
+ 
+     if (!device->PresentSeen) { device->PresentSeen = TRUE; GuardStage(StageFirstPresentDone); }

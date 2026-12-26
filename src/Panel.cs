@@ -113,7 +113,7 @@ class Dashboard:Form {
         if(dev.CanRender)monitor=Gpu.OpenMonitor(0);
         arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;
         run.Enabled=test.Enabled && Selected!=null;
-        if(dev.ProReport!="")notice.Text=dev.ProReport.Split((char)13)[0];
+        if(dev.ProReport!="")notice.Text=dev.ProReport.Split((char)13)[0]+"    /    Save report for details";
         else if(dev.Found && !dev.Liverpool)notice.Text="Display-only driver. GPU profiles, 3D engine load and APU temperature require an accelerated driver.";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.StoreStatus+ (dev.Liverpool?". Starts at Stage 0." : ". Pro supports 1080p display only.");
         Poll();
@@ -143,7 +143,7 @@ class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Text files (*.txt)|*.txt",FileName="Liverpool-report.txt"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine("Liverpool graphics    "+DateTime.UtcNow.ToString("u"));
+            report.AppendLine("Liverpool v0.2.0-test.1 graphics    "+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);

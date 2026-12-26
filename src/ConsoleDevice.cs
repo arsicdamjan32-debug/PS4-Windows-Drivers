@@ -14,19 +14,30 @@ internal class Device {
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
     public string ProReport="";
     internal static string ReadProReport(byte[] data){
-        if(data==null || data.Length!=28 || BitConverter.ToUInt32(data,0)!=0x99240001u)return "";
+        if(data==null || data.Length<4)return "";
+        uint tag=BitConverter.ToUInt32(data,0);
+        bool extended=data.Length==40 && tag==0x99240002u;
+        if(!extended && !(data.Length==28 && tag==0x99240001u))return "";
         uint range=BitConverter.ToUInt32(data,4), mem=BitConverter.ToUInt32(data,8), pitch=BitConverter.ToUInt32(data,12);
         uint irq=BitConverter.ToUInt32(data,16), surface=BitConverter.ToUInt32(data,20), post=BitConverter.ToUInt32(data,24);
         if(irq>2 || surface>1 || post>1)return "";
+        string engines="";
+        if(extended){
+            uint mapping=BitConverter.ToUInt32(data,28), dma0=BitConverter.ToUInt32(data,32), dma1=BitConverter.ToUInt32(data,36);
+            if(mapping>1 || dma0>2 || dma1>2)return "";
+            string[] states={"unavailable","HALT clear","halted"};
+            engines=Environment.NewLine+"EDK II VRAM mapping    "+(mapping==1?"matches":"check mapping")+
+                "    SDMA0 "+states[dma0]+"    SDMA1 "+states[dma1]+"    (read-only at startup)";
+        }
         return "Last Gladius probe    VRAM range "+range+" MiB    CONFIG_MEMSIZE "+mem+" MiB    "+(range==mem && mem>=64 && mem<=8192?"consistent":"check reservation")+
-            "    IRQ "+new[]{"none","line","MSI"}[irq]+Environment.NewLine+"DCE8    pitch "+pitch+" pixels    GOP surface "+(surface==1?"verified":"unconfirmed")+"    POST "+(post==1?"present":"missing");
+            "    IRQ "+new[]{"none","line","MSI"}[irq]+Environment.NewLine+"DCE8    pitch "+pitch+" pixels    GOP surface "+(surface==1?"verified":"unconfirmed")+"    POST "+(post==1?"present":"missing")+engines;
     }
     public bool Healthy;
     public string StoreStatus="PS4F missing";
-    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.1";}}
-    public bool OldSlim {get{return Bound && Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1");}}
-    public bool Upgrade {get{return OldDisplay || (OldSlim && Stage=="0");}}
-    public bool CanArm {get{return CanRender && Version=="1.0.3.0" && Firmware && TestMode;}}
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && Version=="1.0.0.2"));}}
+    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
+    public bool Upgrade {get{return OldDisplay || (OldLiverpool && Stage=="0");}}
+    public bool CanArm {get{return CanRender && SupportedOS && Version=="1.0.4.0" && Firmware && TestMode;}}
     public bool CanRender {get{return Liverpool && Bound && Edk;}}
     public string Target {get{return Liverpool?"ps4gpu":"ps4dod";}}
     public string Reason {
@@ -35,7 +46,7 @@ internal class Device {
             if(!Found) return "Offline mode. Open this panel in Windows on your PS4 to detect the model.";
             if(!Edk) return "No matching 42EDK II ACPI table. Installation is blocked.";
             if(!SupportedOS) return "Requires Windows x64 build 19041 or newer.";
-            if(OldSlim && Stage!="0")return "Select Stage 0 and restart before updating this Slim driver.";
+            if(OldLiverpool && Stage!="0")return "Select Stage 0 and restart before updating this Liverpool driver.";
             if(Bound && !Upgrade && Liverpool && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
             if(Bound && !Upgrade) return Liverpool?"Use the draw test after stage 8 and two restarts to confirm acceleration.":"Firmware display only. 3D acceleration is unavailable for this model.";
             if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";

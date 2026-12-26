@@ -2,7 +2,7 @@
 
 Liverpool is an experimental Windows graphics driver and control panel for PlayStation 4 consoles running [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects your GPU, selects the matching driver, and saves a hardware report. On Fat and Slim, it also offers per-game profiles, performance charts, and a Direct3D 11 draw test.
 
-**[Download the test kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.1.0-test.1/Liverpool-Acceleration-Test.zip)** · [Setup and recovery](ACCELERATION.md) · [Release notes](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.1.0-test.1) · [Build from source](native/SOURCES.md)
+**[Download the test kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.2.0-test.1/Liverpool-Acceleration-Test.zip)** · [Setup and recovery](ACCELERATION.md) · [Release notes](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.2.0-test.1) · [Build from source](native/SOURCES.md)
 
 > [!WARNING]
 > No physical PS4 has been tested with this build. A display driver failure can leave Windows without video. Back up your system first and make sure you can reach Safe Mode.
@@ -11,12 +11,18 @@ Liverpool is an experimental Windows graphics driver and control panel for PlayS
 
 | Console | PCI device | Driver | Graphics support |
 | --- | --- | --- | --- |
-| Fat (Phat) CUH-10xx and 11xx | 1002:9920 | ps4gpu 1.0.3.0 | Display and experimental WDDM acceleration |
-| Fat (Phat) CUH-12xx | 1002:9922 | ps4gpu 1.0.3.0 | Display and experimental WDDM acceleration |
-| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.3.0 | Display and experimental WDDM acceleration |
-| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.2 | 1080p display only, active framebuffer recovery and diagnostics |
+| Fat (Phat) CUH-10xx and 11xx | 1002:9920 | ps4gpu 1.0.4.0 | Display and experimental WDDM acceleration |
+| Fat (Phat) CUH-12xx | 1002:9922 | ps4gpu 1.0.4.0 | Display and experimental WDDM acceleration |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.4.0 | Display and experimental WDDM acceleration |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.3 | 1080p display only, active framebuffer recovery and diagnostics |
 
 **PS4 Pro has no 3D acceleration in this release.** Its Gladius GPU needs a separate rendering implementation. AMD Software Adrenalin and console firmware are outside this package.
+
+## Changes in v0.2.0-test.1
+
+- All models combine adjacent display updates and check the active screen origin before recovering a missing display.
+- Pro can recover a missing pitch from a matching 1080p scanout. Save a report to check the VRAM mapping and read-only SDMA engine state at startup.
+- Fat and Slim verify the complete VRAM reservation before attempting an engine reset. Select **Stage 0** and restart before upgrading from ps4gpu 1.0.3.0. Pro can update directly from ps4dod 1.0.0.2.
 
 ## Getting started
 
@@ -27,7 +33,7 @@ Liverpool is an experimental Windows graphics driver and control panel for PlayS
 
 ## Testing and feedback
 
-The Windows development PC passed 87 panel checks and 16,384 framebuffer copy cases. The Direct3D test used the PC's GPU. Console installation, game performance, and stability still need hardware testing.
+The Windows development PC passed 99 panel checks, 16,384 framebuffer copy cases and 32,768 batches of rectangles. The Direct3D test used the PC's GPU. Console installation, game performance, and stability still need hardware testing.
 
 [Open an issue](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/issues/new) with the CUH model, Windows build, 42EDK II version, driver version, requested stage, and what happened. Review the panel report for personal information before sharing. Keep firmware, certificates, keys, and console serial numbers private.
 

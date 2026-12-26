@@ -32,6 +32,13 @@ internal static class Checks {
         check(Device.ReadProReport(snapshot).Contains("consistent    IRQ MSI") && Device.ReadProReport(snapshot).Contains("POST missing"),"Decode Pro read-only snapshot");
         Word(snapshot,8,512);check(Device.ReadProReport(snapshot).Contains("check reservation"),"Detect conflicting Pro VRAM sizes");
         snapshot[0]=5;check(Device.ReadProReport(snapshot)=="","Refuse unknown Pro snapshot format");
+        Array.Resize(ref snapshot,40);snapshot[0]=2;Word(snapshot,8,2048);Word(snapshot,28,1);
+        Word(snapshot,32,2);Word(snapshot,36,1);
+        check(Device.ReadProReport(snapshot).Contains("SDMA0 halted    SDMA1 HALT clear"),"Pro engine handoff states");
+        Word(snapshot,36,0);Word(snapshot,28,0);
+        check(Device.ReadProReport(snapshot).Contains("check mapping") && Device.ReadProReport(snapshot).Contains("SDMA1 unavailable"),"Unavailable Pro engine state");
+        Word(snapshot,36,3);check(Device.ReadProReport(snapshot)=="","Reject invalid engine state");
+        Array.Resize(ref snapshot,28);check(Device.ReadProReport(snapshot)=="","Reject truncated Pro snapshot");
         var acpi=new byte[60];
         Array.Copy(Encoding.ASCII.GetBytes("MCFG"),acpi,4);acpi[4]=60;
         Array.Copy(Encoding.ASCII.GetBytes("PS4EFIPS4MCFG "),0,acpi,10,14);
@@ -64,6 +71,11 @@ internal static class Checks {
                 unit.Stage="0";check(unit.Upgrade && unit.Reason=="","Allow stage 0 Slim update");
             }
             unit.Service=unit.Target;unit.Version=unit.Liverpool?"1.0.3.0":"1.0.0.2";unit.Bound=true;
+            unit.Stage="8";unit.CheckStore(Store(!unit.Liverpool));
+            check(!unit.CanArm && unit.Upgrade==!unit.Liverpool,"Previous release stage guard "+did);
+            unit.Stage="0";
+            check(unit.Upgrade && unit.Reason=="" && !unit.CanArm,"Upgrade from v0.1 "+did);
+            unit.Version=unit.Liverpool?"1.0.4.0":"1.0.0.3";
             var table=Store(!unit.Liverpool);unit.CheckStore(table);
             check(unit.Firmware && unit.CanArm==unit.Liverpool && !unit.Upgrade,"Stage gate and model firmware "+did);
             unit.CheckStore(Store(unit.Liverpool));check(!unit.Firmware && !unit.CanArm && unit.StoreStatus.Contains("RLC"),"Reject wrong RLC "+did);

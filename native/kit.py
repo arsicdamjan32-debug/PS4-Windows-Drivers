@@ -29,13 +29,14 @@ for f in (family/'licenses').rglob('*'):
     if f.is_file():files['ps4gpu/'+f.relative_to(family).as_posix()]=f
 for f in ['NOTICE','LICENSE.md','THIRD-PARTY.md','telemetry.patch']:
     files['ps4gpu/'+f]=family/f
-for f in ['telemetry.patch','adl.patch','test.cmd','kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','build.py','display.py','gladius_probe.h','ps4_model.h','test-models.py','test-stage-plan.ps1','test-signing-plan.ps1']:
+for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','build.py','display.py','gladius_probe.h','ps4_model.h','test-models.py','test-stage-plan.ps1','test-signing-plan.ps1']:
     files['native/'+f]=root/'native'/f
 for f in ['Liverpool.exe','LiverpoolGpu.dll']:files['Panel/'+f]=root/'Panel'/f
 for f in (root/'src').iterdir():
     if f.is_file(): files['src/'+f.name]=f
 files['Build.cmd']=root/'Build.cmd'
 files['README.md']=root/'ACCELERATION.md'
+files['ACCELERATION.md']=root/'ACCELERATION.md'
 files['THIRD-PARTY.md']=root.parent/'PS4-Windows-Drivers/THIRD-PARTY.md'
 path=root/'Liverpool-Acceleration-Test.zip'
 manifest={}

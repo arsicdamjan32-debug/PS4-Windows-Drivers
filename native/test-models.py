@@ -1,17 +1,22 @@
-"""Host test of the exact generated Pro CopyRect and shared selection predicates."""
+"""Host test of the exact generated display update routines and shared selection predicates."""
 from pathlib import Path
 import subprocess as sp
 root=Path(__file__).resolve().parents[1]
 b=root/'build'
 s=(b/'pro/source/display.c').read_text()
 copy=s[s.index('static void CopyRect('):s.index('NTSTATUS Bc250PresentDisplayOnly(')]
+family=(b/'family/source/display.c').read_text()
+assert copy == family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250PresentDisplayOnly(')]
+gmc=(b/'family/source/liverpool_gmc.c').read_text().split('NTSTATUS LvpGmcVerify(')[1]
+assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpDirtyStartReset(Hw)')
 program=r'''
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
 #include "ps4_model.h"
 #define _In_
-#define RtlCopyMemory memcpy
+static int copies;
+#define RtlCopyMemory(d,s,n) (copies++,memcpy(d,s,n))
 typedef unsigned char UCHAR;
 typedef int LONG;
 typedef unsigned int ULONG;
@@ -29,6 +34,21 @@ int main(void){
     assert(!Ps4GopSurface(0x0f7f0f00,0x400,0xf01000000ULL,2,1920,1920,1080));
     assert(!Ps4GopSurface(0x0f7f0f00,0x400,0xf00000000ULL,3,1920,1920,1080));
     assert(!Ps4GopSurface(0x0f7f0f00,0x400,0xf00000000ULL,2,1919,1920,1080));
+    for(unsigned m=256;m<=4096;m*=2){
+        unsigned loc=((0xf00u+m/16-1)<<16)|0xf00;
+        assert(Ps4Reservation(loc,0x400,m));
+        assert(!Ps4Reservation(loc,0x401,m) && !Ps4Reservation(loc+1,0x400,m));
+        assert(!Ps4Reservation(loc,0x400,m/2) && !Ps4Reservation(loc,0x400,0xffffffff));
+    }
+    assert(!Ps4Reservation(0xf170f00,0x400,384));
+    assert(!Ps4Reservation(0xf070f00,0x400,128));
+    assert(!Ps4Reservation(0x10ff0f00,0x400,8192));
+    assert(Ps4CompatiblePost(0x100000000ULL,1920,1080,0,7680));
+    assert(Ps4CompatiblePost(0,0,0,0,7680));
+    assert(!Ps4CompatiblePost(0x100001000ULL,0,0,0,7680));
+    assert(!Ps4CompatiblePost(0,1920,0,8192,7680));
+    assert(!Ps4CompatiblePost(0,1280,0,0,7680));
+    assert(!Ps4CompatiblePost(0,0,720,0,7680));
     unsigned char src[256],dst[256],expect[256];
     for(int i=0;i<256;i++) src[i]=(unsigned char)i;
     int ran=0;
@@ -42,7 +62,26 @@ int main(void){
         CopyRect(&device,&present,r);
         assert(!memcmp(dst,expect,sizeof(dst)));ran++;
     }
-    printf("PASS model and scanout guards, %d Pro rectangle cases\n",ran);
+    BC250_DEVICE dev={{5,5,20},dst};
+    DXGKARG_PRESENT_DISPLAYONLY p={src,20};
+    RECT pending={0};copies=0;
+    for(int y=0;y<5;y++)QueueRect(&dev,&p,&pending,(RECT){0,y,5,y+1});
+    CopyRect(&dev,&p,pending);assert(copies==1 && !memcmp(dst,src,100));
+    unsigned seed=42;
+    for(int k=0;k<32768;k++){
+        dev.Post.Pitch=(k&1)?28:20;p.Pitch=(k&2)?28:20;
+        memset(dst,0xdd,sizeof(dst));memset(expect,0xdd,sizeof(expect));pending=(RECT){0};
+        for(int i=0;i<12;i++){
+            int xy[4];
+            for(int j=0;j<4;j++){seed=1664525u*seed+1013904223u;xy[j]=(int)(seed>>29)-1;}
+            RECT r={xy[0],xy[1],xy[2],xy[3]};
+            QueueRect(&dev,&p,&pending,r);
+            for(int y=0;y<5;y++)for(int x=0;x<5;x++) if(x>=r.left && x<r.right && y>=r.top && y<r.bottom)
+                memcpy(expect+y*dev.Post.Pitch+x*4,src+y*p.Pitch+x*4,4);
+        }
+        CopyRect(&dev,&p,pending);assert(!memcmp(dst,expect,sizeof(dst)));
+    }
+    printf("PASS model, VRAM and scanout guards, %d rectangle cases, 32768 batches, packed rows in one copy\n",ran);
     return 0;
 }
 '''

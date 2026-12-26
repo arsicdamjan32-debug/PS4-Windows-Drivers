@@ -16,7 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
-    for name in (['liverpool.c','liverpool_hw.c','display.c'] if pro else ['liverpool.c','liverpool_caps.c','liverpool_ucode.c']):
+    for name in (['liverpool.c','liverpool_hw.c','display.c'] if pro else ['liverpool.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name!='display.c' else original
@@ -35,8 +35,68 @@ def generate(root,src,obj,pro):
         (Present->NumMoves && !Present->pMoves) || (Present->NumDirtyRects && !Present->pDirtyRect))
         return STATUS_INVALID_PARAMETER;
     if (!device->PresentSeen) GuardStage(StageFirstPresent);''')
+            # Every rectangle reads the complete new source, including move destinations.
+            # Combine consecutive bands only when their union is exactly rectangular.
+            first=code.index('    for (i = 0; i < Present->NumMoves; i++) CopyRect')
+            last=code.index('    g_Presents++;',first)
+            helper='''static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
+                      RECT* Pending, RECT Next)
+{
+    if (Next.left >= Next.right || Next.top >= Next.bottom) return;
+    if (Pending->left < Pending->right) {
+        if (Next.left >= Pending->left && Next.right <= Pending->right &&
+            Next.top >= Pending->top && Next.bottom <= Pending->bottom) return;
+        if (Next.left == Pending->left && Next.right == Pending->right &&
+            Next.top <= Pending->bottom && Next.bottom >= Pending->top) {
+            if (Next.top < Pending->top) Pending->top = Next.top;
+            if (Next.bottom > Pending->bottom) Pending->bottom = Next.bottom;
+            return;
+        }
+        if (Next.top == Pending->top && Next.bottom == Pending->bottom &&
+            Next.left <= Pending->right && Next.right >= Pending->left) {
+            if (Next.left < Pending->left) Pending->left = Next.left;
+            if (Next.right > Pending->right) Pending->right = Next.right;
+            return;
+        }
+        CopyRect(Device, Present, *Pending);
+    }
+    *Pending = Next;
+}
+
+'''
+            code=code[:first]+'''    {
+        RECT pending = {0,0,0,0};
+        for (i = 0; i < Present->NumMoves; i++) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
+        for (i = 0; i < Present->NumDirtyRects; i++) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
+        CopyRect(device, Present, pending);
+    }
+'''+code[last:]
+            code=replace(code,'NTSTATUS Bc250PresentDisplayOnly(',helper+'NTSTATUS Bc250PresentDisplayOnly(')
+        if name=='liverpool_gmc.c':
+            code=replace(code,'''    status = LvpDirtyStartReset(Hw);
+    if (!NT_SUCCESS(status)) return status;''','''    if (!Ps4Reservation(location,offset,LvpRead(Hw,LVP_mmCONFIG_MEMSIZE))) {
+        GuardLog("liverpool: unexpected EDK II VRAM mapping or size");
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }''')
+            start=code.index('    if (RangeIsRam(owned,')
+            end=code.index('    // Not a failure',start)
+            code=code[:start]+'''    if (RangeIsRam(Hw->VramCpu, Hw->VramBytes)) {
+        GuardLog("liverpool: VRAM overlaps Windows memory or the memory map is unavailable");
+        return STATUS_CONFLICTING_ADDRESSES;
+    }
+    if (!NT_SUCCESS(status)) return status;
+    // Only attempt a dirty engine reset after validating the entire reservation.
+    status = LvpDirtyStartReset(Hw);
+    if (!NT_SUCCESS(status)) return status;
+'''+code[end:]
         if name=='liverpool.c':
-            code=replace(code,'if (LvpScanoutPitch(crtc,', '''if (Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
+            code=replace(code,'    ULONG location, offset, ihRing','    ULONG origin, memMiB;\n    ULONG location, offset, ihRing')
+            code=replace(code,'    ihRing = ProbeRead','''    origin = ProbeRead(mmio,0x1A09u*4u) | ProbeRead(mmio,0x1A0Au*4u) |
+             ProbeRead(mmio,0x1A0Bu*4u) | ProbeRead(mmio,0x1A0Cu*4u);
+    memMiB = ProbeRead(mmio,0x150Au*4u);
+    ihRing = ProbeRead''')
+            code=replace(code,'if (LvpScanoutPitch(crtc,', '''if (origin == 0 && Ps4Reservation(location,offset,memMiB) &&
+        Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
         LvpScanoutPitch(crtc,''')
             if pro:
                 # The existing DCE8 probe only maps BAR5 read-only. Reject active legacy IRQs,
@@ -54,20 +114,33 @@ def generate(root,src,obj,pro):
             status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
             goto failed;
         }
-        if (!Device->Post.Width || !Device->Post.Height || !Device->Post.PhysicAddress.QuadPart) {
-            Device->Post = scanout;
-            status = STATUS_SUCCESS;
-            GuardLog("gladius: recovered active EDK II scanout from DCE8");
-        } else if (scanout.Width && (Device->Post.PhysicAddress.QuadPart != scanout.PhysicAddress.QuadPart ||
-                   Device->Post.Pitch != scanout.Pitch)) {
+        if (scanout.Width && !Ps4CompatiblePost((ULONGLONG)Device->Post.PhysicAddress.QuadPart,
+            Device->Post.Width, Device->Post.Height, Device->Post.Pitch, scanout.Pitch)) {
             status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
             goto failed;
         }
+        if (scanout.Width && (!Device->Post.Width || !Device->Post.Height ||
+            !Device->Post.PhysicAddress.QuadPart || !Device->Post.Pitch)) {
+            Device->Post = scanout;
+            status = STATUS_SUCCESS;
+            GuardLog("gladius: recovered active EDK II scanout from DCE8");
+        }
     }''')
                 code=replace(code,'#if LIVERPOOL_ALLOW_LINE_IH','#if 0')
-                code=replace(code,'    ULONG location, offset, ihRing','    ULONG memMiB;\n    ULONG location, offset, ihRing')
-                code=replace(code,'    ihRing = ProbeRead','    memMiB = ProbeRead(mmio, 0x150Au * 4u);\n    ihRing = ProbeRead')
-                code=replace(code,'    if (interrupt && !message &&','    GladiusRecord(Device, location, memMiB, pitch, interrupt, message, Scanout->Width != 0);\n    if (interrupt && !message &&')
+                # The optional extra page range contains the two HALT bits read in phase4/gpu.c.
+                code=replace(code,'    ULONG origin, memMiB;', '    ULONG origin, memMiB, mapSize, dma0 = MAXULONG, dma1 = MAXULONG;')
+                code=replace(code,'    mmio = (const UCHAR*)MmMapIoSpaceEx(bar, LVP_PROBE_BYTES, PAGE_READONLY | PAGE_NOCACHE);','''    mapSize = *BarBytes >= 0xE000u ? 0xE000u : LVP_PROBE_BYTES;
+    mmio = (const UCHAR*)MmMapIoSpaceEx(bar, mapSize, PAGE_READONLY | PAGE_NOCACHE);
+    if (!mmio && mapSize > LVP_PROBE_BYTES) {
+        mapSize = LVP_PROBE_BYTES;
+        mmio = (const UCHAR*)MmMapIoSpaceEx(bar, mapSize, PAGE_READONLY | PAGE_NOCACHE);
+    }''')
+                code=replace(code,'    MmUnmapIoSpace((PVOID)(ULONG_PTR)mmio, LVP_PROBE_BYTES);','''    if (mapSize >= 0xE000u) {
+        dma0 = ProbeRead(mmio,0xD048u);
+        dma1 = ProbeRead(mmio,0xD848u);
+    }
+    MmUnmapIoSpace((PVOID)(ULONG_PTR)mmio, mapSize);''')
+                code=replace(code,'    if (interrupt && !message &&','    GladiusRecord(Device, location, memMiB, pitch, interrupt, message, Scanout->Width != 0, Ps4Reservation(location,offset,memMiB), dma0, dma1);\n    if (interrupt && !message &&')
                 code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "gladius_probe.h"')
             else:
                 code=replace(code,'Device->PciId != LIVERPOOL_PCI_ID','!Ps4Liverpool(Device->PciId)')
@@ -95,11 +168,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.2'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.3'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.3.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.4.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -110,12 +183,12 @@ def package(root,out,pro):
         if name!='ps4gpu.sys':shutil.copy2(base/name,out/name)
     script=(base/'set-stage.ps1').read_text()
     script=script[:script.index('    $gpu =')] + r'''    $ErrorActionPreference = 'Stop'
-    $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[023](?:&|\\|$)' })
-    if ($found.Count -ne 1) { throw 'Expected exactly one PS4 Fat or Slim display adapter.' }
+    $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[0234](?:&|\\|$)' })
+    if ($found.Count -ne 1 -or $found[0].InstanceId -match 'DEV_9924(?:&|\\|$)') { throw 'Expected exactly one PS4 Fat or Slim display adapter.' }
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.3.0') { throw 'Install the matching 1.0.3.0 driver first.' }
+    script=script.replace('    $before =',r'''    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.4.0') { throw 'Install the matching 1.0.4.0 driver first.' }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))
     for f in ['set-stage.cmd','uninstall.cmd','uninstall.ps1','NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)

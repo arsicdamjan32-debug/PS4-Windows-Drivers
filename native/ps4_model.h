@@ -7,6 +7,22 @@ static __inline int Ps4Liverpool(LVP_U32 pci)
     return pci == 0x99201002u || pci == 0x99221002u || pci == 0x99231002u;
 }
 
+// phase4/gpu.c maps CPU 4 GiB to MC 60 GiB. The inclusive end is in 16 MiB units.
+static __inline int Ps4Reservation(LVP_U32 location, LVP_U32 offset, LVP_U32 memMiB)
+{
+    return offset == 0x400u && (location & 0xffffu) == 0xf00u &&
+           memMiB >= 256 && memMiB <= 4096 && !(memMiB & (memMiB - 1u)) &&
+           (location >> 16) + 1u == 0xf00u + memMiB / 16u;
+}
+
+// A missing field can be recovered only if every supplied field agrees with DCE8.
+static __inline int Ps4CompatiblePost(unsigned long long cpu, LVP_U32 width, LVP_U32 height,
+                                     LVP_U32 stride, LVP_U32 activeStride)
+{
+    return (!cpu || cpu == 0x100000000ULL) && (!width || width == 1920u) &&
+           (!height || height == 1080u) && (!stride || stride == activeStride);
+}
+
 // Only recover the linear GOP surface at the base of the phase4 VRAM reservation.
 // The end in MC_VM_FB_LOCATION is inclusive, in units of 16 MiB.
 static __inline int Ps4GopSurface(LVP_U32 location, LVP_U32 offset, unsigned long long surface,
