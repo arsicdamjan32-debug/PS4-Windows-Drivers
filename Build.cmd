@@ -5,5 +5,7 @@ if not exist build mkdir build
 if not exist Panel mkdir Panel
 if not defined VSCMD_VER call "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
 cl /nologo /O2 /W4 /MT /EHsc /std:c++17 /Ibuild\base\driver\kmd /LD /Fo:build\Gpu.obj src\Gpu.cpp /link /OUT:Panel\LiverpoolGpu.dll /IMPLIB:build\LiverpoolGpu.lib dxgi.lib gdi32.lib pdh.lib shlwapi.lib d3d11.lib d3dcompiler.lib || exit /b 1
+cl /nologo /O2 /W4 /MT /EHsc /std:c++17 /Fo:build\Compact.obj src\Compact.cpp /link /SUBSYSTEM:WINDOWS /OUT:Panel\Compact.exe gdi32.lib user32.lib comdlg32.lib || exit /b 1
+cl /nologo /O2 /W4 /MT /EHsc /std:c++17 /DPRO_ONLY /Fo:build\CompactPro.obj src\Compact.cpp /link /SUBSYSTEM:WINDOWS /OUT:build\CompactPro.exe gdi32.lib user32.lib comdlg32.lib || exit /b 1
 if not exist src\Panel.cs exit /b 0
-"%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /resource:src\payload.sha256,payload.sha256 /resource:src\Sign.ps1,Sign.ps1 /optimize+ /codepage:65001 /out:Panel\Liverpool.exe /reference:System.Management.dll /reference:System.Web.Extensions.dll src\*.cs || exit /b 1
+"%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /resource:src\payload.sha256,payload.sha256 /resource:src\Sign.ps1,Sign.ps1 /optimize+ /codepage:65001 /out:Panel\Liverpool.exe /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll src\*.cs || exit /b 1

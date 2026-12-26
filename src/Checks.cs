@@ -31,6 +31,17 @@ internal static class Checks {
         if(level!=8){Word(data,40,581);Word(data,48,1020);Word(data,56,724);Word(data,64,123*1024*1024);}
         return data;
     }
+    static bool Has(Control root,string label,bool enabled=false){
+        if(!root.Visible)return false;
+        if(root.Text==label && (!enabled || root.Enabled))return true;
+        foreach(Control c in root.Controls)if(Has(c,label,enabled))return true;
+        return false;
+    }
+    static void Capture(Form form,Bitmap bmp,string path){
+        Application.DoEvents();using(var g=Graphics.FromImage(bmp))g.Clear(form.BackColor);
+        foreach(Control child in form.Controls)if(child.Visible)child.DrawToBitmap(bmp,child.Bounds);
+        bmp.Save(path,System.Drawing.Imaging.ImageFormat.Png);
+    }
     internal static int Run(string output){
         var log=new StringBuilder();
         Action<bool,string> check=(ok,name)=>{log.AppendLine((ok?"PASS  ":"FAIL  ")+name); File.WriteAllText(output,log.ToString());if(!ok)throw new Exception(name);};
@@ -65,7 +76,7 @@ internal static class Checks {
         foreach(string did in new[]{"9920","9922","9923","9924"}){
             var unit=Device.Identify(@"pci\ven_1002&dev_"+did+@"&subsys_abcd1002\1");
             check(unit.Found && unit.Id==did && unit.Name.Contains(did=="9923"?"Slim":did=="9924"?"Pro":"Fat"),"Map "+did+" to "+unit.Name);
-            unit.Service="BasicDisplay";unit.SupportedOS=true;unit.TestMode=true;
+            unit.Healthy=true;unit.Service="BasicDisplay";unit.SupportedOS=true;unit.TestMode=true;
             check(unit.Reason!="","Block missing firmware "+did);
             unit.Marker="MCFG";unit.TestMode=false;
             check(unit.Reason!="","Block unsigned configuration "+did);
@@ -179,6 +190,18 @@ internal static class Checks {
         check(Gpu.OpenMonitor(0)==IntPtr.Zero,"No PS4 monitor attached to an unrelated card");
         var msg=new StringBuilder(512);check(Gpu.DrawTest(0,msg)==0,"Reject unrelated render device");
         check(File.Exists(Gpu.StageScript()),"Bundled stage script digests");
+        string root=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output)),Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root,"0a"));
+        var cacheFile=Path.Combine(root,"0a",new string('f',62));File.WriteAllBytes(cacheFile,new byte[128]);
+        var unrelated=Path.Combine(root,"0a","keep");File.WriteAllText(unrelated,"untouched");
+        check(Dashboard.CacheBytes(root,false)==128,"Only Mesa-style blobs counted");Dashboard.CacheBytes(root,true);
+        check(!File.Exists(cacheFile) && File.ReadAllText(unrelated)=="untouched","Preserve non-cache files");
+        var window=new FrameWindow();for(int i=0;i<999;i++)window.Push(10);window.Push(100);window.Compute();
+        check(window.VeryLow==10 && window.Low>52 && window.Low<53,"Slowest frame intervals");
+        for(int i=0;i<2048;i++)window.Push(20);window.Compute();check(window.Fps==50 && window.VeryLow==50,"Fixed frame ring wrap");
+        check(System.Runtime.InteropServices.Marshal.SizeOf(typeof(Dashboard.Snapshot))==64,"Snapshot ABI");
+        var inherited=new Game{Exe=Application.ExecutablePath,Arguments="--example"}.LaunchInfo(new[]{2,0,0,0,0,0});
+        check(inherited.EnvironmentVariables["AMDGPU_WDDM_FRAME_RATE_LIMIT"]=="30" && inherited.Arguments=="--example","Global launch settings");
         var game=new Game{Exe=Application.ExecutablePath,Options=new[]{6,1,1,2,2,1}};
         string path=output+".json";
         Game.Save(path,new List<Game>{game});Game.Save(path,new List<Game>{game});
@@ -201,32 +224,25 @@ internal static class Checks {
             Word(copy,4,8);check(Device.ReadCopy(copy).Contains("CPU fallback"),"SDMA timeout");
             Word(copy,4,9);check(Device.ReadCopy(copy)=="","Unknown copy state");
             Word(copy,4,4);check(Device.ReadCopy(copy)=="","Reject transfers before init");
-            form.DisplayDevice(pro);Application.DoEvents(); using(var g=Graphics.FromImage(bmp))g.Clear(form.BackColor); bool diag=false,games=false;
-            foreach(Control child in form.Controls)if(child.Visible){
-                foreach(Control item in child.Controls)if(item.Visible){
-                    if(item.Text=="Gladius display")diag=true;
-                    if(item.Text=="Game profiles")games=true;
-                }
-                child.DrawToBitmap(bmp,child.Bounds);
-            }
-            check(diag && !games,"Pro diagnostics replace game controls");bmp.Save(output+".png",System.Drawing.Imaging.ImageFormat.Png);
+            form.DisplayDevice(pro);Capture(form,bmp,output+".png");
+            check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
             pro.Service="ps4gpu";pro.Version="1.1.0.2";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
-            form.DisplayDevice(pro);Application.DoEvents();
-            games=false;bool arm=false,copyButton=false;
-            foreach(Control child in form.Controls)if(child.Visible){
-                foreach(Control item in child.Controls)if(item.Visible){
-                    if(item.Text=="Game profiles")games=true;
-                    if(item.Text=="Stage 8" && item.Enabled)arm=true;
-                    if(item.Text=="Test 2D once")copyButton=true;
-                }
-                child.DrawToBitmap(bmp,child.Bounds);
+            form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
+            check(Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Pro WDDM stage selection");
+            string[] pages={"","Game profiles","Global graphics","Performance","Fan response","Driver health"};
+            for(int n=1;n<6;n++){
+                form.SelectPage(n);Capture(form,bmp,output+"."+n+".png");check(Has(form,pages[n]),"Dashboard "+pages[n]);
+                if(n==4)check(Has(form,"Apply tuning") && !Has(form,"Apply tuning",true),"No unverified writes");
             }
-            check(arm && games && !copyButton,"Pro WDDM game controls and stage selection");
+            form.ExportReport(output+".zip","fixture");
+            using(var file=File.OpenRead(output+".zip"))using(var zip=new System.IO.Compression.ZipArchive(file))check(zip.Entries.Count==4,"Diagnostics ZIP");
+            form.TestRecovery(root,check);
+            form.SelectPage(0);
             form.RememberDraw(pro,"test output");form.DisplayDevice(pro);
             check(form.DrawRecord.Contains("test output"),"Retain draw result across Refresh");
             form.DisplayDevice(new Device());check(form.DrawRecord=="","Clear draw result on hardware change");
             form.RememberDraw(pro,"late result");check(form.DrawRecord=="","Discard late result for removed device");
-            form.Hide();bmp.Save(output+".render.png",System.Drawing.Imaging.ImageFormat.Png);
+            form.Hide();
         }
         check(true,"Pro UI fixture render");
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");

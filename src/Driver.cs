@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Management;
+
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -40,6 +40,12 @@ internal static class Gpu {
 }
 public class Game {
     public string Exe {get;set;}
+    public string Arguments {get;set;}
+    public string Cover {get;set;}
+    public long Seconds {get;set;}
+    public long LastPlayed {get;set;}
+    public bool ReserveCpu {get;set;}
+    public int Priority {get;set;}
     public int[] Options {get;set;}
     public override string ToString(){return Path.GetFileName(Exe)+"    -    "+Path.GetDirectoryName(Exe);}
     public static readonly string[] Names={"FRAME_RATE_LIMIT","VSYNC","MAX_FRAME_LATENCY","ANISOTROPY","PERFORMANCE_OVERLAY","RENDER_ON_CPU"};
@@ -48,15 +54,17 @@ public class Game {
     public static readonly string[][] Labels={new[]{"Inherit","Uncapped","30 FPS","40 FPS","45 FPS","50 FPS","60 FPS","90 FPS","120 FPS"},new[]{"Inherit","Off","On"},new[]{"Inherit","1 frame","2 frames","3 frames"},new[]{"Inherit","1x","2x","4x","8x","16x"},new[]{"Inherit","Off","On"},new[]{"Inherit","Prefer GPU","Force CPU"}};
     public Game(){ Options=new int[Names.Length]; }
     public void Validate(){
+        if(Priority<0 || Priority>2 || (Arguments??"").Length>2048 || (Arguments??"").Contains("\0"))throw new InvalidDataException("Invalid game launch options.");
         if(String.IsNullOrEmpty(Exe) || !Path.IsPathRooted(Exe) || !String.Equals(Path.GetExtension(Exe),".exe",StringComparison.OrdinalIgnoreCase) || Options==null || Options.Length!=Names.Length) throw new InvalidDataException("Invalid game profile.");
         for(int i=0;i<Options.Length;i++) if(Options[i]<0 || Options[i]>=Values[i].Length)throw new InvalidDataException("Invalid profile value.");
     }
-    public ProcessStartInfo LaunchInfo(){
+    public ProcessStartInfo LaunchInfo(int[] defaults=null){
         Validate();
+        if(defaults!=null)new Game{Exe=Exe,Options=defaults}.Validate();
         if(!File.Exists(Exe))throw new FileNotFoundException("Select the installed game's executable again.",Exe);
-        var info=new ProcessStartInfo(Exe){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(Exe)};
+        var info=new ProcessStartInfo(Exe){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(Exe),Arguments=Arguments??""};
         for(int i=0;i<Options.Length;i++){
-            int v=Values[i][Options[i]];
+            int v=Values[i][Options[i]==0 && defaults!=null ? defaults[i] : Options[i]];
             if(v>=0) info.EnvironmentVariables["AMDGPU_WDDM_"+Names[i]]=v.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
         return info;

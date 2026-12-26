@@ -18,6 +18,8 @@
 using Microsoft::WRL::ComPtr;
 #define API extern "C" __declspec(dllexport)
 
+#include "Frames.h"
+#include "../native/ps4gpu_ioctl.h"
 API int VerifyStore(const unsigned char *data, unsigned int bytes, unsigned int pci) {
     return Ps4CheckStore(data,bytes,pci);
 }
@@ -35,8 +37,11 @@ static ComPtr<IDXGIAdapter1> findGpu(bool host, DXGI_ADAPTER_DESC1 &desc) {
 }
 
 struct Monitor {
+    std::vector<BYTE> buffer;
+    unsigned pci{};
     PDH_HQUERY query{};
-    PDH_HCOUNTER busy{};
+    PDH_HCOUNTER busy{},dedicated{};
+    int gpuMHz=-1,memMHz=-1,used=-1;
     D3DKMT_HANDLE adapter{};
     wchar_t identifier[80]{};
     ~Monitor(){
@@ -47,31 +52,67 @@ struct Monitor {
 API Monitor* OpenMonitor(int host) {
     DXGI_ADAPTER_DESC1 desc{};
     if (!findGpu(host!=0,desc)) return nullptr;
-    auto m = new Monitor();
+    auto m = new(std::nothrow) Monitor();
+    if(!m)return nullptr;
+    if(!host)m->pci=(desc.DeviceId<<16)|desc.VendorId;
     D3DKMT_OPENADAPTERFROMLUID o{}; o.AdapterLuid=desc.AdapterLuid;
     if(D3DKMTOpenAdapterFromLuid(&o)>=0) m->adapter=o.hAdapter;
     swprintf_s(m->identifier,L"_luid_0x%08x_0x%08x_phys_0_eng_0_engtype_3D",(UINT)o.AdapterLuid.HighPart,o.AdapterLuid.LowPart);
-    if(!PdhOpenQueryW(nullptr,0,&m->query) &&
-       !PdhAddEnglishCounterW(m->query,L"\\GPU Engine(*)\\Utilization Percentage",0,&m->busy))
-        PdhCollectQueryData(m->query);
+    if(!PdhOpenQueryW(nullptr,0,&m->query)){
+        wchar_t path[128];
+        swprintf_s(path,L"\\GPU Adapter Memory(luid_0x%08x_0x%08x_phys_0)\\Dedicated Usage",(UINT)o.AdapterLuid.HighPart,o.AdapterLuid.LowPart);
+        PdhAddEnglishCounterW(m->query,path,0,&m->dedicated);
+        if(!PdhAddEnglishCounterW(m->query,L"\\GPU Engine(*)\\Utilization Percentage",0,&m->busy))
+            PdhCollectQueryData(m->query);
+    }
     return m;
 }
 API void CloseMonitor(Monitor* m){ delete m; }
+API int ReadSnapshot(Monitor* m,PS4GPU_QUERY* output){
+    if(!m || !m->adapter || !m->pci || !output)return 0;
+    PS4GPU_QUERY q{};q.Code=IOCTL_PS4GPU_QUERY;q.Version=PS4GPU_ABI;q.Bytes=sizeof(q);
+    D3DKMT_ESCAPE e{};e.hAdapter=m->adapter;e.Type=D3DKMT_ESCAPE_DRIVERPRIVATE;
+    e.pPrivateDriverData=&q;e.PrivateDriverDataSize=sizeof(q);
+    if(D3DKMTEscape(&e)<0 || q.Code!=IOCTL_PS4GPU_QUERY || q.Version!=PS4GPU_ABI ||
+       q.Bytes!=sizeof(q) || q.Pci!=m->pci || q.Reserved || !(q.Caps&PS4GPU_PRESENTS))return 0;
+    *output=q;return 1;
+}
+API void ReadExtras(Monitor* m,int* gpu,int* mem,int* vram){
+    *gpu=m?m->gpuMHz:-1;*mem=m?m->memMHz:-1;*vram=m?m->used:-1;
+}
 API void Sample(Monitor* m, int* deciC, int* load){
     *deciC=*load=-1;
     if(!m) return;
+    m->gpuMHz=m->memMHz=m->used=-1;
     if(m->adapter){
+        D3DKMT_NODE_PERFDATA node{};
+        D3DKMT_QUERYADAPTERINFO n{m->adapter,KMTQAITYPE_NODEPERFDATA,&node,sizeof(node)};
+        if(D3DKMTQueryAdapterInfo(&n)>=0 && node.Frequency>=1000000 && node.Frequency<=10000000000ull)
+            m->gpuMHz=static_cast<int>(node.Frequency/1000000);
         D3DKMT_ADAPTER_PERFDATA data{};
         D3DKMT_QUERYADAPTERINFO q{m->adapter,KMTQAITYPE_ADAPTERPERFDATA,&data,sizeof(data)};
-        if(D3DKMTQueryAdapterInfo(&q)>=0 && data.Temperature>0 && data.Temperature<=1500)
-            *deciC=data.Temperature;
+        if(D3DKMTQueryAdapterInfo(&q)>=0){
+            if(data.Temperature>0 && data.Temperature<=1500)*deciC=data.Temperature;
+            if(data.MemoryFrequency>=1000000 && data.MemoryFrequency<=20000000000ull)
+                m->memMHz=static_cast<int>(data.MemoryFrequency/1000000);
+        }
     }
-    if(!m->busy || PdhCollectQueryData(m->query)) return;
-    DWORD size=0,count=0;
-    if(PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,nullptr)!=PDH_MORE_DATA || size>16777216) return;
-    std::vector<BYTE> buffer(size);
-    auto items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
-    if(PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,items)) return;
+    if(!m->query || PdhCollectQueryData(m->query))return;
+    PDH_FMT_COUNTERVALUE amount{};
+    if(m->dedicated && !PdhGetFormattedCounterValue(m->dedicated,PDH_FMT_LARGE,nullptr,&amount) &&
+       amount.CStatus<=PDH_CSTATUS_NEW_DATA && amount.largeValue>=0 && amount.largeValue<(1ll<<48))
+        m->used=static_cast<int>(amount.largeValue>>20);
+    if(!m->busy)return;
+    DWORD size=static_cast<DWORD>(m->buffer.size()),count=0;
+    auto items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(m->buffer.data());
+    auto status=PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,items);
+    if(status==PDH_MORE_DATA){
+        if(!size || size>16777216)return;
+        try{m->buffer.resize(size);}catch(...){return;}
+        items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(m->buffer.data());
+        status=PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,items);
+    }
+    if(status || count>m->buffer.size()/sizeof(*items))return;
     bool found=false;
     double sum=0;
     for(DWORD i=0;i<count;i++) {

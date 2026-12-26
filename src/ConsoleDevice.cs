@@ -1,6 +1,6 @@
 using System;
 using System.IO;
-using System.Management;
+
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
@@ -148,6 +148,7 @@ internal class Device {
             if(Bound && !Upgrade && Wddm && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
             if(Bound && !Upgrade && StageAdvice!="")return StageAdvice;
             if(Bound && !Upgrade) return Wddm?"Use the draw test after Stage 8 and two restarts to check acceleration.":"Display driver version unrecognized. Check Device Manager.";
+            if(!Healthy)return "Check display device status before installation.";
             if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";
             if(!Upgrade && Service.Length!=0 && !Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) return "Another driver or device error is present. Check Device Manager before installing.";
             if(Hardware.Length==0)return "No matching Plug and Play hardware ID. Check the display device in Device Manager.";
@@ -204,17 +205,26 @@ internal class Device {
         if(Firmware)StoreStatus=(Liverpool?"Liverpool":"Gladius")+" PS4F headers valid (8/8)";
         else StoreStatus=code==35?"PS4F RLC size mismatch":"Invalid PS4F (check "+code+")";
     }
+    // Use the Configuration Manager API even on images without WMI.
+    [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)] static extern int CM_Get_Device_ID_List_SizeW(out uint size,string filter,uint flags);
+    [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)] static extern int CM_Get_Device_ID_ListW(string filter,[Out] char[] ids,uint size,uint flags);
+    [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint node,string id,uint flags);
+    [DllImport("cfgmgr32.dll")] static extern int CM_Get_DevNode_Status(out uint status,out uint problem,uint node,uint flags);
     public static Device Scan(){
-        var d=new Device();
-        using(var search=new ManagementObjectSearcher("SELECT DeviceID,Service,ConfigManagerErrorCode FROM Win32_PnPEntity WHERE Present=True AND PNPClass='Display'"))
-        using(var rows=search.Get())foreach(ManagementObject row in rows){
-            var next=Identify(Convert.ToString(row["DeviceID"]));
-            if(!next.Found) continue;
+        const string display="{4d36e968-e325-11ce-bfc1-08002be10318}";
+        const uint flags=0x200|0x100; // PRESENT | CLASS
+        uint count;var d=new Device();
+        if(CM_Get_Device_ID_List_SizeW(out count,display,flags)!=0 || count<1 || count>1048576)return new Device{Name="Display enumeration failed"};
+        char[] ids=new char[count];
+        if(CM_Get_Device_ID_ListW(display,ids,count,flags)!=0)return new Device{Name="Display list changed. Refresh to retry"};
+        foreach(string id in new string(ids).Split('\0')){
+            var next=Identify(id);
+            if(!next.Found)continue;
             if(d.Found)return new Device{Ambiguous=true,Name="Conflicting PS4 hardware IDs"};
-            d=next;d.Service=Convert.ToString(row["Service"]);
-            d.Healthy=Convert.ToString(row["ConfigManagerErrorCode"])=="0";
-
+            d=next;uint node,status,problem;
+            d.Healthy=CM_Locate_DevNodeW(out node,id,0)==0 && CM_Get_DevNode_Status(out status,out problem,node,0)==0 && (status&8)!=0 && problem==0;
             using(var dev=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\"+d.Instance)){
+                if(dev!=null)d.Service=Convert.ToString(dev.GetValue("Service",""));
                 if(dev!=null)d.Hardware=HardwareId(d.Id,dev.GetValue("HardwareID") as string[]);
                 string key=dev==null?null:dev.GetValue("Driver") as string;
                 if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){

@@ -52,6 +52,7 @@ def package():
             lines.append(line)
     if len(lines) != 13 or len([n for n in files if n.endswith('.inf')]) != 2:
         raise ValueError('Incomplete PS4 Pro package')
+    files['Panel/Compact.exe'] = (root / 'build/CompactPro.exe').read_bytes()
     files['README.md'] = (root / 'PS4-PRO.md').read_bytes()
     csc = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     with TemporaryDirectory() as tmp:
@@ -60,7 +61,7 @@ def package():
         panel = Path(tmp) / 'Liverpool.exe'
         subprocess.run([csc, '/nologo', '/target:winexe', '/platform:x64', '/define:PRO_ONLY',
                         '/resource:' + str(manifest) + ',payload.sha256', '/resource:src/Sign.ps1,Sign.ps1',
-                        '/optimize+', '/codepage:65001', '/out:' + str(panel), '/reference:System.Management.dll',
+                        '/optimize+', '/codepage:65001', '/out:' + str(panel), '/reference:System.IO.Compression.dll',
                         '/reference:System.Web.Extensions.dll', *sorted((root / 'src').glob('*.cs'))], cwd=root, check=True)
         files['Panel/Liverpool.exe'] = panel.read_bytes()
     files['SHA256SUMS.txt'] = ''.join(sha256(data).hexdigest() + '  ' + name + '\n'
