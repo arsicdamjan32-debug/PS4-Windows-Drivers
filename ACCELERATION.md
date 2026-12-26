@@ -1,0 +1,38 @@
+# PS4 Windows graphics test kit
+
+**Experimental. No physical PS4 was attached during development.** Keep your working display driver until you have a backup and a way to reach Safe Mode. A failed graphics start can hang Windows or leave HDMI blank. These community drivers do not include AMD Software Adrenalin. No performance improvement has been measured on a console.
+
+| Console | PCI ID | Driver | What you can test |
+|---|---|---|---|
+| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.3.0 | Stage 0 display and optional Stage 8 WDDM |
+| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.3.0 | Same accelerated Liverpool engine with its own PCI ID |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.3.0 | Updated firmware checks, display, optional Stage 8 and telemetry |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.2 | 1080p display, active surface recovery and last hardware probe. No 3D acceleration |
+
+## Install on a console
+
+1. Start from a working 42EDK II desktop with an HDMI picture. Use x64 Windows build 19041 or newer with Test Mode already configured. The app leaves boot settings and console firmware alone. Back up Windows and prepare a recovery USB.
+2. Extract the entire ZIP into a new folder. Keep Panel, ps4gpu and Gladius together. Open **Panel\Liverpool.exe** normally. Check the detected model and save a report before installation. Detection uses the live display PCI ID and PS4 ACPI markers. PS4F indicates the presence of a firmware table. Its headers, sizes, ranges and checksum are checked separately. No microcode is included in this kit.
+3. If replacing an older Slim ps4gpu 1.0.2.0 or 1.0.2.1 install, choose **Stage 0**, let the command finish and restart before updating. The previous Fat and Pro ps4dod 1.0.0.1 packages can be updated directly. Leave unrelated drivers alone.
+4. Choose **Install driver** or **Update driver**. Confirm the model in the administrator prompt. The panel verifies package hashes and uses a local PS4 UEFI Test certificate. If needed it creates a nonexportable signing certificate and trusts it in Local Machine Root and Trusted Publishers. Trust persists after driver removal. The Liverpool installer also clears stale full-table requests and configures the shared Windows graphics router defaults. It does not install audio, network or storage drivers.
+5. Restart when requested. Leave the desktop running for two minutes, reopen the panel and **Save report**. Verify the service and version in the table above. A successful install request alone does not confirm that the driver started. If it fails, check Device Manager and Windows\INF\setupapi.dev.log.
+
+### Pro
+
+The Gladius driver keeps the running firmware display and reads BAR5 through a temporary read-only mapping. If Windows grants ownership with empty display information, the fallback accepts only an active linear 1920 by 1080 GOP surface at the expected VRAM base. It cannot initialize an inactive HDMI link. A full-width tightly packed update can use one contiguous copy. Padded and partial updates use row copies.
+
+**Save report** includes the last available probe's memory reservation, reported memory size, display pitch, interrupt type and POST handoff. The stored snapshot can be absent or from an earlier start. It is diagnostic data only. Share this report for follow-up testing. Gladius needs a four-shader-engine configuration and different raster state. The supplied Mesa build excludes 9924 from its Liverpool support. This kit does not enable GPU gaming, hardware metrics or game launch profiles on Pro.
+
+### Fat and Slim
+
+The first installation uses **Stage 0**. Verify a stable picture before any acceleration test. Stage 8 requires the matching driver and a valid Liverpool PS4F layout with all eight microcode images. If the panel reports missing or invalid PS4F, stay at Stage 0 and check the boot environment. Do not copy firmware between models.
+
+Save work, select **Stage 8**, check the command window for success, then restart twice. Leave the desktop running for at least 60 seconds after each boot. Run **Draw test**. Look for a successful Direct3D 11 shader readback using DXVK and RADV. A requested stage in the registry is insufficient proof of acceleration. Launch games through the panel to apply supported profiles. If the test fails, save a report. Choose **Stage 0** and restart once to return to display mode.
+
+## Recovery
+
+Use Windows Recovery, Troubleshoot, Advanced options, Startup Settings and Safe Mode. In Device Manager, open the display adapter and choose Driver, Roll Back Driver if available. Otherwise uninstall that device and remove its driver package. For manual recovery run **pnputil /enum-drivers** as administrator and match the published oemNN.inf against the saved report and original name. The original name is ps4dod.inf on Pro and ps4gpu.inf on Fat or Slim. Only after confirming the exact package use **pnputil /delete-driver oemNN.inf /uninstall** with the actual published name. Restart and confirm Basic Display or the previous working driver. Older ZIPs remain separate.
+
+## Source and validation notes
+
+Model and firmware references are in NarYuki/PS4-EDK2 revision 18f10837523d66cb1c9773de843ad5b57fb28ae4 under Ps4Pkg/Drivers/Ps4DisplayDxe/Dce8.c, Ps4Pkg/Include/Guid/Ps4GpuFw.h, phase4/gpu.c, payload/linux/ps4-kexec-common/firmware.h and windows/ps4gpu/umd/patches/0002. See also PS4-EDK2 pull request 33 and ps4boot/ps4-linux branch belize, drivers/gpu/drm/amd/amdgpu/gfx_v7_0.c for the different Gladius raster configuration. The kernel build inputs and instructions are in native/SOURCES.md. Required notices, third-party license terms and the PolyForm Noncommercial license are included. Standard INF verification reports two legacy shared router registry warnings for ps4gpu. The Pro INF passes the Windows driver isolation check. No Microsoft production signing or console certification is claimed.

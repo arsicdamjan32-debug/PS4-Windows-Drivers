@@ -1,0 +1,18 @@
+--- a/driver/umd/adl/adl-discover.cpp
++++ b/driver/umd/adl/adl-discover.cpp
+@@ -36,6 +36,6 @@
+ #define ADL_WIDE_NAME(x) ADL_WIDE_NAME2(x)
+ const wchar_t* const kOurServices[] = {ADL_WIDE_NAME(BC250_ADL_TEST_SERVICE)};
+ #else
+-const wchar_t* const kOurServices[] = {L"bc250kmd"};
++const wchar_t* const kOurServices[] = {L"ps4gpu"};
+ #endif
+ 
+@@ -145,4 +145,7 @@
+         }
++        if (c->gpu.vendor_id != 0x1002 || c->gpu.device_id != 0x9923) {
++            continue;
++        }
+         if (SetupDiGetDeviceInstanceIdW(set, &node, text, 512, nullptr)) {
+             ToText(c->gpu.instance_id, sizeof(c->gpu.instance_id), text);
+         }

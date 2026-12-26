@@ -1,0 +1,43 @@
+# Local Windows build inputs
+
+Clone this repository into a directory named Liverpool. Place the extracted standard PS4-Windows-Drivers folder from [42EDK II v1.0.4](https://github.com/NarYuki/PS4-EDK2/releases/tag/v1.0.4) next to Liverpool. Use the Test Mode distribution. Verify that the sibling directory contains ps4gpu/ps4gpu.inf and THIRD-PARTY.md. The scripts expect that directory structure.
+
+Create a build directory under Liverpool. These are the external inputs and SHA-256 digests used for the published test kit.
+
+| Cached input | Source | SHA-256 |
+|---|---|---|
+| base.tar.gz | https://codeload.github.com/D-Ogi/amdgpu-wddm/tar.gz/d58af2be9cc84e4f09ebdc28d1f7a3573ba4ae9e | 30D879DD877373A379256027DF3819A452A3F788B5F76281F4A9979C829D7315 |
+| upstream.sh | https://raw.githubusercontent.com/NarYuki/PS4-EDK2/v1.0.4/windows/ps4gpu/build.sh | E3BE893FAE19117C135B2E62E334319D52E95A3E1C797D9B70658FD2FF9B3BC2 |
+| crt.c | same tag and directory | AA5129E0C6A1D78B4B482379313609052AEFD68AE73755A891A702C5CBDF3BF8 |
+| prefix.h | same tag and directory | 4A803C0167FBDABDF0F989B6F94873434350A27095894C1532D9DF965265CABC |
+| checkpe.py | same tag and directory | 60E6387AF112283479E928E7CE255FA759EAE0DF392B7FAD34BFD4402C402AE1 |
+| microsoft.windows.wdk.x64.zip | Microsoft.Windows.WDK.x64 10.0.26100.6584 from NuGet | C393D03DFB640B5C92F546B32F6770EF68CD3AAF691956E7D66D8E2C28A1B55E |
+| microsoft.windows.sdk.cpp.zip | Microsoft.Windows.SDK.CPP 10.0.26100.9457 from NuGet | 1C8B332ABBA402808880DDBA4D70E663F834DED44CF4771A2C191E9485E7CDCD |
+| llvm.zip | mstorsjo/llvm-mingw release 20261215, llvm-mingw-20261215-ucrt-x86_64.zip | 3A8A99A53BA23F48E8F9C41214E3170A97AEB1B0B7D9DD2EB4E2C514669A2797 |
+| git.zip | git-for-windows/git v2.56.1.windows.2, MinGit-2.56.1.2-64-bit.zip | E9A9CAD9BE796C049D2BF709AADB728D85615011675B8E0C67548BDA66F30D28 |
+| python.zip | Python.org 3.12.10 Windows embeddable package x64 | 4ACBED6DD1C744B0376E3B1CF57CE906F9DC9E95E68824584C8099A63025A3C3 |
+
+For a fresh build, extract the source archive under build\base with its first directory stripped. Use the driver, third_party and tools/gpu subtrees and the license and notice files. Extract LLVM under build using its original top-level directory, MinGit under build\git, Python under build\python, and both NuGet archives under build in their lowercase package name directories. Copy the four files from the PS4-EDK2 build directory under build using the names above. From the Liverpool directory, apply these patches to the fresh source in order. Skip this step for the existing patched tree.
+
+~~~bat
+build\git\cmd\git.exe -C build\base apply ../../../PS4-Windows-Drivers/ps4gpu/ps4-liverpool.patch
+build\git\cmd\git.exe -C build\base apply ../../native/telemetry.patch ../../native/adl.patch
+~~~
+
+The native build script derives the file list and kernel flags from the pinned build.sh. The architecture is x64 Windows MSVC. The kernel uses the retail firmware path. No raw debug escapes or development kit firmware are enabled. The production ADL builds do not contain the test hooks. The GPU user-mode engines remain the files from the original package. See its licenses/SOURCES.txt for exact revisions.
+
+## Acceleration test kit
+
+Use the original supplied release directory as the sibling PS4-Windows-Drivers folder. Keep its original graphics DLLs, manifests, INF, licenses and scripts intact. The new source overlays are generated from the local patched base in build/family/source and build/pro/source. Neither overlay is applied to the shared base. The two .patch files document the resulting changes alongside ps4_model.h and gladius_probe.h. The panel requires MSVC Build Tools 2022, Windows SDK and .NET Framework 4.8.
+
+~~~bat
+build\python\python.exe native\build.py --family
+build\python\python.exe native\build.py --gladius
+build\python\python.exe native\catalog.py
+Build.cmd
+build\python\python.exe native\test-models.py
+native\test.cmd
+build\python\python.exe native\kit.py
+~~~
+
+The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks.

@@ -1,0 +1,122 @@
+"""Reproducible overlays for the accelerated Liverpool family and the Gladius DOD."""
+from pathlib import Path
+from difflib import unified_diff
+import re,shutil,runpy
+
+models={'9920':'Fat CUH-10xx or 11xx','9922':'Fat CUH-12xx','9923':'Slim CUH-2xxx'}
+
+def replace(code,old,new):
+    if code.count(old)!=1: raise ValueError(old)
+    return code.replace(old,new)
+
+def generate(root,src,obj,pro):
+    folder=obj/'source'
+    folder.mkdir(exist_ok=True)
+    if pro:
+        display=runpy.run_path(str(root/'native/display.py'))
+        display['generate'](root,src,obj,obj/'initial.patch')
+    changes=''
+    for name in (['liverpool.c','liverpool_hw.c','display.c'] if pro else ['liverpool.c','liverpool_caps.c','liverpool_ucode.c']):
+        rel='driver/kmd/'+name
+        original=(src/rel).read_text()
+        code=(folder/name).read_text() if pro and name!='display.c' else original
+        if name=='display.c':
+            code=replace(code,'    for (y = Rect.top; y < Rect.bottom; y++)','''    // A tightly packed full-width update can use one contiguous write.
+    // Partial or padded surfaces must preserve the pitch and untouched pixels.
+    if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
+        Device->Post.Pitch == Device->Post.Width*4u && (ULONG)Present->Pitch == Device->Post.Pitch) {
+        SIZE_T start = (SIZE_T)Rect.top * Device->Post.Pitch;
+        RtlCopyMemory((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
+                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch);
+        return;
+    }
+    for (y = Rect.top; y < Rect.bottom; y++)''')
+            code=replace(code,'    if (!device->PresentSeen) GuardStage(StageFirstPresent);','''    if (!Present->pSource || (ULONG)Present->Pitch < device->Post.Width*4u ||
+        (Present->NumMoves && !Present->pMoves) || (Present->NumDirtyRects && !Present->pDirtyRect))
+        return STATUS_INVALID_PARAMETER;
+    if (!device->PresentSeen) GuardStage(StageFirstPresent);''')
+        if name=='liverpool.c':
+            code=replace(code,'if (LvpScanoutPitch(crtc,', '''if (Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
+        LvpScanoutPitch(crtc,''')
+            if pro:
+                # The existing DCE8 probe only maps BAR5 read-only. Reject active legacy IRQs,
+                # and refuse a line interrupt when its state could not be verified.
+                code=replace(code,'    if (ProbeInterrupt(Device, &message) && !message) {\n        status = STATUS_DEVICE_CONFIGURATION_ERROR;\n        goto failed;\n    }','')
+                code=replace(code,'    // Only the firmware surface handed over by dxgkrnl is usable. Never guess\n    // the scan-out address from Slim BAR offsets on a different graphics chip.', '''    {
+        PHYSICAL_ADDRESS bar;
+        BOOLEAN line = ProbeInterrupt(Device, &message) && !message;
+        ULONG barBytes;
+        DXGK_DISPLAY_INFORMATION scanout;
+        NTSTATUS probe;
+        if (!NT_SUCCESS(status)) goto failed;
+        probe = LiverpoolProbe(Device,&bar,&barBytes,&message,&scanout);
+        if (!NT_SUCCESS(probe) || (!scanout.Width && (line || !Device->Post.Width || !Device->Post.Height || !Device->Post.PhysicAddress.QuadPart))) {
+            status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
+            goto failed;
+        }
+        if (!Device->Post.Width || !Device->Post.Height || !Device->Post.PhysicAddress.QuadPart) {
+            Device->Post = scanout;
+            status = STATUS_SUCCESS;
+            GuardLog("gladius: recovered active EDK II scanout from DCE8");
+        } else if (scanout.Width && (Device->Post.PhysicAddress.QuadPart != scanout.PhysicAddress.QuadPart ||
+                   Device->Post.Pitch != scanout.Pitch)) {
+            status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
+            goto failed;
+        }
+    }''')
+                code=replace(code,'#if LIVERPOOL_ALLOW_LINE_IH','#if 0')
+                code=replace(code,'    ULONG location, offset, ihRing','    ULONG memMiB;\n    ULONG location, offset, ihRing')
+                code=replace(code,'    ihRing = ProbeRead','    memMiB = ProbeRead(mmio, 0x150Au * 4u);\n    ihRing = ProbeRead')
+                code=replace(code,'    if (interrupt && !message &&','    GladiusRecord(Device, location, memMiB, pitch, interrupt, message, Scanout->Width != 0);\n    if (interrupt && !message &&')
+                code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "gladius_probe.h"')
+            else:
+                code=replace(code,'Device->PciId != LIVERPOOL_PCI_ID','!Ps4Liverpool(Device->PciId)')
+                code=replace(code,'this image starts 1002:9923 only','unexpected device, expected Fat or Slim')
+        if name=='liverpool_caps.c':
+            code=replace(code,'    if ((config[0] & 0xFFFFu) != 0x1002u) config[0] = LIVERPOOL_PCI_ID;', '''    // Use the verified enumeration identity, even on a failed subsequent read.
+    if (!Ps4Liverpool(Device->PciId)) return STATUS_NOT_SUPPORTED;
+    config[0] = Device->PciId;''')
+            code=replace(code,'        (void)Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &config[0], 0, 4, &got);\n','')
+        if name=='liverpool_ucode.c':
+            code=replace(code,'    store = (const PS4F_STORE*)(buf + PS4F_ACPI_HEADER_BYTES);','''    if (!Hw->Device || !Ps4Liverpool(Hw->Device->PciId) || Ps4CheckStore(buf,tableBytes,Hw->Device->PciId)) {
+        ExFreePoolWithTag(buf, LVP_TAG);
+        return STATUS_INVALID_IMAGE_FORMAT;
+    }
+    store = (const PS4F_STORE*)(buf + PS4F_ACPI_HEADER_BYTES);''')
+            code=replace(code,'    GuardLog("liverpool: ucode: ACPI PS4F unavailable (0x%08X), trying driver directory", (ULONG)status);','''    GuardLog("liverpool: ucode: missing or invalid PS4F (0x%08X)", (ULONG)status);
+    return status;''')
+        if name not in ['liverpool_hw.c','display.c']:code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "ps4_model.h"')
+        (folder/name).write_text(code,newline='\n')
+        changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
+    (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')
+    return folder
+
+def package(root,out,pro):
+    if pro:
+        runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
+        inf=out/'ps4dod.inf'
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.2'))
+        return
+    base=root.parent/'PS4-Windows-Drivers/ps4gpu'
+    inf=(base/'ps4gpu.inf').read_text()
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.3.0')
+    inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
+    inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
+    lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
+    inf=replace(inf,lines,''.join(lines.replace('9923',did).replace('DeviceName','Name'+did) for did in models))
+    inf=replace(inf,'DeviceName  = "AMD Radeon (PS4 Liverpool)"','\n'.join('Name'+did+' = "PS4 Liverpool '+label+'"' for did,label in models.items()))
+    (out/'ps4gpu.inf').write_bytes(inf.replace('\n','\r\n').encode('ascii'))
+    for name in re.findall(r'^([\w.]+)\s*=',inf.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M):
+        if name!='ps4gpu.sys':shutil.copy2(base/name,out/name)
+    script=(base/'set-stage.ps1').read_text()
+    script=script[:script.index('    $gpu =')] + r'''    $ErrorActionPreference = 'Stop'
+    $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[023](?:&|\\|$)' })
+    if ($found.Count -ne 1) { throw 'Expected exactly one PS4 Fat or Slim display adapter.' }
+    $gpu = $found[0]
+''' + script[script.index('    $service ='):]
+    script=script.replace('run install.cmd first','use Liverpool.exe first')
+    script=script.replace('    $before =',r'''    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.3.0') { throw 'Install the matching 1.0.3.0 driver first.' }
+    $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
+    (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))
+    for f in ['set-stage.cmd','uninstall.cmd','uninstall.ps1','NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)
+    shutil.copytree(base/'licenses',out/'licenses',dirs_exist_ok=True)

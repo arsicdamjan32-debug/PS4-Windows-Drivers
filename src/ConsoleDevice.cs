@@ -1,0 +1,137 @@
+using System;
+using System.IO;
+using System.Management;
+using System.Text;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
+using Microsoft.Win32;
+
+internal class Device {
+    public string Name="No PS4 graphics device detected", Service="", Version="", Stage="unknown", Id="", Instance="", Marker="", Inf="", Hardware="";
+    public bool Bound,Firmware,Ambiguous,TestMode,SupportedOS;
+    public bool Found {get{return Id.Length!=0;}}
+    public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
+    public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
+    public string ProReport="";
+    internal static string ReadProReport(byte[] data){
+        if(data==null || data.Length!=28 || BitConverter.ToUInt32(data,0)!=0x99240001u)return "";
+        uint range=BitConverter.ToUInt32(data,4), mem=BitConverter.ToUInt32(data,8), pitch=BitConverter.ToUInt32(data,12);
+        uint irq=BitConverter.ToUInt32(data,16), surface=BitConverter.ToUInt32(data,20), post=BitConverter.ToUInt32(data,24);
+        if(irq>2 || surface>1 || post>1)return "";
+        return "Last Gladius probe    VRAM range "+range+" MiB    CONFIG_MEMSIZE "+mem+" MiB    "+(range==mem && mem>=64 && mem<=8192?"consistent":"check reservation")+
+            "    IRQ "+new[]{"none","line","MSI"}[irq]+Environment.NewLine+"DCE8    pitch "+pitch+" pixels    GOP surface "+(surface==1?"verified":"unconfirmed")+"    POST "+(post==1?"present":"missing");
+    }
+    public bool Healthy;
+    public string StoreStatus="PS4F missing";
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.1";}}
+    public bool OldSlim {get{return Bound && Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1");}}
+    public bool Upgrade {get{return OldDisplay || (OldSlim && Stage=="0");}}
+    public bool CanArm {get{return CanRender && Version=="1.0.3.0" && Firmware && TestMode;}}
+    public bool CanRender {get{return Liverpool && Bound && Edk;}}
+    public string Target {get{return Liverpool?"ps4gpu":"ps4dod";}}
+    public string Reason {
+        get {
+            if(Ambiguous) return "Multiple PS4 display devices found. Installation is blocked.";
+            if(!Found) return "Offline mode. Open this panel in Windows on your PS4 to detect the model.";
+            if(!Edk) return "No matching 42EDK II ACPI table. Installation is blocked.";
+            if(!SupportedOS) return "Requires Windows x64 build 19041 or newer.";
+            if(OldSlim && Stage!="0")return "Select Stage 0 and restart before updating this Slim driver.";
+            if(Bound && !Upgrade && Liverpool && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
+            if(Bound && !Upgrade) return Liverpool?"Use the draw test after stage 8 and two restarts to confirm acceleration.":"Firmware display only. 3D acceleration is unavailable for this model.";
+            if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";
+            if(!Upgrade && Service.Length!=0 && !Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) return "Another driver or device error is present. Check Device Manager before installing.";
+            if(Hardware.Length==0)return "No matching Plug and Play hardware ID. Check the display device in Device Manager.";
+            return "";
+        }
+    }
+    internal static string HardwareId(string id,string[] values){
+        foreach(string value in values??new string[0]){
+            var item=Identify(value);
+            if(item.Found && item.Id==id && value.Length<=200 && value.IndexOf((char)92,4)<0)return value;
+        }
+        return "";
+    }
+    public static Device Identify(string instance){
+        var d=new Device();
+        Match m=Regex.Match(instance??"",@"^PCI\\VEN_1002&DEV_(9920|9922|9923|9924)(?=&|\\|$)",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        if(!m.Success)return d;
+        d.Id=m.Groups[1].Value;d.Instance=instance;
+        switch(d.Id){
+            case "9920":d.Name="PS4 Fat   /   CUH-10xx or 11xx";break;
+            case "9922":d.Name="PS4 Fat   /   CUH-12xx";break;
+            case "9923":d.Name="PS4 Slim   /   CUH-2xxx";break;
+            case "9924":d.Name="PS4 Pro   /   CUH-7xxx";break;
+        }
+        return d;
+    }
+    [DllImport("kernel32.dll")] static extern uint GetSystemFirmwareTable(uint provider,uint id,byte[] buffer,uint size);
+    [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int type,ref Integrity value,int size,out int written);
+    [StructLayout(LayoutKind.Sequential)] struct Integrity {internal int Length, Options;}
+    static byte[] Table(string signature){
+        uint id=BitConverter.ToUInt32(Encoding.ASCII.GetBytes(signature),0);
+        uint size=GetSystemFirmwareTable(0x41435049,id,null,0);
+        if(size<36 || size>1048576)return null;
+        var data=new byte[size];
+        return GetSystemFirmwareTable(0x41435049,id,data,size)==size?data:null;
+    }
+    internal static string MarkerOf(byte[] table){
+        if(table==null || table.Length<36 || BitConverter.ToUInt32(table,4)!=table.Length)return "";
+        int checksum=0;foreach(byte v in table)checksum+=v;
+        if((checksum&255)!=0)return "";
+        string sig=Encoding.ASCII.GetString(table,0,4),oem=Encoding.ASCII.GetString(table,10,6),tag=Encoding.ASCII.GetString(table,16,8);
+        if(sig=="PS4F" && oem=="PS4UEF" && tag=="PS4GPUFW" && table.Length>36)return sig;
+        if(sig=="MCFG" && oem=="PS4EFI" && tag=="PS4MCFG ")return sig;
+        if(sig=="APIC" && oem=="PS4EFI" && tag=="PS4MADT ")return sig;
+        if(sig=="DSDT" && oem=="PS4EDK" && tag=="PS4DSDT ")return sig;
+        return "";
+    }
+    [DllImport("LiverpoolGpu.dll")] static extern int VerifyStore(byte[] data,int size,uint pci);
+    internal void CheckStore(byte[] data){
+        Firmware=false;StoreStatus="PS4F missing";
+        if(!Found || data==null)return;
+        int code=VerifyStore(data,data.Length,(Convert.ToUInt32(Id,16)<<16)|0x1002u);
+        Firmware=code==0;
+        if(Firmware)StoreStatus=(Liverpool?"Liverpool":"Gladius")+" PS4F headers valid (8/8)";
+        else StoreStatus=code==35?"PS4F RLC size mismatch":"Invalid PS4F (check "+code+")";
+    }
+    public static Device Scan(){
+        var d=new Device();
+        using(var search=new ManagementObjectSearcher("SELECT DeviceID,Service,ConfigManagerErrorCode FROM Win32_PnPEntity WHERE Present=True AND PNPClass='Display'"))
+        using(var rows=search.Get())foreach(ManagementObject row in rows){
+            var next=Identify(Convert.ToString(row["DeviceID"]));
+            if(!next.Found) continue;
+            if(d.Found)return new Device{Ambiguous=true,Name="Conflicting PS4 hardware IDs"};
+            d=next;d.Service=Convert.ToString(row["Service"]);
+            d.Healthy=Convert.ToString(row["ConfigManagerErrorCode"])=="0";
+            d.Bound=d.Healthy && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase);
+            using(var dev=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\"+d.Instance)){
+                if(dev!=null)d.Hardware=HardwareId(d.Id,dev.GetValue("HardwareID") as string[]);
+                string key=dev==null?null:dev.GetValue("Driver") as string;
+                if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){
+                    if(drv!=null && d.Id=="9924" && d.Bound)d.ProReport=ReadProReport(drv.GetValue("GladiusLastProbe") as byte[]);
+                    if(drv!=null){d.Version=Convert.ToString(drv.GetValue("DriverVersion"));d.Stage=Convert.ToString(drv.GetValue("Ps4GpuStage","unknown"));d.Inf=Convert.ToString(drv.GetValue("InfPath"));}
+                }
+            }
+        }
+        if(!d.Found)return d;
+        foreach(string sig in new[]{"PS4F","MCFG","APIC","DSDT"}){
+            var table=Table(sig);
+            if(sig=="PS4F") {d.CheckStore(table);if(!d.Firmware)continue;}
+            d.Marker=MarkerOf(table); if(d.Marker!="")break;
+        }
+
+        int written;var ci=new Integrity{Length=8};
+        d.TestMode=NtQuerySystemInformation(103,ref ci,8,out written)>=0 && (ci.Options&2)!=0;
+        int build;d.SupportedOS=Environment.Is64BitOperatingSystem && Int32.TryParse(Convert.ToString(Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion","CurrentBuildNumber","0")),out build) && build>=19041;
+        return d;
+    }
+    public string Summary(){
+        if(!Found)return "Supported families    /    PS4 Fat, Slim and Pro";
+        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Liverpool?"   Stage "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
+    }
+    public string PackageDirectory(){
+        if(!Found || Ambiguous)throw new InvalidOperationException("No unique PS4 display adapter.");
+        if(Liverpool)return Gpu.Package();
+        return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","Gladius",Id));
+    }
+}

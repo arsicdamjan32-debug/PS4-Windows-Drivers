@@ -1,0 +1,76 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web.Script.Serialization;
+using Microsoft.Win32;
+
+internal static class Gpu {
+    [DllImport("LiverpoolGpu.dll")] internal static extern IntPtr OpenMonitor(int host);
+    [DllImport("LiverpoolGpu.dll")] internal static extern void CloseMonitor(IntPtr handle);
+    [DllImport("LiverpoolGpu.dll")] internal static extern void Sample(IntPtr handle, out int temp, out int load);
+    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int DrawTest(int host, StringBuilder text);
+    [DllImport("kernel32.dll")] internal static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    internal static string Digest(string path) {
+        using(var f=File.OpenRead(path)) using(var hash=SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(f)).Replace("-","");
+    }
+    internal static string Package() {
+        string dir=AppDomain.CurrentDomain.BaseDirectory;
+        foreach(string rel in new[]{@"ps4gpu",@"..\ps4gpu"}) {
+            string pkg=Path.GetFullPath(Path.Combine(dir,rel));
+            if(File.Exists(Path.Combine(pkg,"ps4gpu.inf"))) return pkg;
+        }
+        throw new IOException("Keep the Panel folder beside the matching ps4gpu folder.");
+    }
+    internal static string StageScript() {
+        string pkg=Package();
+        string cmd=Path.Combine(pkg,"set-stage.cmd");
+        if(Digest(cmd)!="6A33128DAA904EB88D4C642BA31C5DC78E04115D868E6742D3204DA7F96B6B3B" ||
+           Digest(Path.Combine(pkg,"set-stage.ps1"))!="16D1BAB667D3D6D20291D74B5B7644349FE3DA4056C64D34099709CB9D709A26")
+            throw new IOException("The stage scripts differ from the matching driver kit. Check the source before running them.");
+        return cmd;
+    }
+}
+public class Game {
+    public string Exe {get;set;}
+    public int[] Options {get;set;}
+    public override string ToString(){return Path.GetFileName(Exe)+"    -    "+Path.GetDirectoryName(Exe);}
+    public static readonly string[] Names={"FRAME_RATE_LIMIT","VSYNC","MAX_FRAME_LATENCY","ANISOTROPY","PERFORMANCE_OVERLAY","RENDER_ON_CPU"};
+    public static readonly string[] Titles={"Frame cap","Vertical sync","Frame queue","Anisotropic filtering","D3D11 overlay","D3D11 route"};
+    public static readonly int[][] Values={new[]{-1,0,30,40,45,50,60,90,120},new[]{-1,0,1},new[]{-1,1,2,3},new[]{-1,1,2,4,8,16},new[]{-1,0,1},new[]{-1,0,1}};
+    public static readonly string[][] Labels={new[]{"Inherit","Uncapped","30 FPS","40 FPS","45 FPS","50 FPS","60 FPS","90 FPS","120 FPS"},new[]{"Inherit","Off","On"},new[]{"Inherit","1 frame","2 frames","3 frames"},new[]{"Inherit","1x","2x","4x","8x","16x"},new[]{"Inherit","Off","On"},new[]{"Inherit","Prefer GPU","Force CPU"}};
+    public Game(){ Options=new int[Names.Length]; }
+    public void Validate(){
+        if(String.IsNullOrEmpty(Exe) || !Path.IsPathRooted(Exe) || !String.Equals(Path.GetExtension(Exe),".exe",StringComparison.OrdinalIgnoreCase) || Options==null || Options.Length!=Names.Length) throw new InvalidDataException("Invalid game profile.");
+        for(int i=0;i<Options.Length;i++) if(Options[i]<0 || Options[i]>=Values[i].Length)throw new InvalidDataException("Invalid profile value.");
+    }
+    public ProcessStartInfo LaunchInfo(){
+        Validate();
+        if(!File.Exists(Exe))throw new FileNotFoundException("Select the installed game's executable again.",Exe);
+        var info=new ProcessStartInfo(Exe){UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(Exe)};
+        for(int i=0;i<Options.Length;i++){
+            int v=Values[i][Options[i]];
+            if(v>=0) info.EnvironmentVariables["AMDGPU_WDDM_"+Names[i]]=v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+        return info;
+    }
+    public static List<Game> Load(string path){
+        if(!File.Exists(path)) return new List<Game>();
+        var games=new JavaScriptSerializer().Deserialize<List<Game>>(File.ReadAllText(path));
+        if(games==null) throw new InvalidDataException("Unable to read game list.");
+        foreach(Game g in games)g.Validate();
+        return games;
+    }
+    public static void Save(string path,List<Game> games){
+        foreach(Game g in games)g.Validate();
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        File.WriteAllText(tmp,new JavaScriptSerializer().Serialize(games));
+        if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+    }
+}

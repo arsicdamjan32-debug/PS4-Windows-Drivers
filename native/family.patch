@@ -1,0 +1,86 @@
+--- a/driver/kmd/liverpool.c
++++ b/driver/kmd/liverpool.c
+@@ -26,6 +26,7 @@
+ // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
+ // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "state_kernel.h"
+ #include "liverpool_hw.h"
+ 
+@@ -278,7 +279,8 @@
+     GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
+     // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
+     // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
+-    if (LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
++    if (Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
++        LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
+         Scanout->Width = xEnd;
+         Scanout->Height = yEnd;
+         Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
+@@ -514,8 +516,8 @@
+                                                 &bytes);
+     Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
+     GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
+-    if (Device->PciId != LIVERPOOL_PCI_ID) {
+-        GuardLog("liverpool: this image starts 1002:9923 only");
++    if (!Ps4Liverpool(Device->PciId)) {
++        GuardLog("liverpool: unexpected device, expected Fat or Slim");
+         status = STATUS_NOT_SUPPORTED;
+         goto failed;
+     }
+--- a/driver/kmd/liverpool_caps.c
++++ b/driver/kmd/liverpool_caps.c
+@@ -12,6 +12,7 @@
+ //   - constants of this chip otherwise (gfx_v7_0.c gpu_early_init CHIP_LIVERPOOL, cik.c external_rev_id).
+ // The memory heaps are set by wddm.c afterwards (VramPatchCaps), as for every device.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ #include "../contract/bc250_umd_private.h"
+ #include "umd_caps.h"
+@@ -42,10 +43,11 @@
+     // Dword 0 (vendor, device) and dword 2 (revision in its low byte) of the configuration space.
+     if (Device->Dxgk.DxgkCbReadDeviceSpace != NULL) {
+         ULONG got = 0;
+-        (void)Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &config[0], 0, 4, &got);
+         (void)Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &config[1], 8, 4, &got);
+     }
+-    if ((config[0] & 0xFFFFu) != 0x1002u) config[0] = LIVERPOOL_PCI_ID;
++    // Use the verified enumeration identity, even on a failed subsequent read.
++    if (!Ps4Liverpool(Device->PciId)) return STATUS_NOT_SUPPORTED;
++    config[0] = Device->PciId;
+     rev = config[1] & 0xFFu;
+ 
+     RtlZeroMemory(Out, Bytes);
+--- a/driver/kmd/liverpool_ucode.c
++++ b/driver/kmd/liverpool_ucode.c
+@@ -12,6 +12,7 @@
+ // images are read and validated with the rest so that a package without them is refused here, but stage 1 does
+ // not load them: the compute micro engines stay halted until stage 2 sets up their queues.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ #include <aux_klib.h>
+ 
+@@ -101,6 +102,10 @@
+         ExFreePoolWithTag(buf, LVP_TAG);
+         return STATUS_INVALID_IMAGE_FORMAT;
+     }
++    if (!Hw->Device || !Ps4Liverpool(Hw->Device->PciId) || Ps4CheckStore(buf,tableBytes,Hw->Device->PciId)) {
++        ExFreePoolWithTag(buf, LVP_TAG);
++        return STATUS_INVALID_IMAGE_FORMAT;
++    }
+     store = (const PS4F_STORE*)(buf + PS4F_ACPI_HEADER_BYTES);
+     if (store->Magic != PS4F_STORE_MAGIC || store->Version != PS4F_STORE_VERSION ||
+         store->TotalBytes < sizeof(PS4F_STORE) ||
+@@ -165,7 +170,8 @@
+ #if !PS4GPU_KIT_UCODE
+     status = FwLoadFromAcpi(Hw);
+     if (NT_SUCCESS(status)) return STATUS_SUCCESS;
+-    GuardLog("liverpool: ucode: ACPI PS4F unavailable (0x%08X), trying driver directory", (ULONG)status);
++    GuardLog("liverpool: ucode: missing or invalid PS4F (0x%08X)", (ULONG)status);
++    return status;
+ #else
+     // development-kit build (build.sh PS4GPU_KIT_UCODE=1): the owner's kit liverpool_*.bin next to the driver; PS4F unused
+     GuardLog("liverpool: ucode: kit build, reading the driver directory");

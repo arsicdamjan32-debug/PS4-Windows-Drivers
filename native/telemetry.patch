@@ -1,0 +1,104 @@
+--- a/driver/kmd/perf_data.c
++++ b/driver/kmd/perf_data.c
+@@ -68,7 +68,7 @@
+     return 1;
+ }
+ 
+-static void PerfSources(BC250_DEVICE* Device, BC250_PERF_SOURCES* S)
++static void PerfSources(BC250_DEVICE* Device, BC250_PERF_SOURCES* S, BOOLEAN ReadTemperature)
+ {
+     BC250_DPM_SNAP dpm;
+     BC250_DPM_METRICS metrics;
+@@ -103,10 +103,13 @@
+     }
+     if (Device->Liverpool) {
+         unsigned c;
+-        if (LiverpoolSensor(Device, &c) || LiverpoolTemperature(&c)) {
++        // Only the live adapter data includes a temperature. Avoid a PCI read and possible
++        // hypervisor call for every node counter sample and static capability query.
++        if (ReadTemperature && (LiverpoolSensor(Device, &c) || LiverpoolTemperature(&c))) {
+             S->TemperatureValid = 1;
+             S->TemperatureMc = c * 1000u;
+         }
++        S->LiverpoolThermalLimits = 1;
+         S->TemperatureWarningMc = 85000u;       // the fan curve's top point is 80 C
+         S->TemperatureMaxMc = 95000u;
+     }
+@@ -138,7 +141,7 @@
+ 
+     if (!NT_SUCCESS(status)) return status;
+     if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+-    PerfSources(Device, &sources);
++    PerfSources(Device, &sources, FALSE);
+     Bc250PerfFillNode(&sources, ordinal < 32u && (GfxNodeMask & (1u << ordinal)) != 0u, &node);
+     RtlZeroMemory(out, Query->OutputDataSize);
+     out->Frequency = node.Frequency;
+@@ -160,7 +163,7 @@
+ 
+     if (!NT_SUCCESS(status)) return status;
+     if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+-    PerfSources(Device, &sources);
++    PerfSources(Device, &sources, TRUE);
+     Bc250PerfFillAdapter(&sources, &adapter);
+     RtlZeroMemory(out, Query->OutputDataSize);
+     out->MemoryFrequency = adapter.MemoryFrequency;
+@@ -184,7 +187,7 @@
+ 
+     if (!NT_SUCCESS(status)) return status;
+     if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+-    PerfSources(Device, &sources);
++    PerfSources(Device, &sources, FALSE);
+     Bc250PerfFillCaps(&sources, &caps);
+     RtlZeroMemory(out, Query->OutputDataSize);
+     out->MaxMemoryBandwidth = caps.MaxMemoryBandwidth;
+@@ -209,7 +212,10 @@
+     Bc250PerfCopyName((unsigned short*)out->BiosVersion, (const unsigned short*)Device->VbiosPartNumber);
+     RtlZeroMemory(&ip, sizeof(ip));         // the lookup writes only a row it found
+     (void)Bc250AsicIpLookup(BC250_PCI_VENDOR(Device->PciId), BC250_PCI_DEVICE(Device->PciId), &ip);
+-    Bc250PerfArchitecture(ip.Gc, (unsigned short*)out->GpuArchitecture);
++    if (Device->Liverpool && ip.Gc == 0u)
++        Bc250PerfCopyName((unsigned short*)out->GpuArchitecture, L"Liverpool (GCN 2)");
++    else
++        Bc250PerfArchitecture(ip.Gc, (unsigned short*)out->GpuArchitecture);
+     return STATUS_SUCCESS;
+ }
+ 
+--- a/driver/kmd/perf_data.h
++++ b/driver/kmd/perf_data.h
+@@ -36,6 +36,7 @@
+     int FanValid;
+     unsigned FanRpm;                        // the main fan (Bc250PerfMainFan)
+     int PoweredOn;                          // the adapter is in D0 and its power transaction is not in progress
++    int LiverpoolThermalLimits;          // PS4 has temperature limits but no BC-250 clock envelope
+     int EnvelopeValid;
+     unsigned GfxMaxMHz, GfxMaxMv;           // the top of the qualified clock table
+     unsigned GfxMaxOcMHz, GfxMaxOcMv;       // the top of the overclock tier in force (the table's top for none)
+@@ -155,7 +156,7 @@
+     Out->MaxMemoryBandwidth = Out->MaxPCIEBandwidth = 0ull;
+     Out->MaxFanRPM = 0u;
+     Out->TemperatureMax = Out->TemperatureWarning = 0u;
+-    if (!S->EnvelopeValid && S->TemperatureMaxMc == 0) return;      // PS4: thermal limits without a clock envelope
++    if (!S->EnvelopeValid && !S->LiverpoolThermalLimits) return;      // PS4: thermal limits without a clock envelope
+     Out->TemperatureMax = Bc250PerfDeciCelsius(S->TemperatureMaxMc);
+     Out->TemperatureWarning = Bc250PerfDeciCelsius(S->TemperatureWarningMc);
+ }
+--- a/driver/kmd/test/perf_data_test.c
++++ b/driver/kmd/test/perf_data_test.c
+@@ -189,6 +189,17 @@
+     Bc250PerfFillCaps(&s, &c);
+     CHECK(c.TemperatureWarning == 0u && c.TemperatureMax == 0u && c.MaxFanRPM == 0u);
+     CHECK(c.MaxMemoryBandwidth == 0ull && c.MaxPCIEBandwidth == 0ull);
++    // Liverpool reports thermal limits without claiming a BC-250 frequency or voltage table.
++    s.LiverpoolThermalLimits = 1;
++    s.TemperatureWarningMc = 85000;
++    s.TemperatureMaxMc = 95000;
++    Bc250PerfFillCaps(&s, &c);
++    CHECK(c.TemperatureWarning == 850u && c.TemperatureMax == 950u);
++    {
++        BC250_PERF_NODE node;
++        Bc250PerfFillNode(&s, 1, &node);
++        CHECK(node.MaxFrequency == 0ull && node.VoltageMax == 0u);
++    }
+ }
+ 
+ static void TestMainFan(void)

@@ -1,0 +1,135 @@
+#include "../native/ps4_model.h"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shlwapi.h>
+#include <dxgi1_2.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
+#include <wrl/client.h>
+#include <pdh.h>
+#include <pdhmsg.h>
+#include <algorithm>
+#include <vector>
+#include <cmath>
+#include <cwchar>
+using Microsoft::WRL::ComPtr;
+#define API extern "C" __declspec(dllexport)
+
+API int VerifyStore(const unsigned char *data, unsigned int bytes, unsigned int pci) {
+    return Ps4CheckStore(data,bytes,pci);
+}
+
+// Never select the default adapter implicitly. Host mode is only for development tests.
+static ComPtr<IDXGIAdapter1> findGpu(bool host, DXGI_ADAPTER_DESC1 &desc) {
+    ComPtr<IDXGIFactory1> f;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return {};
+    for (UINT i=0; ; ++i) {
+        ComPtr<IDXGIAdapter1> a;
+        if (FAILED(f->EnumAdapters1(i,&a))) return {};
+        if (FAILED(a->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+        if (host || (desc.VendorId==0x1002 && desc.DeviceId<=0xffff && Ps4Liverpool((desc.DeviceId<<16)|desc.VendorId))) return a;
+    }
+}
+
+struct Monitor {
+    PDH_HQUERY query{};
+    PDH_HCOUNTER busy{};
+    D3DKMT_HANDLE adapter{};
+    wchar_t identifier[80]{};
+    ~Monitor(){
+        if(query) PdhCloseQuery(query);
+        if(adapter){ D3DKMT_CLOSEADAPTER c{adapter}; D3DKMTCloseAdapter(&c); }
+    }
+};
+API Monitor* OpenMonitor(int host) {
+    DXGI_ADAPTER_DESC1 desc{};
+    if (!findGpu(host!=0,desc)) return nullptr;
+    auto m = new Monitor();
+    D3DKMT_OPENADAPTERFROMLUID o{}; o.AdapterLuid=desc.AdapterLuid;
+    if(D3DKMTOpenAdapterFromLuid(&o)>=0) m->adapter=o.hAdapter;
+    swprintf_s(m->identifier,L"_luid_0x%08x_0x%08x_phys_0_eng_0_engtype_3D",(UINT)o.AdapterLuid.HighPart,o.AdapterLuid.LowPart);
+    if(!PdhOpenQueryW(nullptr,0,&m->query) &&
+       !PdhAddEnglishCounterW(m->query,L"\\GPU Engine(*)\\Utilization Percentage",0,&m->busy))
+        PdhCollectQueryData(m->query);
+    return m;
+}
+API void CloseMonitor(Monitor* m){ delete m; }
+API void Sample(Monitor* m, int* deciC, int* load){
+    *deciC=*load=-1;
+    if(!m) return;
+    if(m->adapter){
+        D3DKMT_ADAPTER_PERFDATA data{};
+        D3DKMT_QUERYADAPTERINFO q{m->adapter,KMTQAITYPE_ADAPTERPERFDATA,&data,sizeof(data)};
+        if(D3DKMTQueryAdapterInfo(&q)>=0 && data.Temperature>0 && data.Temperature<=1500)
+            *deciC=data.Temperature;
+    }
+    if(!m->busy || PdhCollectQueryData(m->query)) return;
+    DWORD size=0,count=0;
+    if(PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,nullptr)!=PDH_MORE_DATA || size>16777216) return;
+    std::vector<BYTE> buffer(size);
+    auto items=reinterpret_cast<PDH_FMT_COUNTERVALUE_ITEM_W*>(buffer.data());
+    if(PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,items)) return;
+    bool found=false;
+    double sum=0;
+    for(DWORD i=0;i<count;i++) {
+        auto &v=items[i].FmtValue;
+        if(v.CStatus>PDH_CSTATUS_NEW_DATA || !std::isfinite(v.doubleValue)) continue;
+        if(StrStrIW(items[i].szName,m->identifier)) {sum+=v.doubleValue;found=true;}
+    }
+    if(found) *load=(int)std::clamp(sum+0.5,0.0,100.0);
+}
+
+// Draw a full-screen triangle and verify two distinct shader outputs through a staging resource.
+// Verification excludes the software router and an explicit WARP adapter.
+#define TRY(call) do { HRESULT hr=(call); if(FAILED(hr)) { swprintf_s(msg,512,L"%hs failed (0x%08X)",#call,(UINT)hr); return 0; } } while(0)
+API int DrawTest(int host, wchar_t* msg){
+    DXGI_ADAPTER_DESC1 desc{};
+    auto a=findGpu(host!=0,desc);
+    if(!a){wcscpy_s(msg,512,L"No matching DXGI hardware adapter.");return 0;}
+    D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_0;
+    ComPtr<ID3D11Device> d; ComPtr<ID3D11DeviceContext> c;
+    TRY(D3D11CreateDevice(a.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,&fl,1,D3D11_SDK_VERSION,&d,nullptr,&c));
+    if(!host && (!GetModuleHandleW(L"amdgpu_wddm_dxvk.dll") || !GetModuleHandleW(L"amdgpu_wddm_radv_d3d11.dll") || GetModuleHandleW(L"bc250d3d.dll"))){
+        wcscpy_s(msg,512,L"The PS4 DXVK + RADV route could not be confirmed. Check stage 8 and CPU overrides.");return 0;
+    }
+    const char shader[]=R"(
+    float4 vs(uint id:SV_VertexID):SV_POSITION {
+        return float4(id==1?3:-1, id==2?-3:1, 0, 1);
+    }
+    float4 ps(float4 p:SV_POSITION):SV_TARGET {
+        return float4(p.x/1280.0,p.y/720.0,0.5,1.0);
+    })";
+    ComPtr<ID3DBlob> v,p;
+    TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&v,nullptr));
+    TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&p,nullptr));
+    ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps;
+    TRY(d->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs));
+    TRY(d->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
+    D3D11_TEXTURE2D_DESC td{1280,720,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0};
+    ComPtr<ID3D11Texture2D> rt,read;
+    TRY(d->CreateTexture2D(&td,nullptr,&rt));
+    td.Usage=D3D11_USAGE_STAGING;td.BindFlags=0;td.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    TRY(d->CreateTexture2D(&td,nullptr,&read));
+    ComPtr<ID3D11RenderTargetView> view;
+    TRY(d->CreateRenderTargetView(rt.Get(),nullptr,&view));
+    D3D11_VIEWPORT vp{0,0,1280,720,0,1};
+    c->RSSetViewports(1,&vp); c->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(vs.Get(),nullptr,0);c->PSSetShader(ps.Get(),nullptr,0);
+    c->Draw(3,0); c->OMSetRenderTargets(0,nullptr,nullptr);
+    c->CopyResource(read.Get(),rt.Get());
+    D3D11_MAPPED_SUBRESOURCE map{};
+    TRY(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+    bool ok=true;
+    for(int i:{1,3}){
+        auto px=(BYTE*)map.pData+180*i*map.RowPitch+320*i*4;
+        ok=ok && abs(px[0]-64*i)<=2 && abs(px[1]-64*i)<=2 && abs(px[2]-128)<=1 && px[3]==255;
+    }
+    c->Unmap(read.Get(),0);
+    swprintf_s(msg,512,L"%s  /  %s  /  720p shader readback %s",desc.Description,host?L"Host D3D11":L"D3D11 via DXVK + RADV",ok?L"passed":L"failed");
+    return ok?1:0;
+}
+

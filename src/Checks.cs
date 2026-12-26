@@ -1,0 +1,102 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+internal static class Checks {
+    static void Word(byte[] a,int pos,int value){Array.Copy(BitConverter.GetBytes(value),0,a,pos,4);}
+    static void FixChecksum(byte[] a){a[9]=0;int sum=0;foreach(byte v in a)sum+=v;a[9]=unchecked((byte)-sum);}
+    // Synthetic v1 descriptors with zero-filled bodies. These never leave the host test.
+    static byte[] Store(bool pro){
+        int[] sizes={16768,16768,8576,16768,16768,pro?8192:6144,4200,4200};
+        int total=116;foreach(int size in sizes)total+=size+256;
+        var a=new byte[total];Array.Copy(Encoding.ASCII.GetBytes("PS4F"),a,4);Word(a,4,total);a[8]=1;
+        Array.Copy(Encoding.ASCII.GetBytes("PS4UEFPS4GPUFW"),0,a,10,14);Array.Copy(a,16,a,36,8);
+        Word(a,44,1);Word(a,48,total-36);
+        int offset=116;
+        for(int i=0;i<8;i++){
+            Word(a,52+i*8,offset-36);Word(a,56+i*8,sizes[i]+256);
+            Word(a,offset,sizes[i]+256);Word(a,offset+4,i<5?44:i==5?52:48);Word(a,offset+8,1);
+            Word(a,offset+12,i<6?0x20007:0x10002);Word(a,offset+20,sizes[i]);Word(a,offset+24,256);
+            offset+=sizes[i]+256;
+        }
+        FixChecksum(a);return a;
+    }
+    internal static int Run(string output){
+        var log=new StringBuilder();
+        Action<bool,string> check=(ok,name)=>{log.AppendLine((ok?"PASS  ":"FAIL  ")+name); File.WriteAllText(output,log.ToString());if(!ok)throw new Exception(name);};
+        var snapshot=new byte[28];Word(snapshot,0,unchecked((int)0x99240001u));Word(snapshot,4,2048);Word(snapshot,8,2048);
+        Word(snapshot,12,1920);Word(snapshot,16,2);Word(snapshot,20,1);
+        check(Device.ReadProReport(snapshot).Contains("consistent    IRQ MSI") && Device.ReadProReport(snapshot).Contains("POST missing"),"Decode Pro read-only snapshot");
+        Word(snapshot,8,512);check(Device.ReadProReport(snapshot).Contains("check reservation"),"Detect conflicting Pro VRAM sizes");
+        snapshot[0]=5;check(Device.ReadProReport(snapshot)=="","Refuse unknown Pro snapshot format");
+        var acpi=new byte[60];
+        Array.Copy(Encoding.ASCII.GetBytes("MCFG"),acpi,4);acpi[4]=60;
+        Array.Copy(Encoding.ASCII.GetBytes("PS4EFIPS4MCFG "),0,acpi,10,14);
+        int sum=0;foreach(byte v in acpi)sum+=v;acpi[9]=unchecked((byte)-sum);
+        check(Device.MarkerOf(acpi)=="MCFG","42EDK II MCFG");
+        acpi[11]++;check(Device.MarkerOf(acpi)=="","Invalid firmware checksum");
+        acpi[9]--;check(Device.MarkerOf(acpi)=="","Wrong ACPI OEM");
+        foreach(string invalid in new[]{"PCI\\VEN_1002&DEV_9921&REV_01","PCI\\VEN_1002&DEV_99230&REV_01","PCI\\VEN_8086&DEV_9924","USB\\VEN_1002&DEV_9922",""})
+            check(!Device.Identify(invalid).Found,"Reject "+invalid);
+        foreach(string did in new[]{"9920","9922","9923","9924"}){
+            var unit=Device.Identify(@"pci\ven_1002&dev_"+did+@"&subsys_abcd1002\1");
+            check(unit.Found && unit.Id==did && unit.Name.Contains(did=="9923"?"Slim":did=="9924"?"Pro":"Fat"),"Map "+did+" to "+unit.Name);
+            unit.Service="BasicDisplay";unit.SupportedOS=true;unit.TestMode=true;
+            check(unit.Reason!="","Block missing firmware "+did);
+            unit.Marker="MCFG";unit.TestMode=false;
+            check(unit.Reason!="","Block unsigned configuration "+did);
+            unit.TestMode=true;check(unit.Reason!="","Reject missing hardware ID "+did);
+            unit.Hardware=Device.HardwareId(did,new[]{@"PCI\VEN_1002&DEV_9921",@"PCI\VEN_1002&DEV_"+did+"&SUBSYS_00111002&REV_21"});
+            Install.RequireMatch(unit,did);
+            bool mismatch=false;try{Install.RequireMatch(unit,did=="9923"?"9924":"9923");}catch(InvalidOperationException){mismatch=true;}
+            check(mismatch,"Re-check selection "+did);
+            Install.Verify(unit);
+            check(unit.Target==(did!="9924"?"ps4gpu":"ps4dod"),"Verified package "+did);
+            unit.Bound=true;check(unit.CanRender==(did!="9924") && unit.Reason!="","Stage and reinstall guard "+did);
+            unit.Healthy=true;unit.Version="1.0.0.1";unit.Service="ps4dod";unit.Bound=!unit.Liverpool;
+            if(did!="9923")check(unit.Upgrade && unit.Reason=="","Update earlier display package "+did);
+            if(did=="9923"){
+                unit.Service="ps4gpu";unit.Bound=true;unit.Version="1.0.2.1";unit.Stage="8";
+                check(!unit.Upgrade && !unit.CanArm && unit.Reason!="","Require stage 0 before Slim update");
+                unit.Stage="0";check(unit.Upgrade && unit.Reason=="","Allow stage 0 Slim update");
+            }
+            unit.Service=unit.Target;unit.Version=unit.Liverpool?"1.0.3.0":"1.0.0.2";unit.Bound=true;
+            var table=Store(!unit.Liverpool);unit.CheckStore(table);
+            check(unit.Firmware && unit.CanArm==unit.Liverpool && !unit.Upgrade,"Stage gate and model firmware "+did);
+            unit.CheckStore(Store(unit.Liverpool));check(!unit.Firmware && !unit.CanArm && unit.StoreStatus.Contains("RLC"),"Reject wrong RLC "+did);
+            table[9]++;unit.CheckStore(table);check(!unit.Firmware,"Bad PS4F checksum "+did);
+            Word(table,60,80);FixChecksum(table);unit.CheckStore(table);check(!unit.Firmware,"Reject overlapping entries "+did);
+            Word(table,60,-4);FixChecksum(table);unit.CheckStore(table);check(!unit.Firmware,"Reject offset overflow "+did);
+            table=Store(!unit.Liverpool);Word(table,116+12,0);FixChecksum(table);unit.CheckStore(table);check(!unit.Firmware,"Reject incompatible IP "+did);
+            unit.Ambiguous=true;check(!unit.CanRender && !unit.Edk && unit.Reason!="","Block ambiguous hardware "+did);
+        }
+        var d=Device.Scan();check(!d.Found,"Development PC has no PS4 GPU");
+        check(Gpu.OpenMonitor(0)==IntPtr.Zero,"No PS4 monitor attached to an unrelated card");
+        var msg=new StringBuilder(512);check(Gpu.DrawTest(0,msg)==0,"Reject unrelated render device");
+        check(File.Exists(Gpu.StageScript()),"Bundled stage script digests");
+        var game=new Game{Exe=Application.ExecutablePath,Options=new[]{6,1,1,2,2,1}};
+        string path=output+".json";
+        Game.Save(path,new List<Game>{game});Game.Save(path,new List<Game>{game});
+        var loaded=Game.Load(path)[0];var info=loaded.LaunchInfo();
+        var expect=new[]{"60","0","1","2","1","0"};
+        for(int i=0;i<Game.Names.Length;i++)check(info.EnvironmentVariables["AMDGPU_WDDM_"+Game.Names[i]]==expect[i],Game.Names[i]);
+        loaded.Options[0]=1000;bool rejected=false;try{loaded.LaunchInfo();}catch(InvalidDataException){rejected=true;}
+        check(rejected,"Out of range setting rejected");
+        using(var form=new Dashboard(true)) using(var bmp=new Bitmap(form.ClientSize.Width,form.ClientSize.Height)){
+            form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000); form.ShowInTaskbar=false; form.Opacity=0; form.Show(); Application.DoEvents();
+            var pro=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");pro.Marker="MCFG";pro.TestMode=true;pro.SupportedOS=true;pro.Service="BasicDisplay";pro.Hardware=@"PCI\VEN_1002&DEV_9924&SUBSYS_01231002";
+            form.DisplayDevice(pro);Application.DoEvents(); using(var g=Graphics.FromImage(bmp))g.Clear(form.BackColor); foreach(Control child in form.Controls)child.DrawToBitmap(bmp,child.Bounds); form.Hide();bmp.Save(output+".png",System.Drawing.Imaging.ImageFormat.Png);
+        }
+        check(true,"Pro UI fixture render");
+        var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");
+        try{
+            Thread.Sleep(1100);int temp,load;Gpu.Sample(monitor,out temp,out load);
+            check(temp>=-1 && temp<=1500 && load>=-1 && load<=100,"Host sample (tenths C, GPU %) "+temp+", "+load);
+        }finally{Gpu.CloseMonitor(monitor);}
+        msg.Clear();int draw=Gpu.DrawTest(1,msg);check(draw==1,msg.ToString());
+        return 0;
+    }
+}

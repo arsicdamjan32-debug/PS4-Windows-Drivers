@@ -1,0 +1,276 @@
+--- a/driver/kmd/liverpool.c
++++ b/driver/kmd/liverpool.c
+@@ -26,6 +26,8 @@
+ // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
+ // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
++#include "gladius_probe.h"
+ #include "state_kernel.h"
+ #include "liverpool_hw.h"
+ 
+@@ -168,6 +170,7 @@
+             if (d->Type != CmResourceTypeInterrupt) continue;
+             found = TRUE;
+             *Message = (d->Flags & CM_RESOURCE_INTERRUPT_MESSAGE) != 0;
++            if (!*Message) return TRUE;
+             GuardLog("liverpool: interrupt resource %s, flags 0x%X", *Message ? "message" : "line", (ULONG)d->Flags);
+         }
+     }
+@@ -217,6 +220,7 @@
+     PHYSICAL_ADDRESS bar;
+     const UCHAR* mmio;
+     ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
++    ULONG memMiB;
+     ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
+     ULONGLONG surface, vramMc, vramCpu, expected;
+     BOOLEAN message = FALSE, interrupt;
+@@ -254,6 +258,7 @@
+     viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
+     location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
+     offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
++    memMiB = ProbeRead(mmio, 0x150Au * 4u);
+     ihRing = ProbeRead(mmio, LVP_IH_RB_CNTL);
+     ihControl = ProbeRead(mmio, LVP_IH_CNTL);
+     ihRptr = ProbeRead(mmio, LVP_IH_RB_RPTR);
+@@ -278,7 +283,8 @@
+     GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
+     // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
+     // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
+-    if (LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
++    if (Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
++        LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
+         Scanout->Width = xEnd;
+         Scanout->Height = yEnd;
+         Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
+@@ -286,9 +292,10 @@
+         Scanout->PhysicAddress.QuadPart = (LONGLONG)expected;
+         Scanout->TargetId = BC250_CHILD_UID;
+     }
++    GladiusRecord(Device, location, memMiB, pitch, interrupt, message, Scanout->Width != 0);
+     if (interrupt && !message && (ihRing & LVP_IH_RB_ENABLE) && (ihControl & LVP_IH_ENABLE_INTR)) {
+         GuardLog("liverpool: the GPU interrupt controller is enabled on a line interrupt nobody acknowledges");
+-#if LIVERPOOL_ALLOW_LINE_IH
++#if 0
+         GuardLog("liverpool: started all the same, this image allows it");
+ #else
+         return STATUS_DEVICE_HARDWARE_ERROR;
+@@ -321,7 +328,7 @@
+     ULONGLONG now;
+ 
+     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+-    LiverpoolStagePresented(Device);
++
+     // The picture check (wddm.c WddmLiverpoolPictureDump): at the first present 20 s and 90 s into the start, on the
+     // full table, when the raw state value Ps4GpuPictureDump is not 0 (hwtest.py sets it).
+     if (Device->FullWddm && g_PictureWanted && g_Presents != 0) {
+@@ -356,7 +363,7 @@
+     g_Confirmed = TRUE;
+     GuardLog("liverpool: presents for %u s, confirming this start 0x%08X", LIVERPOOL_CONFIRM_SECONDS,
+              (ULONG)GuardConfirmStartDurable());
+-    LiverpoolStageConfirm(Device);
++
+     InteropStartConfirmed(Device);
+ }
+ 
+@@ -426,11 +433,9 @@
+ NTSTATUS LiverpoolStartDevice(_Inout_ BC250_DEVICE* Device, _In_ PDXGK_START_INFO StartInfo,
+                               _In_ PDXGKRNL_INTERFACE Interface, _Out_ PULONG Sources, _Out_ PULONG Children)
+ {
+-    ULONG pci = 0, bytes = 0, barBytes = 0;
+-    PHYSICAL_ADDRESS bar;
++    ULONG pci = 0, bytes = 0;
+     BOOLEAN message = FALSE;
+-    DXGK_DISPLAY_INFORMATION scanout;
+-    NTSTATUS status, probeStatus;
++    NTSTATUS status;
+ 
+     // The durable state first, as on the BC-250: nothing below may run on an unpublished generation (pnp.c).
+     status = DriverStateActivateDevice(Device->PhysicalDeviceObject);
+@@ -441,23 +446,11 @@
+     GuardStage(StageStartEnter);
+     GuardLogKeepEpisode(L"start");
+     GuardRecordStartAttempt();
+-    // Stage 1: what Ps4GpuStage asks for and whether an earlier attempt at it died (liverpool_hw.c). Before the
+-    // guard, because the first start after such a death takes the dead start's count back.
+-    LiverpoolStagePrepare(Device);
+     // The boot-loop guard, durable: counted and flushed before the first thing that could take the machine down.
+     status = GuardCheckAndCountStart(TRUE);
+     if (!NT_SUCCESS(status)) {
+-        // A refused start would leave the console with no display at all. Stage 0 is the safe state the guard
+-        // exists for: no engine, no register written. The stage request is dropped for this start, the count
+-        // starts over, and the start goes on as stage 0. On the full table (which DriverEntry only takes with a
+-        // count of 0) there is no stage 0; it starts as it is, once, and the record keeps the next load off it.
+-        LiverpoolStageStop(Device);
+         GuardStage(StageRefusedByGuard);
+-        GuardLog("liverpool: guard refused the start (0x%08X): count reset, this start runs as stage 0", (ULONG)status);
+-        GuardResetUnconfirmedStarts();
+-        status = GuardCheckAndCountStart(TRUE);
+-        if (!NT_SUCCESS(status)) GuardLog("liverpool: guard still refuses (0x%08X), starting regardless", (ULONG)status);
+-        status = STATUS_SUCCESS;
++        return status; // let the OS recover instead of repeating a failed display start
+     }
+     GuardStage(StageStartGuardPassed);
+ 
+@@ -514,11 +507,15 @@
+                                                 &bytes);
+     Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
+     GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
+-    if (Device->PciId != LIVERPOOL_PCI_ID) {
+-        GuardLog("liverpool: this image starts 1002:9923 only");
++#if PS4_DOD_ID != 0x9920 && PS4_DOD_ID != 0x9922 && PS4_DOD_ID != 0x9924
++#error The framebuffer variant must target one known Fat or Pro GPU
++#endif
++    if (Device->PciId != (((ULONG)PS4_DOD_ID << 16u) | 0x1002u)) {
+         status = STATUS_NOT_SUPPORTED;
+         goto failed;
+     }
++    // There is no interrupt handler for a level-triggered GPU line in this variant.
++
+ 
+     GuardStartStep(L"AcquirePostDisplayOwnership");
+     status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
+@@ -526,18 +523,35 @@
+     GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
+              Device->Post.Width, Device->Post.Height, Device->Post.Pitch, (ULONG)Device->Post.ColorFormat,
+              (ULONGLONG)Device->Post.PhysicAddress.QuadPart, Device->Post.TargetId);
+-    // The read-only look at the display engine first: it also says what is on screen when dxgkrnl has no POST
+-    // display to hand over (after a full-table run, or any owner that did not hand it back).
+-    GuardStartStep(L"LiverpoolProbe");
+-    probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
+-    if (Device->Post.Width == 0 || Device->Post.Height == 0 || Device->Post.PhysicAddress.QuadPart == 0) {
+-        if (scanout.Width != 0) {
++    {
++        PHYSICAL_ADDRESS bar;
++        BOOLEAN line = ProbeInterrupt(Device, &message) && !message;
++        ULONG barBytes;
++        DXGK_DISPLAY_INFORMATION scanout;
++        NTSTATUS probe;
++        if (!NT_SUCCESS(status)) goto failed;
++        probe = LiverpoolProbe(Device,&bar,&barBytes,&message,&scanout);
++        if (!NT_SUCCESS(probe) || (!scanout.Width && (line || !Device->Post.Width || !Device->Post.Height || !Device->Post.PhysicAddress.QuadPart))) {
++            status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
++            goto failed;
++        }
++        if (!Device->Post.Width || !Device->Post.Height || !Device->Post.PhysicAddress.QuadPart) {
+             Device->Post = scanout;
+             status = STATUS_SUCCESS;
+-            GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
+-                     "inherited from the display engine", scanout.Width, scanout.Height, scanout.Pitch,
+-                     (ULONGLONG)scanout.PhysicAddress.QuadPart);
+-        } else GuardLog("liverpool: no POST display from dxgkrnl, and the display engine scans out nothing usable");
++            GuardLog("gladius: recovered active EDK II scanout from DCE8");
++        } else if (scanout.Width && (Device->Post.PhysicAddress.QuadPart != scanout.PhysicAddress.QuadPart ||
++                   Device->Post.Pitch != scanout.Pitch)) {
++            status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
++            goto failed;
++        }
++    }
++    if (!NT_SUCCESS(status)) goto failed;
++    if (Device->Post.Width != 1920 || Device->Post.Height != 1080 ||
++        Device->Post.Pitch < 1920u * 4u || Device->Post.Pitch > 8192u ||
++        (Device->Post.Pitch & 3u) != 0 || Device->Post.PhysicAddress.QuadPart <= 0 ||
++        Device->Post.PhysicAddress.QuadPart > MAXLONGLONG - 8192 * 1080) {
++        status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
++        goto failed;
+     }
+     Device->DisplayStart = Bc250DisplayStartClassify(status, Device->Post.Width, Device->Post.Height,
+                                                      Device->Post.Pitch, (ULONGLONG)Device->Post.PhysicAddress.QuadPart);
+@@ -559,8 +573,7 @@
+              (ULONGLONG)Device->FramebufferLength);
+     GuardStage(StageStartFramebufferMapped);
+ 
+-    status = probeStatus;
+-    if (!NT_SUCCESS(status)) goto failed;
++
+ 
+     // The one mode: the POST geometry with unspecified frequencies, the display-only form (FullWddm is FALSE, so
+     // this reads no register), and modeset.c's software state for it: one source mode, identity, no EDID.
+@@ -568,30 +581,14 @@
+     status = DisplayPrepareInheritedTiming(Device);
+     if (!NT_SUCCESS(status)) goto failed;
+     ModesetStart(Device);
+-    // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
+-    // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
+-    GuardStartStep(L"LiverpoolStage");
+-    LiverpoolStageRun(Device, bar, barBytes, message);
+     GuardStage(StageStartMmioDone);
+-    if (LiverpoolFullTable()) {
+-        status = LiverpoolStartFull(Device, message);
+-        if (!NT_SUCCESS(status)) goto failed;
+-    }
+-
+     InterlockedExchange(&Device->RetainedPowerPhase, BC250_POWER_ACTIVE);
+     Device->Started = TRUE;
+     *Sources = 1;
+     *Children = 1;
+     GuardStage(StageStartDone);
+     GuardRecordStartStarted();
+-    if (Device->FullWddm) {
+-        GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
+-        // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
+-        // reported 0 MiB (Win32_VideoController.AdapterRAM), and programs that size themselves by it see no memory.
+-        HardwareInfoWrite(Device, NULL, 0);
+-    } else
+-    GuardLog("liverpool: started, display-only, %s", Device->LiverpoolHw != NULL && ((LVP_HW*)Device->LiverpoolHw)->Reached != 0 ?
+-             "stage 1 engines behind it" : "no register written");
++    GuardLog("PS4 DOD: firmware display only, hardware acceleration disabled");
+     return STATUS_SUCCESS;
+ 
+ failed:
+--- a/driver/kmd/liverpool_hw.c
++++ b/driver/kmd/liverpool_hw.c
+@@ -327,22 +327,9 @@
+ 
+ BOOLEAN LiverpoolEntryFullTable(void)
+ {
+-    ULONG arm = 0, recordLevel = 0, recordArm = 0;
+-    const NTSTATUS armStatus = DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm);
+-    const BOOLEAN record = NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_TRYING, &recordLevel)) &&
+-                           NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_TRYING_ARM, &recordArm));
+-    const BOOLEAN wanted = (BOOLEAN)LvpEntryFullTable(NT_SUCCESS(armStatus), arm, record, recordArm);
+-
+-    const ULONG unconfirmed = GuardUnconfirmedStartCount();
+-    g_EntryFullTable = wanted && LVP_FULL_TABLE_BUILT && unconfirmed == 0;
+-    if (wanted && unconfirmed != 0)
+-        GuardLog("liverpool: entry: %lu unconfirmed starts, full table not taken this load", unconfirmed);
+-    GuardLog("liverpool: entry: full table arm 0x%08X (0x%08X), crash record %s level 0x%lX arm 0x%08X: %s", arm,
+-             (ULONG)armStatus, record ? "present" : "absent", recordLevel, recordArm,
+-             g_EntryFullTable ? "FULL WDDM TABLE" :
+-             wanted ? "full table armed, but not built into this image: display-only table" :
+-             NT_SUCCESS(armStatus) ? "the armed attempt died: display-only table" : "display-only table");
+-    return g_EntryFullTable;
++    // Ignore even a stale registry request from an accelerated installation.
++    g_EntryFullTable = FALSE;
++    return FALSE;
+ }
+ 
+ // A start on either table: keep Ps4GpuFullTableArm in step with the request. Returns the level the bring-up levels
+--- a/driver/kmd/display.c
++++ b/driver/kmd/display.c
+@@ -2223,6 +2223,15 @@
+     if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
+     if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
+ 
++    // A tightly packed full-width update can use one contiguous write.
++    // Partial or padded surfaces must preserve the pitch and untouched pixels.
++    if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
++        Device->Post.Pitch == Device->Post.Width*4u && (ULONG)Present->Pitch == Device->Post.Pitch) {
++        SIZE_T start = (SIZE_T)Rect.top * Device->Post.Pitch;
++        RtlCopyMemory((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
++                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch);
++        return;
++    }
+     for (y = Rect.top; y < Rect.bottom; y++)
+     {
+         const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
+@@ -2241,6 +2250,9 @@
+     if (!device->Started || device->Framebuffer == NULL || !device->SourceVisible || !device->ModeActive)
+         return STATUS_SUCCESS;
+ 
++    if (!Present->pSource || (ULONG)Present->Pitch < device->Post.Width*4u ||
++        (Present->NumMoves && !Present->pMoves) || (Present->NumDirtyRects && !Present->pDirtyRect))
++        return STATUS_INVALID_PARAMETER;
+     if (!device->PresentSeen) GuardStage(StageFirstPresent);
+ 
+     // The source image is the complete new frame, so a move is just one more rectangle that changed.
