@@ -19,7 +19,7 @@
  #define LVP_IH_SRC_CP_EOP                               181
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -541,8 +541,8 @@
+@@ -543,8 +543,8 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -30,7 +30,7 @@
          status = STATUS_NOT_SUPPORTED;
          goto failed;
      }
-@@ -610,7 +610,17 @@
+@@ -612,7 +612,17 @@
          Ps4RecordEngine(Device,11,status);
          goto failed;
      }
