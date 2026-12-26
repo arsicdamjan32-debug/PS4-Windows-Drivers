@@ -32,8 +32,9 @@ def generate(root,src,obj,pro):
     if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
         Device->Post.Pitch == Device->Post.Width*4u && (ULONG)Present->Pitch == Device->Post.Pitch) {
         SIZE_T start = (SIZE_T)Rect.top * Device->Post.Pitch;
-        RtlCopyMemory((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
-                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch);
+        Ps4CopyPixels((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
+                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch,
+                      Device->FramebufferCacheProtect == PAGE_WRITECOMBINE);
         return;
     }
     for (y = Rect.top; y < Rect.bottom; y++)''')
@@ -41,6 +42,9 @@ def generate(root,src,obj,pro):
         (Present->NumMoves && !Present->pMoves) || (Present->NumDirtyRects && !Present->pDirtyRect))
         return STATUS_INVALID_PARAMETER;
     if (!device->PresentSeen) GuardStage(StageFirstPresent);''')
+            code=replace(code,'#include "ps4_start.h"','#include "ps4_start.h"'+chr(10)+'#include "ps4_pixels.h"')
+            code=replace(code,'RtlCopyMemory(to, from, (SIZE_T)(Rect.right - Rect.left) * 4);',
+                         'Ps4CopyPixels(to, from, (SIZE_T)(Rect.right - Rect.left) * 4, Device->FramebufferCacheProtect == PAGE_WRITECOMBINE);')
             # Every rectangle reads the complete new source, including move destinations.
             # Combine consecutive bands only when their union is exactly rectangular.
             first=code.index('    for (i = 0; i < Present->NumMoves; i++) CopyRect')
@@ -376,6 +380,15 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
             code=replace(code,'    Bc250EscapeCommandsUnique();','    if (!device || !Escape) return STATUS_INVALID_PARAMETER;'+chr(10)+'    Bc250EscapeCommandsUnique();')
             code=replace(code,'    g_Presents++;','    InterlockedIncrement64(&Ps4Presents);'+chr(10)+'    g_Presents++;')
         if name=='wddm.c':
+            # Write one complete pixel instead of four byte stores on the ABGR path.
+            code=replace(code,'    if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }',"""    if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }
+    if (!(((SIZE_T)Dst | (SIZE_T)Src | Bytes) & 3u)) {
+        for (i=0; i<Bytes; i+=4) {
+            ULONG color = *(const ULONG*)(Src+i);
+            *(volatile ULONG*)(Dst+i) = (color & 0xff00ff00u) | ((color & 255u)<<16) | ((color>>16)&255u);
+        }
+        return;
+    }""")
             start=code.index('    static volatile LONG calls;',code.index('static NTSTATUS Bc250WddmPresent(_In_'))
             end=code.index('    return status;',start)
             code=code[:start]+"""    // Aggregate successful DDI calls only. No time reads or periodic GuardLog here.
@@ -395,11 +408,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.7'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.8'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.8.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.9.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -415,7 +428,7 @@ def package(root,out,pro):
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.2' } else { '1.0.8.0' }
+    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.3' } else { '1.0.9.0' }
     if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))

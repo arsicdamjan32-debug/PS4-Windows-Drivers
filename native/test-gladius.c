@@ -17,7 +17,7 @@ typedef struct {ULONG Type,DataLength;UCHAR Data[4];} KEY_VALUE_PARTIAL_INFORMAT
 typedef struct {int left,top,right,bottom;} RECT;
 typedef struct {struct {int x,y;} SourcePoint;RECT DestRect;} MOVE;
 typedef struct {UCHAR* pSource;int Pitch;ULONG NumMoves,NumDirtyRects;MOVE* pMoves;RECT* pDirtyRect;} DXGKARG_PRESENT_DISPLAYONLY;
-typedef struct {ULONG PciId,FullWddm,PhysicalDeviceObject;struct {PHYSICAL_ADDRESS PhysicAddress;ULONG Width,Height,Pitch;} Post;UCHAR* Framebuffer;} BC250_DEVICE;
+typedef struct {ULONG PciId,FullWddm,PhysicalDeviceObject;struct {PHYSICAL_ADDRESS PhysicAddress;ULONG Width,Height,Pitch;} Post;UCHAR* Framebuffer; ULONG FramebufferCacheProtect;} BC250_DEVICE;
 typedef struct _LVP_HW LVP_HW;
 typedef struct _RING {volatile ULONG* Data;ULONG Dwords,AlignMask,Nop,Lock,Wptr;void (*SetWptr)(LVP_HW*,struct _RING*);ULONG (*GetRptr)(LVP_HW*,struct _RING*);} LVP_RING;
 struct _LVP_HW {BC250_DEVICE* Device;ULONG MmioBytes,OutOfRange,WritesRefused,FwLoaded;volatile UCHAR* Mmio;LVP_RING Sdma[1];struct {struct {ULONG Words;} Info;} Fw[1];};
@@ -29,6 +29,8 @@ struct _LVP_HW {BC250_DEVICE* Device;ULONG MmioBytes,OutOfRange,WritesRefused,Fw
 #define REG_DWORD 4
 #define _In_
 #define RtlCopyMemory memcpy
+#define PAGE_WRITECOMBINE 1024
+#include "ps4_pixels.h"
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define KeEnterCriticalRegion()
 #define KeLeaveCriticalRegion()

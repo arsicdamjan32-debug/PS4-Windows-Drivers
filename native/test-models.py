@@ -10,6 +10,8 @@ family=(b/'family/source/display.c').read_text()
 copy=family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250PresentDisplayOnly(')]
 gmc=(b/'family/source/liverpool_gmc.c').read_text().split('NTSTATUS LvpGmcVerify(')[1]
 assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpUcodeLoad(Hw)')<gmc.index('LvpDirtyStartReset(Hw)')
+wddm=(b/'family/source/wddm.c').read_text()
+color=wddm[wddm.index('static void WddmCopyColorRow('):wddm.index('// Copy visible pixels row by row:')]
 program=r'''
 #include <assert.h>
 #include <string.h>
@@ -23,15 +25,38 @@ typedef int LONG;
 typedef unsigned int ULONG;
 typedef size_t SIZE_T;
 typedef struct {LONG left,top,right,bottom;} RECT;
-typedef struct {struct {ULONG Width,Height,Pitch;} Post; UCHAR* Framebuffer;} BC250_DEVICE;
+typedef struct {struct {ULONG Width,Height,Pitch;} Post; UCHAR* Framebuffer; ULONG FramebufferCacheProtect;} BC250_DEVICE;
 typedef unsigned long long ULONGLONG;
 typedef unsigned char BOOLEAN;
+#define PAGE_WRITECOMBINE 1024
+#include "ps4_pixels.h"
 #include "ps4_start.h"
 PS4_DISPLAY_STATS Ps4DisplayStats;
 typedef struct {RECT DestRect;} MOVE;
 typedef struct {const UCHAR* pSource; int Pitch; ULONG NumMoves,NumDirtyRects; MOVE* pMoves; RECT* pDirtyRect;} DXGKARG_PRESENT_DISPLAYONLY;
-''' +copy+ r'''
+''' +color+copy+ r'''
 int main(void){
+    {
+        unsigned char a[8224],b[8224],ref[8224];
+        for(int i=0;i<8224;i++)a[i]=(unsigned char)(i*37);
+        for(int wc=0;wc<2;wc++)for(int s=0;s<8;s++)for(int d=0;d<8;d++)
+        for(int n=0;n<=8192;n=n<260?n+1:n+4){
+            memset(b,0xaa,sizeof(b));memset(ref,0xaa,sizeof(ref));memcpy(ref+d,a+s,n);
+            Ps4CopyPixels(b+d,a+s,n,wc);assert(!memcmp(b,ref,sizeof(b)));
+        }
+        copies=0; Ps4CopyPixels(b,a,7680,1);assert(!copies && !memcmp(a,b,7680));
+        puts("PASS WC, unaligned and fallback rows including tail canaries");
+    }
+    {
+        unsigned char a[300],b[300],ref[300];
+        for(int i=0;i<300;i++)a[i]=(unsigned char)(i*31);
+        for(int swap=0;swap<2;swap++)for(int s=0;s<4;s++)for(int d=0;d<4;d++){
+            memset(b,0xaa,sizeof(b));memset(ref,0xaa,sizeof(ref));
+            for(int i=0;i<256;i++)ref[d+i]=a[s+(swap && !(i&1)?(i^2):i)];
+            WddmCopyColorRow(b+d,a+s,256,swap);assert(!memcmp(b,ref,sizeof(b)));
+        }
+        puts("PASS WDDM pixel channel order and row guards");
+    }
     assert(Ps4FullTiming(1920,1080,2200,1125));
     assert(!Ps4FullTiming(1920,1080,2199,1125) && !Ps4FullTiming(1920,1080,2200,1126));
     assert(!Ps4FullTiming(1280,1080,2200,1125) && !Ps4FullTiming(1920,720,2200,1125));

@@ -10,7 +10,21 @@
  #include "state_kernel.h"
  #include "vmid_pool.h"
  #include "startup.h"
-@@ -12111,16 +12114,9 @@
+@@ -10339,6 +10342,13 @@
+ {
+     SIZE_T i;
+     if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }
++    if (!(((SIZE_T)Dst | (SIZE_T)Src | Bytes) & 3u)) {
++        for (i=0; i<Bytes; i+=4) {
++            ULONG color = *(const ULONG*)(Src+i);
++            *(volatile ULONG*)(Dst+i) = (color & 0xff00ff00u) | ((color & 255u)<<16) | ((color>>16)&255u);
++        }
++        return;
++    }
+     for (i = 0; i < Bytes; i += 4)
+     {
+         Dst[i] = Src[i + 2]; Dst[i + 1] = Src[i + 1];
+@@ -12111,16 +12121,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {
@@ -412,17 +426,18 @@
      if (low != (ULONG)(Hw->VramMc >> 12) || high != (ULONG)(top >> 12))
 --- a/driver/kmd/display.c
 +++ b/driver/kmd/display.c
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,10 @@
  // Display side of the M3 miniport: one source, one target, one mode (the one the firmware left), present by
  // CPU copy into the firmware's framebuffer. No MMIO. Written against the documented display-only DDI.
  #include "bc250kmd.h"
 +#define PS4_METRICS_QUERY
 +#include "ps4_metrics.h"
 +#include "ps4_start.h"
++#include "ps4_pixels.h"
  #include "liverpool_uvd_job.h"
  ULONGLONG WddmContextRoot(_In_opt_ HANDLE hContext);
  ULONGLONG WddmDeviceRoot(_In_ HANDLE hAdapter, _In_opt_ HANDLE hDevice);
-@@ -48,7 +51,8 @@
+@@ -48,7 +52,8 @@
  {
      // M3 copies 32-bit pixels and nothing else. Any other firmware format is refused, not converted.
      if (!IsPostFormatSupported(Device->Post.ColorFormat)) return STATUS_GRAPHICS_INVALID_PIXELFORMAT;
@@ -432,7 +447,7 @@
  
      Device->FramebufferLength = (SIZE_T)Device->Post.Pitch * Device->Post.Height;
      Device->FramebufferCacheProtect = PAGE_WRITECOMBINE;
-@@ -701,10 +705,11 @@
+@@ -701,10 +706,11 @@
  NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Escape)
  {
      BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
@@ -445,7 +460,7 @@
      Bc250EscapeCommandsUnique();
  
  #ifdef PS4GPU_DEBUG_ESCAPES
-@@ -716,7 +721,7 @@
+@@ -716,7 +722,7 @@
                                    WddmDeviceRoot(hAdapter, Escape->hDevice) ? WddmDeviceRoot(hAdapter, Escape->hDevice) :
                                    WddmProcessRoot(hAdapter, ((LVP_UVD_JOB*)data)->FenceVa));
  #endif
@@ -454,7 +469,7 @@
      if (Escape->PrivateDriverDataSize >= 8 && data != NULL && data->Magic == BC250_ESCAPE_MAGIC &&
          data->Command == BC250_HIP_JOURNAL_COMMAND)
          return HipJournalEscape(device, Escape);
-@@ -2222,7 +2227,20 @@
+@@ -2222,30 +2228,141 @@
      if (Rect.right > (LONG)Device->Post.Width) Rect.right = (LONG)Device->Post.Width;
      if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
      if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
@@ -469,17 +484,21 @@
 +    if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
 +        Device->Post.Pitch == Device->Post.Width*4u && (ULONG)Present->Pitch == Device->Post.Pitch) {
 +        SIZE_T start = (SIZE_T)Rect.top * Device->Post.Pitch;
-+        RtlCopyMemory((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
-+                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch);
++        Ps4CopyPixels((UCHAR*)Device->Framebuffer + start, (const UCHAR*)Present->pSource + start,
++                      (SIZE_T)(Rect.bottom-Rect.top) * Device->Post.Pitch,
++                      Device->FramebufferCacheProtect == PAGE_WRITECOMBINE);
 +        return;
 +    }
      for (y = Rect.top; y < Rect.bottom; y++)
      {
          const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
-@@ -2231,21 +2249,118 @@
-     }
- }
- 
+         UCHAR* to = (UCHAR*)Device->Framebuffer + (SIZE_T)y * Device->Post.Pitch + (SIZE_T)Rect.left * 4;
+-        RtlCopyMemory(to, from, (SIZE_T)(Rect.right - Rect.left) * 4);
+-    }
++        Ps4CopyPixels(to, from, (SIZE_T)(Rect.right - Rect.left) * 4, Device->FramebufferCacheProtect == PAGE_WRITECOMBINE);
++    }
++}
++
 +// Hold at most eight rectangles on the stack. All reads use the final frame,
 +// so unrelated updates may be reordered, but holes must never be filled.
 +typedef struct { RECT Rects[8]; ULONG Count, Victim; } PS4_BATCH;
@@ -573,8 +592,8 @@
 +    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
 +    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
 +    FlushRects(device, Present, &pending);
-+}
-+
+ }
+ 
  NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PRESENT_DISPLAYONLY* Present)
  {
      BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
