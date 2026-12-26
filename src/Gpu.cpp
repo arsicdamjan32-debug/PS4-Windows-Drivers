@@ -3,7 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shlwapi.h>
-#include <dxgi1_2.h>
+#include <dxgi1_4.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <winternl.h>
@@ -25,16 +25,104 @@ API int VerifyStore(const unsigned char *data, unsigned int bytes, unsigned int 
     return Ps4CheckStore(data,bytes,pci);
 }
 
-// Never select the default adapter implicitly. Host mode is only for development tests.
-static ComPtr<IDXGIAdapter1> findGpu(bool host, DXGI_ADAPTER_DESC1 &desc) {
-    ComPtr<IDXGIFactory1> f;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&f)))) return {};
-    for (UINT i=0; ; ++i) {
-        ComPtr<IDXGIAdapter1> a;
-        if (FAILED(f->EnumAdapters1(i,&a))) return {};
-        if (FAILED(a->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
-        if (host || (desc.VendorId==0x1002 && desc.DeviceId<=0xffff && (desc.DeviceId==0x9924 || Ps4Liverpool((desc.DeviceId<<16)|desc.VendorId)))) return a;
+namespace {
+bool ps4Id(UINT vendor,UINT device){
+    return vendor==0x1002 && device<=0xffff && (device==0x9924 || Ps4Liverpool((device<<16)|vendor));
+}
+bool sameLuid(LUID a,LUID b){return a.LowPart==b.LowPart && a.HighPart==b.HighPart;}
+bool localHardware(const DXGI_ADAPTER_DESC1& d){
+    return !(d.Flags&(DXGI_ADAPTER_FLAG_SOFTWARE|DXGI_ADAPTER_FLAG_REMOTE));
+}
+template<class T> NTSTATUS kmtQuery(D3DKMT_HANDLE handle,KMTQUERYADAPTERINFOTYPE type,T& data){
+    D3DKMT_QUERYADAPTERINFO q{handle,type,&data,sizeof(data)};
+    return D3DKMTQueryAdapterInfo(&q);
+}
+
+// DXGI can expose only the software renderer while a display-only miniport
+// owns the PS4 output. Keep that adapter's telemetry separate from rendering.
+struct DxSelection {
+    ComPtr<IDXGIAdapter1> render;
+    LUID luid{};
+    UINT pci{};
+    wchar_t listing[192]{},error[72]{},kernel[96]{};
+
+    void list(const wchar_t* item){
+        size_t used=wcslen(listing);
+        _snwprintf_s(listing+used,_countof(listing)-used,_TRUNCATE,L"%s%s",used?L", ":L"",item);
     }
+    // EnumAdapters2 returns owned handles even on unrelated adapters. Only
+    // carry the PCI identity and LUID forward. The monitor opens its own handle.
+    void kernelLookup(IDXGIFactory1* factory){
+        D3DKMT_ADAPTERINFO entries[32]{};
+        D3DKMT_ENUMADAPTERS2 all{_countof(entries),entries};
+        NTSTATUS status=D3DKMTEnumAdapters2(&all);
+        if(status<0){swprintf_s(kernel,L"KMT enumeration failed 0x%08X",UINT(status));return;}
+        NTSTATUS idError=0;
+        UINT matches=0;
+        bool renderable=false;
+        for(ULONG i=0;i<std::min<ULONG>(all.NumAdapters,_countof(entries));i++){
+            auto& entry=entries[i];
+            D3DKMT_QUERY_DEVICE_IDS ids{};
+            NTSTATUS query=kmtQuery(entry.hAdapter,KMTQAITYPE_PHYSICALADAPTERDEVICEIDS,ids);
+            if(query<0)idError=query;
+            else if(ps4Id(ids.DeviceIds.VendorID,ids.DeviceIds.DeviceID)){
+                D3DKMT_ADAPTERTYPE type{};
+                NTSTATUS typed=kmtQuery(entry.hAdapter,KMTQAITYPE_ADAPTERTYPE,type);
+                if(typed<0 || !type.SoftwareDevice){
+                    ++matches;
+                    luid=entry.AdapterLuid;
+                    pci=(ids.DeviceIds.DeviceID<<16)|ids.DeviceIds.VendorID;
+                    renderable=typed>=0 && type.RenderSupported;
+                }
+            }
+            D3DKMT_CLOSEADAPTER close{entry.hAdapter};D3DKMTCloseAdapter(&close);
+        }
+        if(matches!=1){
+            pci=0;
+            if(matches)wcscpy_s(kernel,L"Multiple PS4 KMT adapters. Check Device Manager");
+            else if(idError<0)swprintf_s(kernel,L"KMT physical ID query failed 0x%08X",UINT(idError));
+            else swprintf_s(kernel,L"No PS4 PCI match in %lu KMT adapters",all.NumAdapters);
+            return;
+        }
+        if(!factory || !renderable)return;
+        // Retry via the actual kernel LUID. Do not adopt the default adapter,
+        // Microsoft Basic Render Driver, a mismatched PCI ID, or a remote device.
+        ComPtr<IDXGIFactory4> f4;
+        ComPtr<IDXGIAdapter1> candidate;
+        DXGI_ADAPTER_DESC1 d{};
+        HRESULT hr=factory->QueryInterface(IID_PPV_ARGS(&f4));
+        if(SUCCEEDED(hr))hr=f4->EnumAdapterByLuid(luid,IID_PPV_ARGS(&candidate));
+        if(SUCCEEDED(hr))hr=candidate->GetDesc1(&d);
+        if(FAILED(hr))swprintf_s(kernel,L"DXGI LUID lookup failed 0x%08X",UINT(hr));
+        else if(sameLuid(d.AdapterLuid,luid) && localHardware(d) && d.VendorId==(pci&0xffff) && d.DeviceId==(pci>>16)){
+            render=candidate;
+            wcscpy_s(kernel,L"Matched by KMT LUID");
+        }else wcscpy_s(kernel,L"DXGI LUID returned an incompatible adapter");
+    }
+    explicit DxSelection(bool host){
+        ComPtr<IDXGIFactory1> factory;
+        HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+        if(FAILED(hr))swprintf_s(error,L"CreateDXGIFactory1 failed 0x%08X",UINT(hr));
+        else for(UINT i=0;i<64;i++){
+            ComPtr<IDXGIAdapter1> a;
+            hr=factory->EnumAdapters1(i,&a);
+            if(hr==DXGI_ERROR_NOT_FOUND)break;
+            if(FAILED(hr)){swprintf_s(error,L"EnumAdapters1[%u] failed 0x%08X",i,UINT(hr));break;}
+            DXGI_ADAPTER_DESC1 d{};
+            wchar_t item[96]{};
+            hr=a->GetDesc1(&d);
+            if(FAILED(hr)){swprintf_s(item,L"GetDesc1[%u] failed 0x%08X",i,UINT(hr));list(item);continue;}
+            swprintf_s(item,L"%04X:%04X %.36s%s",d.VendorId,d.DeviceId,d.Description,
+                       d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE?L" (software)":d.Flags&DXGI_ADAPTER_FLAG_REMOTE?L" (remote)":L"");
+            list(item);
+            if(!render && localHardware(d) && (host || ps4Id(d.VendorId,d.DeviceId))){
+                render=a;luid=d.AdapterLuid;
+                if(!host)pci=(d.DeviceId<<16)|d.VendorId;
+            }
+        }
+        if(!render && !host)kernelLookup(factory.Get());
+    }
+};
 }
 
 struct Monitor {
@@ -51,13 +139,17 @@ struct Monitor {
     }
 };
 API Monitor* OpenMonitor(int host) {
-    DXGI_ADAPTER_DESC1 desc{};
-    if (!findGpu(host!=0,desc)) return nullptr;
+    DxSelection selected(host!=0);
+    if (!selected.render && !selected.pci) return nullptr;
     auto m = new(std::nothrow) Monitor();
     if(!m)return nullptr;
-    if(!host)m->pci=(desc.DeviceId<<16)|desc.VendorId;
-    D3DKMT_OPENADAPTERFROMLUID o{}; o.AdapterLuid=desc.AdapterLuid;
+    m->pci=selected.pci;
+    D3DKMT_OPENADAPTERFROMLUID o{}; o.AdapterLuid=selected.luid;
     if(D3DKMTOpenAdapterFromLuid(&o)>=0) m->adapter=o.hAdapter;
+    if(!selected.render){
+        if(!m->adapter){delete m;return nullptr;}
+        return m; // KMT-only display. Never attribute software PDH counters to the GPU.
+    }
     swprintf_s(m->identifier,L"_luid_0x%08x_0x%08x_phys_0_eng_0_engtype_3D",(UINT)o.AdapterLuid.HighPart,o.AdapterLuid.LowPart);
     if(!PdhOpenQueryW(nullptr,0,&m->query)){
         wchar_t path[128];
@@ -69,14 +161,18 @@ API Monitor* OpenMonitor(int host) {
     return m;
 }
 API void CloseMonitor(Monitor* m){ delete m; }
-API int ReadSnapshot(Monitor* m,PS4GPU_QUERY* output){
+static int readSnapshot(Monitor* m,PS4GPU_QUERY* output,NTSTATUS* status){
     if(!m || !m->adapter || !m->pci || !output)return 0;
     PS4GPU_QUERY q{};q.Code=IOCTL_PS4GPU_QUERY;q.Version=PS4GPU_ABI;q.Bytes=sizeof(q);
     D3DKMT_ESCAPE e{};e.hAdapter=m->adapter;e.Type=D3DKMT_ESCAPE_DRIVERPRIVATE;
     e.pPrivateDriverData=&q;e.PrivateDriverDataSize=sizeof(q);
-    if(D3DKMTEscape(&e)<0 || q.Code!=IOCTL_PS4GPU_QUERY || q.Version!=PS4GPU_ABI ||
+    *status=D3DKMTEscape(&e);
+    if(*status<0 || q.Code!=IOCTL_PS4GPU_QUERY || q.Version!=PS4GPU_ABI ||
        q.Bytes!=sizeof(q) || q.Pci!=m->pci || q.Reserved || !(q.Caps&PS4GPU_PRESENTS))return 0;
     *output=q;return 1;
+}
+API int ReadSnapshot(Monitor* m,PS4GPU_QUERY* output){
+    NTSTATUS status{};return readSnapshot(m,output,&status);
 }
 API void ReadExtras(Monitor* m,int* gpu,int* mem,int* vram){
     *gpu=m?m->gpuMHz:-1;*mem=m?m->memMHz:-1;*vram=m?m->used:-1;

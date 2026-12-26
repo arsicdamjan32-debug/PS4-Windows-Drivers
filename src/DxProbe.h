@@ -14,24 +14,62 @@ struct DxLibrary {
     }
 };
 
-// Match the driver snapshot to this DXGI LUID, independent of the dashboard's
-// selected adapter or potentially stale registry values from a previous boot.
-bool dxStageReady(const DXGI_ADAPTER_DESC1& desc,wchar_t* msg){
-    D3DKMT_OPENADAPTERFROMLUID o{};o.AdapterLuid=desc.AdapterLuid;
-    Monitor monitor;
-    monitor.pci=(desc.DeviceId<<16)|desc.VendorId;
-    if(D3DKMTOpenAdapterFromLuid(&o)>=0)monitor.adapter=o.hAdapter;
-    PS4GPU_QUERY snapshot{};
-    if(!ReadSnapshot(&monitor,&snapshot)){
-        wcscpy_s(msg,512,L"Could not read the live ps4gpu driver status. Verify the installed driver and Stage 8 startup report.");return false;
+// Keep registration, live miniport state and successful rendering distinct.
+// Neither a staged INF nor a registered UMD means Windows started the renderer.
+bool dxStageReady(const DxSelection& selected,wchar_t* msg){
+    const wchar_t* reason=L"No PS4 DXGI hardware match. Check the display driver and Stage 8 startup report.";
+    wchar_t detail[212]{},state[108]{},driver[72]{};
+    bool ready=false;
+    if(selected.pci){
+        D3DKMT_OPENADAPTERFROMLUID o{};o.AdapterLuid=selected.luid;
+        Monitor monitor;monitor.pci=selected.pci;
+        NTSTATUS status=D3DKMTOpenAdapterFromLuid(&o);
+        if(status<0 || !o.hAdapter){
+            reason=L"PS4 adapter could not be opened. Refresh and check Device Manager.";
+            swprintf_s(detail,L"OpenAdapterFromLuid failed 0x%08X",UINT(status));
+        }else{
+            monitor.adapter=o.hAdapter;
+            D3DKMT_QUERY_DEVICE_IDS ids{};
+            if(kmtQuery(o.hAdapter,KMTQAITYPE_PHYSICALADAPTERDEVICEIDS,ids)>=0 &&
+               (ids.DeviceIds.VendorID!=(selected.pci&0xffff) || ids.DeviceIds.DeviceID!=(selected.pci>>16))){
+                swprintf_s(msg,512,L"PS4 PCI identity changed. Expected 1002:%04X, KMT returned %04X:%04X. Refresh before retrying.",
+                           selected.pci>>16,ids.DeviceIds.VendorID,ids.DeviceIds.DeviceID);
+                return false;
+            }
+            D3DKMT_ADAPTERTYPE type{};
+            NTSTATUS typed=kmtQuery(o.hAdapter,KMTQAITYPE_ADAPTERTYPE,type);
+            D3DKMT_UMDFILENAMEINFO umd{};umd.Version=KMTUMDVERSION_DX11;
+            NTSTATUS named=kmtQuery(o.hAdapter,KMTQAITYPE_UMDRIVERNAME,umd);
+            umd.UmdFileName[_countof(umd.UmdFileName)-1]=0;
+            if(named<0)swprintf_s(driver,L"D3D11 UMD query 0x%08X",UINT(named));
+            else swprintf_s(driver,L"D3D11 UMD %.48s",umd.UmdFileName[0]?PathFindFileNameW(umd.UmdFileName):L"unregistered");
+            PS4GPU_QUERY q{};
+            const bool live=readSnapshot(&monitor,&q,&status)!=0;
+            if(!live){
+                if(status<0)swprintf_s(state,L"ps4gpu escape 0x%08X",UINT(status));
+                else wcscpy_s(state,L"Invalid ps4gpu snapshot");
+            }else{
+                const wchar_t* power[]={L"power unknown",L"D0",L"D1",L"D2",L"D3"};
+                swprintf_s(state,L"%s, %s",q.Caps&PS4GPU_WDDM?L"full WDDM":L"display-only",
+                           power[(q.Caps&PS4GPU_POWER) && q.Power<_countof(power)?q.Power:0]);
+            }
+            if(typed>=0 && type.SoftwareDevice)reason=L"KMT reports a software device. Check the active display driver.";
+            else if((live && !(q.Caps&PS4GPU_WDDM)) || (typed>=0 && type.DisplaySupported && !type.RenderSupported))
+                reason=L"PS4 display-only path. D3D11 needs full WDDM. Check the Stage 8 startup report.";
+            else if(typed>=0 && !type.RenderSupported)reason=L"Windows reports no rendering support for this PS4 adapter.";
+            else if(!live)reason=L"Cannot confirm the PS4 driver. Check the installed version and startup report.";
+            else if(!(q.Caps&PS4GPU_POWER) || q.Power!=PowerDeviceD0)reason=L"PS4 D0 power state unconfirmed. Retry after resume.";
+            else if(!selected.render)reason=L"Full WDDM reported but PS4 missing from DXGI. Check D3D11 driver registration.";
+            else{reason=L"PS4 DXGI hardware matched.";ready=true;}
+            if(typed>=0)_snwprintf_s(detail,_countof(detail),_TRUNCATE,L"KMT 1002:%04X render=%u display=%u / %s / %s",
+                selected.pci>>16,UINT(type.RenderSupported),UINT(type.DisplaySupported),state,driver);
+            else _snwprintf_s(detail,_countof(detail),_TRUNCATE,L"KMT 1002:%04X type query 0x%08X / %s / %s",selected.pci>>16,UINT(typed),state,driver);
+        }
     }
-    if(!(snapshot.Caps&PS4GPU_WDDM)){
-        wcscpy_s(msg,512,L"PS4 display-only driver active. D3D11 hardware requires full WDDM at Stage 8.");return false;
-    }
-    if(!(snapshot.Caps&PS4GPU_POWER) || snapshot.Power!=PowerDeviceD0){
-        wcscpy_s(msg,512,L"The PS4 adapter is not confirmed in D0. Retry after resume.");return false;
-    }
-    return true;
+    _snwprintf_s(msg,512,_TRUNCATE,L"%s%s%s%s%s%s%s / DXGI [%s]",reason,detail[0]?L" ":L"",detail,
+                 selected.error[0]?L" ":L"",selected.error,selected.kernel[0]?L" ":L"",selected.kernel,
+                 selected.listing[0]?selected.listing:L"none enumerated");
+    return ready;
 }
 
 struct DxProbe {
@@ -57,23 +95,33 @@ struct DxProbe {
         route=warp?L"D3D11 WARP (software)":host?L"Host D3D11":L"PS4 D3D11";
         auto create=runtime.entry<decltype(&D3D11CreateDevice)>("D3D11CreateDevice");
         if(!create){wcscpy_s(msg,512,L"D3D11CreateDevice is unavailable in the Windows d3d11.dll runtime.");return 0;}
-        DXGI_ADAPTER_DESC1 expected{};
+        LUID expected{};
+        UINT expectedPci{};
         ComPtr<IDXGIAdapter1> selected;
         if(!warp){
-            selected=findGpu(host!=0,expected);
-            if(!selected){wcscpy_s(msg,512,L"No matching DXGI hardware adapter.");return 0;}
-            if(!host && !dxStageReady(expected,msg))return 0;
+            DxSelection match(host!=0);
+            if(!host && !dxStageReady(match,msg))return 0;
+            if(!match.render){
+                swprintf_s(msg,512,L"No local DXGI hardware adapter. %s DXGI [%s]",match.error,match.listing);return 0;
+            }
+            selected=match.render;expected=match.luid;expectedPci=match.pci;
         }
         const D3D_FEATURE_LEVEL level=D3D_FEATURE_LEVEL_11_0;
         HRESULT hr=create(selected.Get(),warp?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_UNKNOWN,nullptr,
                           0,&level,1,D3D11_SDK_VERSION,&device,nullptr,&context);
-        if(FAILED(hr))return fail(L"D3D11CreateDevice FL11_0",hr);
+        if(FAILED(hr)){
+            if(host)return fail(L"D3D11CreateDevice FL11_0",hr);
+            wchar_t inventory[512]{};wcscpy_s(inventory,msg);
+            _snwprintf_s(msg,512,_TRUNCATE,L"D3D11CreateDevice FL11_0 failed 0x%08X. %s",UINT(hr),inventory);
+            return 0;
+        }
         ComPtr<IDXGIDevice> dxgi;
         ComPtr<IDXGIAdapter> actual;
         if(FAILED(hr=device.As(&dxgi)) || FAILED(hr=dxgi->GetAdapter(&actual)) ||
            FAILED(hr=actual.As(&adapter)) || FAILED(hr=adapter->GetDesc1(&desc)))return fail(L"DXGI adapter query",hr);
-        if(bool(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)!=warp ||
-           (!warp && (expected.AdapterLuid.LowPart!=desc.AdapterLuid.LowPart || expected.AdapterLuid.HighPart!=desc.AdapterLuid.HighPart))){
+        if((warp && !(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)) ||
+           (!warp && (!localHardware(desc) || !sameLuid(expected,desc.AdapterLuid))) ||
+           (!host && (desc.VendorId!=(expectedPci&0xffff) || desc.DeviceId!=(expectedPci>>16)))){
             wcscpy_s(msg,512,L"D3D11 returned an unexpected adapter or software route.");return 0;
         }
         if(!host){
@@ -85,6 +133,15 @@ struct DxProbe {
         return 1;
     }
 };
+}
+
+// The caller supplies 512 WCHARs. Return 1 for a matching local DXGI adapter,
+// independent of Stage 8 and the result of either D3D11 test.
+API int DxInventory(wchar_t* msg){
+    if(!msg)return 0;
+    DxSelection match(false);
+    dxStageReady(match,msg);
+    return match.render?1:0;
 }
 
 // 0 = PS4 only, 1 = development hardware, 2 = explicit software control.

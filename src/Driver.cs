@@ -16,6 +16,7 @@ internal static class Gpu {
     [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int DrawTest(int host, StringBuilder text);
     [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int PresentTest(int host, StringBuilder text);
     [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int VulkanTest(int host, StringBuilder text);
+    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int DxInventory(StringBuilder text);
     [DllImport("kernel32.dll")] internal static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
     internal static string Digest(string path) {
         using(var f=File.OpenRead(path)) using(var hash=SHA256.Create())
