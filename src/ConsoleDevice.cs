@@ -50,7 +50,13 @@ internal partial class Device {
             if(ResetPending)return "Stage 0 saved. Restart Windows before updating or testing the driver.";
             if(OldWddm && Stage!="0")return "Older driver. Select Stage 0 and restart before using Update driver. Do not request Stage 8 again.";
             if(!Current)return "";
-            if((CurrentEngine && EngineProblem) || (CurrentStart && StartupProblem))return "Startup failed or incomplete. Save a report and return to Stage 0.";
+            if(CurrentEngine && EngineProblem){
+                if(EngineReport.StartsWith("MSI "))return "No message interrupt assigned. Save a report and return to Stage 0. Leave firmware routing unchanged.";
+                if(EngineReport.StartsWith("POST "))return "The POST framebuffer and scanout do not match. Save a report and return to Stage 0.";
+                if(EngineReport.StartsWith("Display timing"))return "The inherited timing failed the 1080p check. Save a report and return to Stage 0.";
+                return "Engine check failed or incomplete. Save a report and return to Stage 0.";
+            }
+            if(CurrentStart && StartupProblem)return "Startup failed or incomplete. Save a report and return to Stage 0.";
             if(Stage=="0" && !ReadyDesktop)return AttemptHeld || ArmPresent?"Startup guard still present. Save a report before changing stages.":"Stage 0 needs a confirmed desktop and a clear guard. Wait two minutes and select Refresh.";
             if(Stage!="8")return "";
             if(CurrentStart && FullStart)return "Stage 8 startup recorded. Run Draw test to check 3D rendering.";
@@ -71,10 +77,10 @@ internal partial class Device {
         EngineReport="";Queued=EngineProblem=false;EngineUtc=DateTime.MinValue;
         if(!Wddm || data==null || data.Length!=24 || BitConverter.ToUInt32(data,0)!=0x50534701u ||
            BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
-        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging","Full WDDM startup","Stage 8 request","BAR5 mapping","Display timing","Stage request read or validation"};
+        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging","Full WDDM startup","Stage 8 request","BAR5 mapping","Display timing","Stage request read or validation","MSI interrupt assignment","POST framebuffer and scanout"};
         uint step=BitConverter.ToUInt32(data,8),code=BitConverter.ToUInt32(data,12);
         long time=BitConverter.ToInt64(data,16);
-        if(step>=steps.Length || time<=0 || (step==12 && (code<0x80000000u || Id!="9924")))return;
+        if(step>=steps.Length || time<=0 || (step>=12 && (code<0x80000000u || Id!="9924")))return;
         try{
             DateTime utc=EngineUtc=DateTime.FromFileTimeUtc(time);
             Queued=step==9 && code==0;

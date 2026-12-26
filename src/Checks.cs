@@ -215,7 +215,11 @@ internal static class Checks {
                 Word(step,8,8);unit.ReadEngine(step);unit.ReadStart(StartRecord(did,8));
                 check(!unit.Queued && unit.EngineReport.Contains("Full WDDM") && unit.StageAdvice.Contains("Draw test"),"Second boot WDDM "+did);
                 Word(step,12,259);unit.ReadEngine(step);check(unit.StageAdvice.Contains("Stage 0"),"Prefer failure over older successful record "+did);
-                Word(step,8,12);Word(step,12,unchecked((int)0xc0000034));unit.ReadEngine(step);check(unit.EngineProblem==(did=="9924"),"Pro request read error "+did);Word(step,8,13);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.EngineProblem && !unit.Queued,"Reject unknown step "+did);
+                Word(step,8,12);Word(step,12,unchecked((int)0xc0000034));unit.ReadEngine(step);check(unit.EngineProblem==(did=="9924"),"Pro request read error "+did);
+                Word(step,8,13);unit.ReadEngine(step);check((unit.EngineProblem && unit.EngineReport.Contains("MSI"))==(did=="9924"),"Pro MSI refusal "+did);
+                Word(step,8,14);unit.ReadEngine(step);check((unit.EngineProblem && unit.EngineReport.Contains("POST"))==(did=="9924"),"Pro scanout refusal "+did);
+                Word(step,12,0);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.Queued,"Reject successful preflight error record "+did);
+                Word(step,8,15);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.EngineProblem && !unit.Queued,"Reject unknown step "+did);
                 Word(step,8,4);Word(step,4,unchecked((int)(did=="9923"?0x99241002u:0x99231002u)));unit.ReadEngine(step);check(unit.EngineReport=="","Reject other console engine record");
             }
             if(!unit.Liverpool){
