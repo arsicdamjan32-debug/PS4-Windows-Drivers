@@ -55,7 +55,35 @@ static NTSTATUS simulate(LVP_HW* hw){
 #define LvpSdmaStart simulate
 #define LvpVmStart simulate
 #define LvpPagingTest simulate
+#ifdef PRO_QUEUE
+#undef DriverStateOpenData
+#undef ReadValue
+#define STATUS_INVALID_DEVICE_STATE -10
+#define STATUS_DATA_ERROR -11
+#define STATUS_INVALID_PARAMETER -12
+#define STATUS_OBJECT_NAME_NOT_FOUND -13
+#define LVP_FULL_TABLE_BUILT 1
+#define LVP_VALUE_FULL_ARM 1
+#define LVP_VALUE_TRYING 2
+#define LVP_VALUE_TRYING_ARM 3
+#define MAXLONG 0x7fffffffUL
+static ULONG g_EntryArm,mockUnconfirmed;
+static NTSTATUS g_RequestStatus,openError,readError,trying=STATUS_OBJECT_NAME_NOT_FOUND,token=STATUS_OBJECT_NAME_NOT_FOUND;
+static BOOLEAN g_EntryFullTable;
+static int badReadback;
+#define GuardUnconfirmedStartCount() mockUnconfirmed
+#define DriverStateOpenData(k) (*(k)=1,openError)
+static NTSTATUS DriverStateRawNumber(int name,ULONG *value){
+    if(name==LVP_VALUE_TRYING)return trying;
+    if(name==LVP_VALUE_TRYING_ARM)return token;
+    *value=badReadback?0:arm;
+    return readError?readError:arm?0:STATUS_OBJECT_NAME_NOT_FOUND;
+}
+#define ReadValue(k,n,p) DriverStateRawNumber(n,p)
+#include "engine-pro.inc"
+#else
 #include "engine-sequence.inc"
+#endif
 int main(void){
     LVP_HW hw={0}; BC250_DEVICE dev={&hw}; PHYSICAL_ADDRESS bar={1};
     for(int reason=0;reason<3;++reason){
@@ -65,7 +93,25 @@ int main(void){
         assert(!calls && step==9 && code==-reason);
     }
     writeStatus=flushStatus=0;arm=123;g_QueueAttempt=FALSE;
-    assert(FullTableFollow(8,123)==0);Ps4ReportQueue(&dev);assert(step==0);
+    assert(FullTableFollow(8,123)==0);Ps4ReportQueue(&dev);
+#ifdef PRO_QUEUE
+    assert(step==9 && !code && LiverpoolEntryFullTable() && g_EntryArm==123);
+    mockUnconfirmed=1; assert(!LiverpoolEntryFullTable());mockUnconfirmed=0;
+    trying=0;assert(!LiverpoolEntryFullTable());token=0;assert(!LiverpoolEntryFullTable());
+    trying=STATUS_OBJECT_NAME_NOT_FOUND;assert(!LiverpoolEntryFullTable());
+    arm=0; FullTableFollow(8,123);assert(!arm && g_QueueStatus==STATUS_INVALID_DEVICE_STATE);
+    token=STATUS_OBJECT_NAME_NOT_FOUND;
+    openError=-5; FullTableFollow(8,123); Ps4ReportQueue(&dev);assert(step==9 && code==-5 && !arm);openError=0;
+    readError=-6; FullTableFollow(8,123);assert(!arm && g_QueueStatus==-6);readError=0;
+    FullTableFollow(8,0);assert(!arm && g_QueueStatus==STATUS_INVALID_PARAMETER);
+    badReadback=1;FullTableFollow(8,123);assert(!arm && g_QueueStatus==STATUS_DATA_ERROR);badReadback=0;
+    flushStatus=-7;FullTableFollow(8,123);assert(!arm && g_QueueStatus==-7);flushStatus=0;
+    arm=123;FullTableFollow(8,125);assert(arm==123 && g_QueueStatus==STATUS_INVALID_DEVICE_STATE);
+    g_RequestStatus=-8;Ps4ReportQueue(&dev);assert(step==12 && code==-8);g_RequestStatus=0;
+    puts("PASS Pro startup guard, partial and stale requests, rejected state reads and verified queue rollback");
+#else
+    assert(step==0);
+#endif
     assert(FullTableFollow(0,123)==0 && !arm);
     assert(LvpEntryFullTable(1,123,0,0) && !LvpEntryFullTable(1,123,1,123));
     hw.Level=7;LiverpoolStageRun(&dev,bar,3,TRUE);assert(!hw.Level && step==10 && code==-1 && !calls);

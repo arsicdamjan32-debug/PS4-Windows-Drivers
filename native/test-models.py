@@ -179,7 +179,7 @@ int main(void){
 '''
 # Exercise the exact stage sequence compiled for both kernel variants.
 sequence=(b/'family/source/liverpool_hw.c').read_text()
-assert sequence==(b/'pro3d/source/liverpool_hw.c').read_text()
+pro_sequence=(b/'pro3d/source/liverpool_hw.c').read_text()
 frame=(b/'family/source/liverpool_wddm.c').read_text()
 assert frame==(b/'pro3d/source/liverpool_wddm.c').read_text()
 init='ExInitializeFastMutex(&g_FrameCopyMutex);'
@@ -192,12 +192,17 @@ def extract(signature):
     return sequence[pos:sequence.index(chr(10)+'}',pos)+2]+chr(10)
 (b/'engine-sequence.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
     extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
+sequence=pro_sequence
+(b/'engine-pro.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
+    extract('BOOLEAN LiverpoolEntryFullTable(')+extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
 (b/'model-tests.c').write_text(program)
 clang=b/'llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe'
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c','-o','model-tests.exe'],cwd=b,check=True)
 sp.run([b/'model-tests.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-engine.exe'],cwd=b,check=True)
 sp.run([b/'test-engine.exe'],check=True)
+sp.run([clang,'-std=c11','-O2','-DPRO_QUEUE','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-pro-queue.exe'],cwd=b,check=True)
+sp.run([b/'test-pro-queue.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','../native/test-frame-copy.c','-o','test-frame-copy.exe'],cwd=b,check=True)
 sp.run([b/'test-frame-copy.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)

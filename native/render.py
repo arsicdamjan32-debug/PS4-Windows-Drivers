@@ -18,6 +18,86 @@ def generate(root, src, folder):
         changes.extend(unified_diff(original.splitlines(True),code.splitlines(True),'a/driver/kmd/'+name,'b/driver/kmd/'+name))
         (variant if variant.exists() else path).write_text(code,newline='\n')
 
+    # The Pro package can be installed separately. A display-only start must never
+    # turn a missing token or failed durable write into an apparent Stage 8 queue.
+    edit('liverpool_hw.c',
+        ('static void ReadRequest(', 'static NTSTATUS ReadRequest('),
+        ('        (void)ReadValue(key, LVP_VALUE_ARM, Arm);','''        if (NT_SUCCESS(levelStatus) && *Level != 0) {
+            levelStatus = ReadValue(key, LVP_VALUE_ARM, Arm);
+            if (NT_SUCCESS(levelStatus) && (!*Arm || *Arm > MAXLONG || *Level > LVP_STAGE_FULL_TABLE))
+                levelStatus = STATUS_INVALID_PARAMETER;
+        }'''),
+        ('    if (!NT_SUCCESS(levelStatus)) *Level = 0;', '''    if (!NT_SUCCESS(status)) levelStatus = status;
+    if (!NT_SUCCESS(levelStatus)) *Level = *Arm = 0;'''),
+        ('             (ULONG)levelStatus);', '             (ULONG)levelStatus);\n    return levelStatus;'),
+        ('static BOOLEAN g_EntryFullTable;', '''static BOOLEAN g_EntryFullTable;
+static ULONG g_EntryArm;
+static NTSTATUS g_RequestStatus;'''),
+        ('    Ps4RecordEngine(Device,g_QueueAttempt ?', '''    if (!NT_SUCCESS(g_RequestStatus)) {
+        Ps4RecordEngine(Device,12u,g_RequestStatus);
+        return;
+    }
+    Ps4RecordEngine(Device,g_QueueAttempt ?'''),
+        ('''    const BOOLEAN record = NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_TRYING, &recordLevel)) &&
+                           NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_TRYING_ARM, &recordArm));
+    const BOOLEAN wanted = (BOOLEAN)LvpEntryFullTable(NT_SUCCESS(armStatus), arm, record, recordArm);''', '''    const NTSTATUS levelStatus = DriverStateRawNumber(LVP_VALUE_TRYING, &recordLevel);
+    const NTSTATUS tokenStatus = DriverStateRawNumber(LVP_VALUE_TRYING_ARM, &recordArm);
+    const BOOLEAN record = NT_SUCCESS(levelStatus) && NT_SUCCESS(tokenStatus);
+    // Missing is different from unreadable. Incomplete crash records block activation.
+    const BOOLEAN clean = levelStatus == STATUS_OBJECT_NAME_NOT_FOUND && tokenStatus == STATUS_OBJECT_NAME_NOT_FOUND;
+    const BOOLEAN wanted = clean && NT_SUCCESS(armStatus) && arm && arm <= MAXLONG;'''),
+        ('    if (wanted && unconfirmed != 0)','    g_EntryArm = g_EntryFullTable ? arm : 0;\n    if (wanted && unconfirmed != 0)'),
+        ('''    if (!NT_SUCCESS(DriverStateOpenData(&key))) return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
+    status = ReadValue(key, LVP_VALUE_FULL_ARM, &armed);
+    if (Requested == LVP_STAGE_FULL_TABLE && (!NT_SUCCESS(status) || armed != Arm)) {
+        g_QueueAttempt = TRUE;
+        status = WriteValue(key, LVP_VALUE_FULL_ARM, Arm);
+        if (NT_SUCCESS(status)) status = ZwFlushKey(key);
+        g_QueueStatus = status;''', '''    status = DriverStateOpenData(&key);
+    if (!NT_SUCCESS(status)) {
+        g_QueueAttempt = Requested == LVP_STAGE_FULL_TABLE;
+        g_QueueStatus = status;
+        return 0;
+    }
+    status = ReadValue(key, LVP_VALUE_FULL_ARM, &armed);
+    if (Requested == LVP_STAGE_FULL_TABLE) {
+        ULONG guard = 0;
+        BOOLEAN wrote = FALSE;
+        g_QueueAttempt = TRUE;
+        // Only the kernel publishes the next table. A failed read must not replace a guard.
+        if (!Arm || Arm > MAXLONG) status = STATUS_INVALID_PARAMETER;
+        else if (NT_SUCCESS(status) && armed != Arm) status = STATUS_INVALID_DEVICE_STATE;
+        else if (NT_SUCCESS(status) || status == STATUS_OBJECT_NAME_NOT_FOUND) {
+            NTSTATUS trying = ReadValue(key,LVP_VALUE_TRYING,&guard);
+            NTSTATUS token = ReadValue(key,LVP_VALUE_TRYING_ARM,&guard);
+            if (trying != STATUS_OBJECT_NAME_NOT_FOUND || token != STATUS_OBJECT_NAME_NOT_FOUND)
+                status = STATUS_INVALID_DEVICE_STATE;
+            else if (!NT_SUCCESS(status)) {
+                status = WriteValue(key,LVP_VALUE_FULL_ARM,Arm);
+                wrote = NT_SUCCESS(status);
+            }
+        }
+        if (NT_SUCCESS(status)) status = ZwFlushKey(key);
+        if (NT_SUCCESS(status)) status = ReadValue(key,LVP_VALUE_FULL_ARM,&armed);
+        if (NT_SUCCESS(status) && armed != Arm) status = STATUS_DATA_ERROR;
+        if (!NT_SUCCESS(status) && wrote) {
+            DeleteValue(key,LVP_VALUE_FULL_ARM);
+            (void)ZwFlushKey(key);
+        }
+        g_QueueStatus = status;'''),
+        ('level 8 requested: full table armed for the next driver load','level 8 request: queue result'),
+        ('    ReadRequest(Device, &requested, &arm);','''    g_RequestStatus = ReadRequest(Device, &requested, &arm);
+    if (!NT_SUCCESS(g_RequestStatus)) return;
+    // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.
+    if (g_EntryFullTable && (requested != LVP_STAGE_FULL_TABLE || arm != g_EntryArm)) {
+        g_RequestStatus = STATUS_INVALID_DEVICE_STATE;
+        return;
+    }'''))
+    edit('liverpool.c', ('    Ps4ReportQueue(Device);','''    Ps4ReportQueue(Device);
+    if (LiverpoolFullTable() && (!Device->LiverpoolHw || !((LVP_HW*)Device->LiverpoolHw)->Level)) {
+        status = STATUS_INVALID_DEVICE_STATE;
+        goto failed;
+    }'''))
     # Every object must use the same LVP_HW layout, including the ring and reset paths.
     edit('liverpool_regs.h',('LVP_MAX_SHADER_ENGINES                          2','LVP_MAX_SHADER_ENGINES                          4'),
          ('LVP_RASTER_CONFIG_1                             0x00000000u','LVP_RASTER_CONFIG_1                             0x0000002Eu'))
@@ -75,7 +155,7 @@ def package(root,out):
         if s.startswith('HKR,, ') and 'Wow,' in s: continue
         if re.match(r'^[\w.]+\.(dll|sys|config|json)\b',s) and s.split()[0] not in files:continue
         s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
-        s=s.replace('1.0.10.0','1.1.0.4').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
+        s=s.replace('1.0.10.0','1.1.0.5').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
         s=s.replace(r', %13%\amdgpu_wddm_d3d12.dll','')
         if s.startswith('HKLM,') and ', Allow,' in s:continue
         lines.append(s)
