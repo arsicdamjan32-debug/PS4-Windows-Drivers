@@ -124,18 +124,18 @@ API void Sample(Monitor* m, int* deciC, int* load){
     if(found) *load=(int)std::clamp(sum+0.5,0.0,100.0);
 }
 
+#include "DxProbe.h"
+
 // Draw a full-screen triangle and verify two distinct shader outputs through a staging resource.
-// Verification excludes the software router and an explicit WARP adapter.
-#define TRY(call) do { HRESULT hr=(call); if(FAILED(hr)) { swprintf_s(msg,512,L"%hs failed (0x%08X)",#call,(UINT)hr); return 0; } } while(0)
+#define TRY(call) do { HRESULT hr=(call); if(FAILED(hr))return dx.fail(L## #call,hr); } while(0)
 API int DrawTest(int host, wchar_t* msg){
-    DXGI_ADAPTER_DESC1 desc{};
-    auto a=findGpu(host!=0,desc);
-    if(!a){wcscpy_s(msg,512,L"No matching DXGI hardware adapter.");return 0;}
-    D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_0;
-    ComPtr<ID3D11Device> d; ComPtr<ID3D11DeviceContext> c;
-    TRY(D3D11CreateDevice(a.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,0,&fl,1,D3D11_SDK_VERSION,&d,nullptr,&c));
-    if(!host && (!GetModuleHandleW(L"amdgpu_wddm_dxvk.dll") || !GetModuleHandleW(L"amdgpu_wddm_radv_d3d11.dll") || GetModuleHandleW(L"bc250d3d.dll"))){
-        wcscpy_s(msg,512,L"The PS4 DXVK + RADV route could not be confirmed. Check stage 8 and CPU overrides.");return 0;
+    DxProbe dx(msg);
+    if(!dx.open(host))return 0;
+    auto& d=dx.device; auto& c=dx.context;
+    DxLibrary compiler(L"d3dcompiler_47.dll");
+    auto compile=compiler.entry<decltype(&D3DCompile)>("D3DCompile");
+    if(!compile){
+        wcscpy_s(msg,512,L"Shader test requires the Windows d3dcompiler_47.dll. The DXGI present test can run independently.");return 0;
     }
     const char shader[]=R"(
     float4 vs(uint id:SV_VertexID):SV_POSITION {
@@ -150,9 +150,9 @@ API int DrawTest(int host, wchar_t* msg){
         return float4(x & 255, y & 255, high ^ 165, 255) / 255.0;
     })";
     ComPtr<ID3DBlob> v,p,pattern;
-    TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&v,nullptr));
-    TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&p,nullptr));
-    TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"tiles","ps_5_0",0,0,&pattern,nullptr));
+    TRY(compile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&v,nullptr));
+    TRY(compile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&p,nullptr));
+    TRY(compile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"tiles","ps_5_0",0,0,&pattern,nullptr));
     ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps,tiles;
     TRY(d->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs));
     TRY(d->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
@@ -198,6 +198,7 @@ API int DrawTest(int host, wchar_t* msg){
         if(!ok)return 0;
     }
     swprintf_s(msg,512,L"%s  /  %s  /  720p shader readback passed (2 frames, 1843200 pixels)",
-               desc.Description,host?L"Host D3D11":L"D3D11 via DXVK + RADV");
+               dx.desc.Description,dx.route);
     return 1;
 }
+#undef TRY
