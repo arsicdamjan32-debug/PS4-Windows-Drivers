@@ -56,9 +56,61 @@ internal static class Install {
                 using(var data=generations.OpenSubKey(path,true)){
                     if(data==null)throw new IOException("Driver state changed. Restart before installing.");
                     data.DeleteValue("Ps4GpuFullTableArm",false);
+                    data.Flush();
+                    if(data.GetValue("Ps4GpuFullTableArm")!=null)throw new IOException("Cannot verify Stage 0. Save a report before restarting.");
                 }
             }
         }
+    }
+    static void WriteStage(RegistryKey key,string name,object value){
+        key.SetValue(name,value,value is long?RegistryValueKind.QWord:RegistryValueKind.DWord);
+        if(!Object.Equals(key.GetValue(name),value))throw new IOException("Could not verify "+name+". Save a report before restarting.");
+    }
+    internal static bool StageTarget(Device d,bool enable){
+        return d.CanRender && (!enable || (d.CanRequest8 && d.Generation.Length==32)) &&
+            System.Text.RegularExpressions.Regex.IsMatch(d.DriverKey,@"\A\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+    // Use the same Configuration Manager scan as the panel on minimal Windows.
+    // Stage 8 only requests a new start. The kernel owns the full-table token.
+    internal static int Stage(bool enable){
+        if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 1;
+        var d=Device.Scan();
+        if(!StageTarget(d,enable))throw new InvalidOperationException("Driver or startup guard changed. Refresh and check Startup details.");
+        string question=enable?"Request experimental Stage 8? A failed start can hang Windows or leave HDMI blank. Save your work and prepare Safe Mode recovery.\n\nRestart once. After two minutes, open Startup details. Only restart again if the queue is confirmed.":"Return to display-only Stage 0? Save work and restart Windows once after the panel confirms the change.";
+        if(MessageBox.Show(d.Name+"   /   "+d.Version+"\n\n"+question,"Liverpool graphics startup",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
+        using(var mutex=new System.Threading.Mutex(false,@"Global\LiverpoolPs4GpuStageRequest")){
+            try{if(!mutex.WaitOne(0))throw new IOException("A stage change is already in progress.");}
+            catch(System.Threading.AbandonedMutexException){mutex.ReleaseMutex();throw new IOException("A previous stage change was interrupted. Refresh driver health.");}
+            try{
+                var now=Device.Scan();
+                if(!StageTarget(now,enable) || now.DriverKey!=d.DriverKey || now.Instance!=d.Instance || now.Version!=d.Version ||
+                    now.Stage!=d.Stage || (enable && now.Generation!=d.Generation))throw new IOException("Driver state changed. Refresh first.");
+                using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+d.DriverKey,true)){
+                    if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version))throw new IOException("Driver binding changed.");
+                    if(!enable){
+                        WriteStage(key,"Ps4GpuStage",0);key.Flush();
+                        DisarmPreviousRequest();
+                        WriteStage(key,"Ps4GpuResetTime",DateTime.UtcNow.ToFileTimeUtc());key.Flush();
+                    }else{
+                        int token;
+                        do{token=BitConverter.ToInt32(Guid.NewGuid().ToByteArray(),0)&Int32.MaxValue;}
+                        while(token==0 || Object.Equals(key.GetValue("Ps4GpuStageArm"),token));
+                        long stamp=DateTime.UtcNow.ToFileTimeUtc();
+                        WriteStage(key,"Ps4GpuStageArm",token);
+                        WriteStage(key,"Ps4GpuRequestTime",stamp);
+                        WriteStage(key,"Ps4GpuRequestArm",token);key.Flush();
+                        var final=Device.Scan();
+                        if(!StageTarget(final,true) || final.Instance!=d.Instance || final.DriverKey!=d.DriverKey ||
+                           final.Version!=d.Version || final.Generation!=d.Generation || final.RequestUtc!=DateTime.FromFileTimeUtc(stamp) ||
+                           !Object.Equals(key.GetValue("Ps4GpuStageArm"),token) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))
+                            throw new IOException("Request or guard changed. Verify Stage 0 before restarting.");
+                        try{WriteStage(key,"Ps4GpuStage",8);key.Flush();}
+                        catch{WriteStage(key,"Ps4GpuStage",0);key.Flush();throw;}
+                    }
+                }
+            }finally{mutex.ReleaseMutex();}
+        }
+        return 0;
     }
     internal static int CopyTest(bool enable){
         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 1;

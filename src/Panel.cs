@@ -95,7 +95,7 @@ partial class Dashboard:Form {
         if(!preview && dev.Bound && dev.Edk && !dev.Excluded)monitor=Gpu.OpenMonitor(0);
         if(!pro && !dev.Wddm)notice.Text="Connect a supported console to enable driver actions.";
         UpdateHome();
-        arm.Enabled=dev.CanRequest8;reset.Enabled=dev.CanRender;test.Enabled=!drawing && dev.CanRender;
+        arm.Enabled=!installing && dev.CanRequest8;reset.Enabled=!installing && dev.CanRender;test.Enabled=!installing && !drawing && dev.CanRender;
         LaunchState();
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
@@ -140,7 +140,7 @@ partial class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.8.1-pro.1 PS4 Pro only    ":"Liverpool v0.8.1-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.8.2-pro.1 PS4 Pro only    ":"Liverpool v0.8.2-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
@@ -214,15 +214,25 @@ partial class Dashboard:Form {
     void Launch(){
         StartGame(Selected);
     }
-    void Stage(int n){
+    async void Stage(int n){
         if(active!=null || installing || drawing || probing){notice.Text="Finish the game, installation or test first.";return;}
-        var now=Device.Scan();if(!now.CanRender || now.Id!=dev.Id || (n==8 && !now.CanRequest8))throw new InvalidOperationException("Check the PS4 device, driver and firmware.");
-        var cmd=Gpu.StageScript();
-        string question=n==8?"Request full acceleration? This experimental mode can hang or lose video. Save work first. Allow the desktop to run for 60 seconds on each boot. Restart twice, then run the draw test.":"Return to display only? Restart once after the command finishes.";
-        if(MessageBox.Show(this,question,"Change requested stage",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
-        using(var p=Process.Start(new ProcessStartInfo(cmd,n.ToString()){WorkingDirectory=Path.GetDirectoryName(cmd),UseShellExecute=true,Verb="runas"})){}
-        arm.Enabled=false;
-        result.Text="Check the command window for errors, then refresh. A request only takes effect after restart.";
+        try{
+            var now=Device.Scan();
+            if(!Install.StageTarget(now,n==8) || now.Instance!=dev.Instance || now.Version!=dev.Version){RefreshDevice();return;}
+            installing=true;arm.Enabled=reset.Enabled=test.Enabled=install.Enabled=false;LaunchState();
+            int exit=await Task.Run(()=>{
+                using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,n==8?"--stage-8":"--stage-0"){
+                    UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
+                    p.WaitForExit();return p.ExitCode;
+                }
+            });
+            if(IsDisposed || Disposing)return;
+            installing=false;RefreshDevice();
+            if(exit==2)notice.Text="Stage change canceled.";
+            else if(exit!=0 || dev.Stage!=n.ToString())notice.Text="Stage change unconfirmed. Save a report before restarting.";
+            else notice.Text=n==8?"Request saved. Restart once, wait two minutes and check Startup details.":"Stage 0 saved. Restart Windows before updating.";
+        }catch(Exception e){if(!IsDisposed)Error(e);}
+        finally{if(installing && !IsDisposed && !Disposing){installing=false;DisplayDevice(dev);}}
     }
     async void Draw(){
         if(drawing || probing || installing || active!=null || !dev.CanRender)return;
@@ -249,6 +259,7 @@ static class App {
         try{
             if(args.Length==2 && args[0]=="--self-test")return Checks.Run(args[1]);
             if(args.Length==1 && (args[0]=="--copy-once" || args[0]=="--cancel-copy"))return Install.CopyTest(args[0]=="--copy-once");
+            if(args.Length==1 && (args[0]=="--stage-8" || args[0]=="--stage-0"))return Install.Stage(args[0]=="--stage-8");
             if(args.Length==2 && args[0]=="--install")return Install.Elevated(args[1]);
             bool first;
             using(var mutex=new System.Threading.Mutex(false,@"Local\Liverpool.Graphics.Panel",out first)){

@@ -173,7 +173,9 @@ internal static class Checks {
                 unit.Stage="0";check(unit.Upgrade && unit.Select3D,"v0.6 Pro upgrade");
                 unit.Version="1.1.0.3";check(unit.Upgrade && !unit.CanArm,"v0.7 Pro upgrade");
                 unit.Stage="8";check(!unit.Upgrade && unit.CanRender && !unit.CanArm,"v0.7 Pro reset only");
-                unit.Version="1.1.0.4";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
+                unit.Version="1.1.0.4";unit.Stage="8";check(!unit.Upgrade && !unit.CanRequest8 && unit.StageAdvice.Contains("Stage 0"),"v0.8.1 Pro recovery");
+                unit.Stage="0";check(unit.Upgrade,"Pro 1.1.0.4 update from Stage 0");
+                unit.Version="1.1.0.5";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
                 check(unit.Current && unit.CanRender && unit.CanArm && !unit.CanCopy && unit.LastStart.Contains("WDDM stage 8"),"Pro WDDM 3D route");
             }
             {
@@ -185,9 +187,24 @@ internal static class Checks {
                 Word(step,8,10);unit.ReadEngine(step);check(unit.EngineProblem && unit.EngineReport.Contains("BAR5"),"BAR mapping diagnostic "+did);
                 Word(step,8,11);Word(step,12,-1);unit.ReadEngine(step);check(unit.EngineReport.Contains("Display timing") && unit.StageAdvice.Contains("Stage 0"),"Timing rejection "+did);
                 Word(step,8,9);Word(step,12,0);unit.ReadEngine(step);unit.ReadStart(StartRecord(did,0));
-                check(unit.Queued && unit.StageAdvice.Contains("restart once more"),"First boot queued "+did);
+                check(!unit.MayQueue,"Never restart on a missing guard "+did);
                 unit.ObserveArm(42,42,null,null,0);
-                check(unit.MayQueue && !unit.CanRequest8,"Confirmed and matched request "+did);
+                check(unit.MayQueue && !unit.CanRequest8 && unit.StageAdvice.Contains("restart once more"),"Confirmed and matched request "+did);
+                unit.ObserveArm(42,null,null,null,0);Word(step,8,0);unit.ReadEngine(step);
+                check(!unit.CanRequest8 && unit.StageAdvice.Contains("no queued start"),"Unqueued display-only report "+did);
+                unit.ReadReceipt(42,42,DateTime.UtcNow.ToFileTimeUtc());unit.EngineUtc=unit.StartUtc.AddMilliseconds(-1);
+                check(unit.StageAdvice.Contains("Step 1 of 2"),"First restart for a new verified request "+did);
+                unit.ReadReceipt(42,42,unit.EngineUtc.AddSeconds(-1).ToFileTimeUtc());
+                check(unit.StageAdvice.Contains("Stop restarting"),"No boot loop on stale request "+did);
+                unit.ReadReceipt(42,43,DateTime.UtcNow.ToFileTimeUtc());check(unit.StageAdvice.Contains("inconsistent"),"Reject stale receipt "+did);
+                unit.ReadReceipt(null,null,null);unit.ObserveArm(42,null,263,42,0);
+                check(unit.AttemptHeld && unit.StageAdvice.Contains("Stage 0"),"Crash guard survives a missing full arm "+did);
+                unit.Stage="0";unit.ObserveArm(42,null,null,null,0);check(unit.CanRequest8,"Stage 0 with clear guard "+did);
+                unit.Generation=new string('a',32);unit.DriverKey=@"{4d36e968-e325-11ce-bfc1-08002be10318}\0001";
+                check(Install.StageTarget(unit,true),"Confirmed matching display class "+did);
+                unit.DriverKey+="x";check(!Install.StageTarget(unit,false),"Reject malformed stage target "+did);
+                unit.ResetUtc=DateTime.UtcNow;check(!unit.CanRequest8,"No rearming before reboot "+did);unit.ResetUtc=DateTime.MinValue;
+                unit.Stage="8";Word(step,8,9);unit.ReadEngine(step);
                 unit.ObserveArm(42,43,null,null,0);check(!unit.MayQueue && !unit.StageAdvice.Contains("restart once more"),"Reject stale request "+did);
                 unit.ObserveArm(42,42,263,42,0);check(!unit.MayQueue && unit.StageAdvice.Contains("Stage 0"),"Respect crash guard "+did);
                 unit.ObserveArm(42,42,null,null,1);check(!unit.MayQueue,"Require durable start confirmation "+did);
@@ -198,7 +215,7 @@ internal static class Checks {
                 Word(step,8,8);unit.ReadEngine(step);unit.ReadStart(StartRecord(did,8));
                 check(!unit.Queued && unit.EngineReport.Contains("Full WDDM") && unit.StageAdvice.Contains("Draw test"),"Second boot WDDM "+did);
                 Word(step,12,259);unit.ReadEngine(step);check(unit.StageAdvice.Contains("Stage 0"),"Prefer failure over older successful record "+did);
-                Word(step,8,12);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.EngineProblem && !unit.Queued,"Reject unknown step "+did);
+                Word(step,8,12);Word(step,12,unchecked((int)0xc0000034));unit.ReadEngine(step);check(unit.EngineProblem==(did=="9924"),"Pro request read error "+did);Word(step,8,13);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.EngineProblem && !unit.Queued,"Reject unknown step "+did);
                 Word(step,8,4);Word(step,4,unchecked((int)(did=="9923"?0x99241002u:0x99231002u)));unit.ReadEngine(step);check(unit.EngineReport=="","Reject other console engine record");
             }
             if(!unit.Liverpool){
@@ -274,7 +291,7 @@ internal static class Checks {
             pro.Ambiguous=true;check(!Dashboard.LaunchDevice(pro),"Block ambiguous console launch");pro.Ambiguous=false;
             form.DisplayDevice(pro);Capture(form,bmp,output+".png");
             check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
-            pro.Service="ps4gpu";pro.Version="1.1.0.4";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
+            pro.Service="ps4gpu";pro.Version="1.1.0.5";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
             form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
             check(Has(form,"Stage 8") && !Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Avoid replacing an active Stage 8 request");
             check(pro.BootStatus(1,0).StartsWith("Live display only") && pro.BootStatus(7,1).StartsWith("Live WDDM Stage 8"),"Prefer live driver state to the requested stage");

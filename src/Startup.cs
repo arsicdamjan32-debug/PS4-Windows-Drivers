@@ -10,7 +10,21 @@ internal partial class Device {
     [DllImport("kernel32.dll")] static extern ulong GetTickCount64();
     internal DateTime StartUtc,EngineUtc;
     internal int StartLevel=-1;
-    internal bool StageRead,ArmMatches,AttemptHeld,GuardClear;
+    internal bool StageRead,ArmMatches,AttemptHeld,GuardClear,ArmPresent,TokenPresent,InvalidReceipt;
+    internal string Generation="";
+    internal DateTime RequestUtc,ResetUtc;
+    internal bool ResetPending {get{return Stage=="0" && ThisBoot(ResetUtc);}}
+    internal bool ReadyDesktop {get{return CurrentStart && CurrentEngine && EngineUtc<=StartUtc && DesktopConfirmed &&
+        StageRead && GuardClear && !ArmPresent && !AttemptHeld && !ResetPending;}}
+    internal void ReadReceipt(int? token,object receipt,object time){
+        RequestUtc=DateTime.MinValue;
+        InvalidReceipt=receipt!=null || time!=null;
+        if(!(time is long) || !token.HasValue || token.Value<=0 || !Object.Equals(receipt,token.Value))return;
+        try{
+            DateTime stamp=DateTime.FromFileTimeUtc((long)time);
+            if((long)time>0 && stamp<=DateTime.UtcNow){RequestUtc=stamp;InvalidReceipt=false;}
+        }catch(ArgumentOutOfRangeException){}
+    }
     internal string StageState="Driver guard unavailable",Components="";
     static bool ThisBoot(DateTime utc){
         DateTime now=DateTime.UtcNow;
@@ -19,20 +33,26 @@ internal partial class Device {
     internal bool CurrentStart {get{return ThisBoot(StartUtc);}}
     internal bool CurrentEngine {get{return ThisBoot(EngineUtc);}}
     internal bool MayQueue {get{return CurrentStart && CurrentEngine && EngineUtc<=StartUtc &&
-        (!StageRead || (ArmMatches && GuardClear && !AttemptHeld));}}
+        StageRead && ArmMatches && GuardClear && !AttemptHeld && !InvalidReceipt && RequestUtc<=EngineUtc;}}
     internal void ObserveArm(int? request,int? arm,int? attempt,int? attemptArm,int? count){
         StageRead=true;
-        ArmMatches=request.HasValue && request.Value!=0 && request==arm;
+        TokenPresent=request.HasValue && request.Value>0;
+        ArmPresent=arm.HasValue;
+        ArmMatches=TokenPresent && request==arm;
         GuardClear=count==0;
-        AttemptHeld=attempt.HasValue && attemptArm.HasValue && attemptArm==arm;
+        AttemptHeld=attempt.HasValue || attemptArm.HasValue;
         StageState="Full-table request    "+(!arm.HasValue?"absent":ArmMatches?"matched":"different request")+
             "    /    Unconfirmed starts    "+(count.HasValue?count.Value.ToString():"unknown")+
-            "    /    Attempt    "+(!attempt.HasValue?"none":!AttemptHeld?"other request":
-            (attempt.Value&0x100)!=0?"previous attempt did not finish":"awaiting confirmation");
+            "    /    Attempt    "+(!AttemptHeld?"none":!attempt.HasValue || !attemptArm.HasValue?"incomplete guard":attemptArm!=request?"earlier request":
+            (attempt.Value&0x100)!=0?"previous attempt did not finish":"awaiting confirmation")+
+            (Stage=="8"?Environment.NewLine+"Stage 8 token    "+(TokenPresent?"present":"missing or invalid")+
+            "    /    Request time    "+(InvalidReceipt?"inconsistent":RequestUtc==DateTime.MinValue?"unavailable on older panels":RequestUtc.ToString("u")):"");
     }
     internal void ReadGuard(RegistryKey driver){
         StageRead=true;
         try{
+            var reset=driver.GetValue("Ps4GpuResetTime");
+            if(reset is long)try{ResetUtc=DateTime.FromFileTimeUtc((long)reset);}catch(ArgumentOutOfRangeException){}
             using(var state=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\ps4gpu\SharedState\StateV2")){
                 if(state==null)return;
                 var key=state.GetValue("Active") as string;
@@ -42,9 +62,15 @@ internal partial class Device {
                     using(var data=generation.OpenSubKey("Data")){
                         if(data==null)return;
                         int? request=driver.GetValue("Ps4GpuStageArm") as int?,arm=data.GetValue("Ps4GpuFullTableArm") as int?;
+                        ReadReceipt(request,driver.GetValue("Ps4GpuRequestArm"),driver.GetValue("Ps4GpuRequestTime"));
                         int? level=data.GetValue("Ps4GpuStageTrying") as int?,last=data.GetValue("Ps4GpuStageTryingArm") as int?;
                         int? count=data.GetValue("UnconfirmedStarts") as int?;
-                        if(!Object.Equals(state.GetValue("Active"),key) || level.HasValue!=last.HasValue)return;
+                        if(!Object.Equals(state.GetValue("Active"),key))return;
+                        foreach(var field in new[]{"Ps4GpuFullTableArm","Ps4GpuStageTrying","Ps4GpuStageTryingArm"}){
+                            object raw=data.GetValue(field);
+                            if(raw!=null && !(raw is int)){StageState="Invalid driver guard type";return;}
+                        }
+                        Generation=key;
                         ObserveArm(request,arm,level,last,count);
                     }
                 }
