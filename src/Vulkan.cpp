@@ -4,13 +4,98 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <wincrypt.h>
+#include "../native/loader_hash.h"
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
 #include <cwchar>
 #include <iterator>
+#include <cstring>
 
 namespace {
+// Keep the loader and its directory open without delete/write sharing while
+// verifying and loading it. Never search PATH, the working directory or games.
+struct ScopedLoaderFile {
+    HANDLE handle;
+    ~ScopedLoaderFile() { if (handle!=INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    bool regular(bool directory) const {
+        BY_HANDLE_FILE_INFORMATION info{};
+        return handle!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(handle,&info) &&
+               !(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) &&
+               !!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==directory;
+    }
+};
+
+bool matchesLoader(HANDLE file) {
+    HCRYPTPROV provider{};
+    HCRYPTHASH hash{};
+    if (!CryptAcquireContextW(&provider,nullptr,nullptr,PROV_RSA_AES,CRYPT_VERIFYCONTEXT)) return false;
+    bool valid=false;
+    if (CryptCreateHash(provider,CALG_SHA_256,0,0,&hash)) {
+        BYTE block[16384],digest[32];
+        static_assert(sizeof(digest)==sizeof(kPanelVulkanSHA256));
+        DWORD bytes=0,size=sizeof(digest);
+        while (ReadFile(file,block,sizeof(block),&bytes,nullptr)) {
+            if (!bytes) {
+                valid=CryptGetHashParam(hash,HP_HASHVAL,digest,&size,0) && size==sizeof(digest) &&
+                      std::memcmp(digest,kPanelVulkanSHA256,sizeof(digest))==0;
+                break;
+            }
+            if (!CryptHashData(hash,block,bytes,0)) break;
+        }
+        CryptDestroyHash(hash);
+    }
+    CryptReleaseContext(provider,0);
+    return valid;
+}
+
+HMODULE panelLoader(const wchar_t*& reason) {
+    HMODULE self{};
+    reason=L"Panel loader path unavailable.";
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(kPanelVulkanSHA256),&self)) return nullptr;
+    wchar_t path[MAX_PATH];
+    const DWORD n=GetModuleFileNameW(self,path,MAX_PATH);
+    if (!n || n>=MAX_PATH) return nullptr;
+    auto slash=wcsrchr(path,L'\\');
+    if (!slash || slash-path+std::size(L"\\Vulkan\\vulkan-1.dll")>MAX_PATH) return nullptr;
+    *slash=L'\0';
+    wcscat_s(path,L"\\Vulkan");
+    reason=L"Extract Panel\\Vulkan from the matching kit.";
+    ScopedLoaderFile dir{CreateFileW(path,FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                     FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
+    if (!dir.regular(true)) return nullptr;
+    wcscat_s(path,L"\\vulkan-1.dll");
+    ScopedLoaderFile file{CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                                      FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr)};
+    if (!file.regular(false)) return nullptr;
+    reason=L"Panel loader verification failed. Re-extract this kit.";
+    if (!matchesLoader(file.handle)) return nullptr;
+    HMODULE loader=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!loader) {
+        reason=L"Verified panel loader failed to load. Check Windows components including cfgmgr32.dll.";
+        return nullptr;
+    }
+    wchar_t loaded[MAX_PATH];
+    const DWORD count=GetModuleFileNameW(loader,loaded,MAX_PATH);
+    if (!count || count>=MAX_PATH || _wcsicmp(path,loaded)) {
+        FreeLibrary(loader);
+        return nullptr;
+    }
+    return loader;
+}
+
+const wchar_t* systemLoaderIssue(DWORD loadError, DWORD attributes, DWORD attrError) {
+    if (attributes==INVALID_FILE_ATTRIBUTES && (attrError==ERROR_FILE_NOT_FOUND || attrError==ERROR_PATH_NOT_FOUND))
+        return L"is missing";
+    if (loadError==ERROR_MOD_NOT_FOUND && attributes!=INVALID_FILE_ATTRIBUTES)
+        return L"exists but a dependency may be missing";
+    if (loadError==ERROR_BAD_EXE_FORMAT) return L"or a dependency is invalid or the wrong architecture";
+    if (loadError==ERROR_ACCESS_DENIED) return L"access was denied";
+    return L"failed to load";
+}
+
 // Resolve all dispatch entries before allocating resources. Missing or incomplete
 // Vulkan installations must not make LiverpoolGpu.dll fail to load.
 #define VK_PROBE_FUNCTIONS(X) \
@@ -46,20 +131,26 @@ struct VulkanProbe {
         if (module) FreeLibrary(module);
     }
 
-    int run(bool host, wchar_t* msg) {
-        wchar_t path[MAX_PATH];
-        constexpr wchar_t suffix[]=L"\\vulkan-1.dll";
-        UINT length=GetSystemDirectoryW(path,MAX_PATH);
-        if (!length || length>MAX_PATH-std::size(suffix)) {
-            wcscpy_s(msg,512,L"Cannot locate the Windows system directory.");
-            return 0;
-        }
-        wcscat_s(path,suffix);
+    int run(bool host, wchar_t* msg, const wchar_t* path) {
         module=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (module) return probe(host,msg);
+        const DWORD code=GetLastError();
+        const DWORD attributes=GetFileAttributesW(path);
+        const wchar_t* issue=systemLoaderIssue(code,attributes,GetLastError());
+        const wchar_t* why=nullptr;
+        module=panelLoader(why);
         if (!module) {
-            swprintf_s(msg,512,L"Cannot load System32\\vulkan-1.dll (Windows error %lu). Check the x64 Vulkan Runtime.",GetLastError());
+            swprintf_s(msg,512,L"System32\\vulkan-1.dll %ls (Windows %lu). Install or repair the x64 Vulkan Runtime. %ls",issue,code,why);
             return 0;
         }
+        wchar_t detail[512]{};
+        int passed=probe(host,detail);
+        swprintf_s(msg,512,L"Panel-only loader. %.285ls System32\\vulkan-1.dll %ls (Windows %lu). Install or repair the x64 Vulkan Runtime for games.",
+                   detail,issue,code);
+        return passed;
+    }
+
+    int probe(bool host, wchar_t* msg) {
 #define LOAD_PROC(name) \
         name=reinterpret_cast<PFN_##name>(reinterpret_cast<void*>(GetProcAddress(module,#name))); \
         if (!name) { swprintf_s(msg,512,L"Vulkan loader is missing %hs.",#name); return 0; }
@@ -206,5 +297,13 @@ struct VulkanProbe {
 
 extern "C" __declspec(dllexport) int VulkanTest(int host,wchar_t* msg) {
     if (!msg) return 0;
-    return VulkanProbe{}.run(host!=0,msg);
+    wchar_t path[MAX_PATH];
+    constexpr wchar_t suffix[]=L"\\vulkan-1.dll";
+    UINT length=GetSystemDirectoryW(path,MAX_PATH);
+    if (!length || length>MAX_PATH-std::size(suffix)) {
+        wcscpy_s(msg,512,L"Cannot locate the Windows system directory.");
+        return 0;
+    }
+    wcscat_s(path,suffix);
+    return VulkanProbe{}.run(host!=0,msg,path);
 }
