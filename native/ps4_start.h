@@ -12,10 +12,8 @@ extern PS4_DISPLAY_STATS Ps4DisplayStats;
 PS4_DISPLAY_STATS Ps4DisplayStats;
 
 // An inherited POST surface must never alias pages managed by Windows.
-static NTSTATUS Ps4CheckFramebuffer(const BC250_DEVICE* device)
+static NTSTATUS Ps4CheckRamRange(ULONGLONG start, ULONGLONG bytes)
 {
-    const ULONGLONG start = (ULONGLONG)device->Post.PhysicAddress.QuadPart;
-    const ULONGLONG bytes = (ULONGLONG)device->Post.Height * device->Post.Pitch;
     PPHYSICAL_MEMORY_RANGE ranges;
     NTSTATUS status = STATUS_SUCCESS;
     ULONG i;
@@ -32,6 +30,12 @@ static NTSTATUS Ps4CheckFramebuffer(const BC250_DEVICE* device)
     }
     ExFreePool(ranges);
     return i == 0 && NT_SUCCESS(status) ? STATUS_DEVICE_CONFIGURATION_ERROR : status;
+}
+
+static NTSTATUS Ps4CheckFramebuffer(const BC250_DEVICE* device)
+{
+    return Ps4CheckRamRange((ULONGLONG)device->Post.PhysicAddress.QuadPart,
+                            (ULONGLONG)device->Post.Height * device->Post.Pitch);
 }
 
 enum { Ps4Starting=1, Ps4Started, Ps4Presented, Ps4Failed, Ps4Stopped, Ps4GuardFailed };

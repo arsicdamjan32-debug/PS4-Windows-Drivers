@@ -93,6 +93,7 @@ internal static class Checks {
             check(unit.Upgrade && !unit.CanArm && !unit.Current,"Upgrade Test 1 at stage 0 "+did);
             unit.Stage="8";check(unit.Upgrade==!unit.Liverpool,"Test 1 stage 8 guard "+did);
             unit.Version=unit.Liverpool?"1.0.5.0":"1.0.0.4";
+            if(!unit.Liverpool){check(unit.Upgrade && !unit.CanCopy,"Upgrade Pro test 2");unit.Version="1.0.0.5";}
             var record=StartRecord(did,0);unit.ReadStart(record);
             check(unit.LastStart.Contains("display only") && unit.StartFrames=="581" && unit.StartReport.Contains("724 regions copied"),"Startup record despite stage 8 request "+did);
             unit.ReadStart(StartRecord(did,8));check(unit.Liverpool?unit.LastStart.Contains("WDDM stage 8") && unit.StartFrames=="":unit.LastStart=="","Full WDDM restricted "+did);
@@ -103,7 +104,9 @@ internal static class Checks {
             Array.Resize(ref record,68);unit.ReadStart(record);check(unit.StartReport=="","Truncated startup record "+did);
             var table=Store(!unit.Liverpool);unit.CheckStore(table);
             check(unit.Firmware && unit.CanArm==unit.Liverpool && !unit.Upgrade,"Stage gate and model firmware "+did);
-            unit.CheckStore(Store(unit.Liverpool));check(!unit.Firmware && !unit.CanArm && unit.StoreStatus.Contains("RLC"),"Reject wrong RLC "+did);
+            unit.CopyReady=true;check(unit.CanCopy==!unit.Liverpool,"Restrict copy test to Pro "+did);
+            unit.PendingCopy=true;check(!unit.CanCopy,"No duplicate copy test "+did);unit.PendingCopy=false;
+            unit.CheckStore(Store(unit.Liverpool));check(!unit.CanCopy,"No copy test with wrong firmware "+did);check(!unit.Firmware && !unit.CanArm && unit.StoreStatus.Contains("RLC"),"Reject wrong RLC "+did);
             table[9]++;unit.CheckStore(table);check(!unit.Firmware,"Bad PS4F checksum "+did);
             Word(table,60,80);FixChecksum(table);unit.CheckStore(table);check(!unit.Firmware,"Reject overlapping entries "+did);
             Word(table,60,-4);FixChecksum(table);unit.CheckStore(table);check(!unit.Firmware,"Reject offset overflow "+did);
@@ -125,9 +128,17 @@ internal static class Checks {
         using(var form=new Dashboard(true)) using(var bmp=new Bitmap(form.ClientSize.Width,form.ClientSize.Height)){
             form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000); form.ShowInTaskbar=false; form.Opacity=0; form.Show(); Application.DoEvents();
             var pro=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");pro.Marker="MCFG";pro.TestMode=true;pro.SupportedOS=true;pro.Service="BasicDisplay";pro.Hardware=@"PCI\VEN_1002&DEV_9924&SUBSYS_01231002";
-            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version="1.0.0.4";
+            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version="1.0.0.5";
             pro.ReadStart(StartRecord("9924",0));Array.Resize(ref snapshot,40);Word(snapshot,28,1);Word(snapshot,32,2);Word(snapshot,36,2);
-            pro.ProReport=Device.ReadProReport(snapshot);
+            pro.CheckStore(Store(true));pro.ProReport=Device.ReadProReport(snapshot);pro.CopyReady=Device.ValidProbe(snapshot);
+            check(pro.CanCopy,"Gladius opt-in available");
+            foreach(int pos in new[]{16,20,28,32}){var invalid=(byte[])snapshot.Clone();Word(invalid,pos,0);check(!Device.ValidProbe(invalid),"Reject unsafe handoff field "+pos);}
+            var copy=new byte[24];Word(copy,0,Device.CopyOnce);Word(copy,4,6);Word(copy,8,1);
+            Array.Copy(BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()),0,copy,16,8);
+            check(Device.ReadCopy(copy).Contains("self-test passed"),"Passed SDMA test");
+            Word(copy,4,8);check(Device.ReadCopy(copy).Contains("CPU fallback"),"SDMA timeout");
+            Word(copy,4,9);check(Device.ReadCopy(copy)=="","Unknown copy state");
+            Word(copy,4,4);check(Device.ReadCopy(copy)=="","Reject transfers before init");
             form.DisplayDevice(pro);Application.DoEvents(); using(var g=Graphics.FromImage(bmp))g.Clear(form.BackColor); bool diag=false,games=false;
             foreach(Control child in form.Controls)if(child.Visible){
                 foreach(Control item in child.Controls)if(item.Visible){

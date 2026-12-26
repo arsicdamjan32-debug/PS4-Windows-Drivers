@@ -28,7 +28,7 @@ The native build script derives the file list and kernel flags from the pinned b
 
 ## Acceleration test kit
 
-Use the original supplied release directory as the sibling PS4-Windows-Drivers folder. Keep its original graphics DLLs, manifests, INF, licenses and scripts intact. The new source overlays are generated from the local patched base in build/family/source and build/pro/source. Neither overlay is applied to the shared base. The two .patch files document the resulting changes alongside ps4_model.h and gladius_probe.h. The panel requires MSVC Build Tools 2022, Windows SDK and .NET Framework 4.8.
+Use the original supplied release directory as the sibling PS4-Windows-Drivers folder. Keep its original graphics DLLs, manifests, INF, licenses and scripts intact. The new source overlays are generated from the local patched base in build/family/source and build/pro/source. Neither overlay is applied to the shared base. The two .patch files document the resulting changes alongside ps4_model.h, ps4_start.h and gladius_probe.h. Gladius also uses gladius_packets.h for SDMA packet construction and gladius_sdma.h for the optional SDMA0 engine, transfer checks and CPU fallback. The panel requires MSVC Build Tools 2022, Windows SDK and .NET Framework 4.8.
 
 ~~~bat
 build\python\python.exe native\build.py --family
@@ -40,6 +40,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.2.0-test.2.zip.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.3.0-test.1.zip.
 
-The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks.
+The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro INF passed the WDK isolation check. Verification of the Fat and Slim INF reported two legacy AddReg warnings for the shared graphics router.

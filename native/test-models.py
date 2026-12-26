@@ -6,7 +6,8 @@ b=root/'build'
 s=(b/'pro/source/display.c').read_text()
 copy=s[s.index('static void CopyRect('):s.index('NTSTATUS Bc250PresentDisplayOnly(')]
 family=(b/'family/source/display.c').read_text()
-assert copy == family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250PresentDisplayOnly(')]
+(b/'pro-copy.inc').write_text(copy)
+copy=family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250PresentDisplayOnly(')]
 gmc=(b/'family/source/liverpool_gmc.c').read_text().split('NTSTATUS LvpGmcVerify(')[1]
 assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpDirtyStartReset(Hw)')
 program=r'''
@@ -111,3 +112,5 @@ sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c'
 sp.run([b/'model-tests.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
 sp.run([b/'test-start.exe'],cwd=b,check=True)
+sp.run([clang,'-std=c11','-O2','-I.','-I../native','-Ibase/driver/kmd','../native/test-gladius.c','-o','test-gladius.exe'],cwd=b,check=True)
+sp.run([b/'test-gladius.exe'],cwd=b,check=True)

@@ -36,7 +36,7 @@ class Dashboard:Form {
     readonly Label[] values=new Label[3]; readonly Chart[] charts=new Chart[3];
     readonly Label[] metricTitles=new Label[3];
     Panel library,diagnostics;
-    Label handoff,startup,result,status,headline,notice; Button run,arm,reset,test,install; bool installing;
+    Label handoff,startup,result,status,headline,notice; Button run,arm,reset,test,install,copyTest; bool installing;
     readonly List<Game> entries; bool loading;
     Game Selected {get{return games.SelectedItem as Game;}}
     Label Caption(Control parent,string s,int x,int y,int w,int h,float size,Color color,bool bold=false){
@@ -75,6 +75,7 @@ class Dashboard:Form {
         install=ActionButton(driver,"Install driver",18,78,135,delegate{InstallDriver();},true);result.SetBounds(164,74,690,43);
         test=ActionButton(driver,"Draw test",509,18,106,delegate{Draw();},true);
         arm=ActionButton(driver,"Stage 8",625,18,106,delegate{Stage(8);});reset=ActionButton(driver,"Stage 0",741,18,112,delegate{Stage(0);});
+        copyTest=ActionButton(driver,"Test 2D once",685,18,168,delegate{QueueCopy();},true);
         string[] titles={"GPU   /   3D ENGINE","APU   /   TEMPERATURE","SYSTEM   /   CPU"}; Color[] accents={mint,Color.FromArgb(255,121,136),Color.FromArgb(134,173,255)};
         for(int i=0;i<3;i++){
             var p=Box(24+294*i,202,i==2?284:282,116);
@@ -83,7 +84,7 @@ class Dashboard:Form {
         }
         diagnostics=Box(24,330,872,295);
         Caption(diagnostics,"Gladius display",18,10,450,31,14,white,true);
-        Caption(diagnostics,"PS4 PRO    /    1080p DISPLAY ONLY",558,12,302,28,9,muted,true);
+        Caption(diagnostics,"PS4 PRO    /    1080p DESKTOP",558,12,302,28,9,muted,true);
         Caption(diagnostics,"FIRMWARE HANDOFF",18,50,300,23,9,mint,true);
         handoff=Caption(diagnostics,"",18,74,836,76,10,white);
         Caption(diagnostics,"DRIVER STARTUP",18,154,300,23,9,mint,true);
@@ -117,6 +118,8 @@ class Dashboard:Form {
         test.Visible=arm.Visible=reset.Visible=dev.Liverpool;
         run.Visible=!dev.Found || dev.Liverpool;
         bool pro=dev.Id=="9924";
+        copyTest.Visible=pro && dev.Current;copyTest.Enabled=!installing && (dev.CanCopy || dev.PendingCopy);
+        copyTest.Text=dev.PendingCopy?"Cancel 2D test":"Test 2D once";
         library.Visible=!pro;diagnostics.Visible=pro;
         metricTitles[0].Text=pro?"STARTUP   /   PRESENTS":"GPU   /   3D ENGINE";
         metricTitles[1].Text=pro?"STARTUP   /   DATA COPIED":"APU   /   TEMPERATURE";
@@ -128,10 +131,23 @@ class Dashboard:Form {
         if(dev.CanRender)monitor=Gpu.OpenMonitor(0);
         arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;
         run.Enabled=test.Enabled && Selected!=null;
-        if(pro)notice.Text="Startup figures cover the initial desktop activity. Select Refresh to read the latest record. 3D acceleration is unavailable.";
+        if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Liverpool)notice.Text=dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.StoreStatus+ (dev.Liverpool?". Starts at Stage 0." : ". Pro supports 1080p display only.");
         Poll();
+    }
+    async void QueueCopy(){
+        bool enable=!dev.PendingCopy;copyTest.Enabled=false;
+        try{
+            int exit=await Task.Run(()=>{
+                using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,enable?"--copy-once":"--cancel-copy"){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
+                    p.WaitForExit();return p.ExitCode;
+                }
+            });
+            RefreshDevice();
+            if(exit==1)result.Text="Could not change the Pro test. Check driver, firmware and last probe.";
+            else if(exit==0 && !enable)result.Text="Pending SDMA test cancelled.";
+        }catch(Exception e){Error(e);}finally{copyTest.Enabled=dev.CanCopy || dev.PendingCopy;}
     }
     async void InstallDriver(){
         if(installing)return;
@@ -158,12 +174,13 @@ class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Text files (*.txt)|*.txt",FileName="Liverpool-report.txt"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine("Liverpool v0.2.0-test.2 graphics    "+DateTime.UtcNow.ToString("u"));
+            report.AppendLine("Liverpool v0.3.0-test.1 graphics    "+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
             report.AppendLine(dev.StoreStatus);
             report.AppendLine(dev.StartReport==""?"Driver startup record unavailable":dev.StartReport);
+            if(dev.Id=="9924")report.AppendLine("Gladius copy test pending    "+dev.PendingCopy+Environment.NewLine+"Last SDMA record    "+(dev.CopyReport==""?"unavailable":dev.CopyReport));
             if(dev.Id=="9924")report.AppendLine(dev.ProReport==""?"Gladius probe unavailable":dev.ProReport);
             report.AppendLine("Published INF   "+dev.Inf);
             if(dev.Liverpool)report.AppendLine("DXGI 1002:"+dev.Id+"   "+(monitor!=IntPtr.Zero?"available":"unavailable"));
@@ -257,6 +274,7 @@ static class App {
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         try{
             if(args.Length==2 && args[0]=="--self-test")return Checks.Run(args[1]);
+            if(args.Length==1 && (args[0]=="--copy-once" || args[0]=="--cancel-copy"))return Install.CopyTest(args[0]=="--copy-once");
             if(args.Length==2 && args[0]=="--install")return Install.Elevated(args[1]);
             Application.Run(new Dashboard());return 0;
         }catch(Exception e){if(args.Length==2 && args[0]=="--self-test"){File.WriteAllText(args[1]+".error",e.ToString());return 1;}MessageBox.Show(e.Message,"Liverpool");return 1;}

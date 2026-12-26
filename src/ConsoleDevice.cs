@@ -12,8 +12,26 @@ internal class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
+    internal const int CopyOnce=unchecked((int)0x99240301u);
+    public bool PendingCopy,CopyReady;
+    public string CopyReport="",DriverKey="";
+    public bool CanCopy {get{return Edk && SupportedOS && Current && Id=="9924" && Firmware && TestMode && CopyReady && !PendingCopy;}}
+    internal static bool ValidProbe(byte[] data){
+        return data!=null && data.Length==40 && ReadProReport(data)!="" && BitConverter.ToUInt32(data,16)==2 &&
+            BitConverter.ToUInt32(data,20)==1 && BitConverter.ToUInt32(data,28)==1 && BitConverter.ToUInt32(data,32)==2;
+    }
+    internal static string ReadCopy(byte[] data){
+        if(data==null || data.Length!=24 || BitConverter.ToInt32(data,0)!=CopyOnce)return "";
+        uint state=BitConverter.ToUInt32(data,4),moves=BitConverter.ToUInt32(data,8),fills=BitConverter.ToUInt32(data,12);
+        long stamp=BitConverter.ToInt64(data,16);
+        if(state>8 || stamp<=0 || (state<6 && (moves!=0 || fills!=0)))return "";
+        string[] states={"CPU display","Display handoff or MSI check failed","Gladius firmware check failed","VRAM or BAR check failed",
+            "SDMA0 unavailable or busy","SDMA self-test incomplete or failed","SDMA self-test passed","SDMA stopped","SDMA transfer failed, CPU fallback"};
+        try{return states[state]+"    /    "+moves+" moves    "+fills+" fills    /    "+DateTime.FromFileTimeUtc(stamp).ToString("u");}
+        catch(ArgumentOutOfRangeException){return "";}
+    }
     public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
-    public bool Current {get{return Bound && Version==(Liverpool?"1.0.5.0":"1.0.0.4");}}
+    public bool Current {get{return Bound && Version==(Liverpool?"1.0.5.0":"1.0.0.5");}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
         StartReport=LastStart=StartFrames=StartVolume="";
@@ -59,7 +77,7 @@ internal class Device {
     }
     public bool Healthy;
     public string StoreStatus="PS4F missing";
-    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3")));}}
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4")));}}
     public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
     public bool Upgrade {get{return OldDisplay || (OldLiverpool && Stage=="0");}}
     public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}
@@ -73,7 +91,7 @@ internal class Device {
             if(!SupportedOS) return "Requires Windows x64 build 19041 or newer.";
             if(OldLiverpool && Stage!="0")return "Select Stage 0 and restart before updating this Liverpool driver.";
             if(Bound && !Upgrade && Liverpool && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
-            if(Bound && !Upgrade) return Liverpool?"Use the draw test after stage 8 and two restarts to confirm acceleration.":"Firmware display only. 3D acceleration is unavailable for this model.";
+            if(Bound && !Upgrade) return Liverpool?"Use the draw test after stage 8 and two restarts to confirm acceleration.":PendingCopy?"One SDMA test is queued. Restart once to try it.":CanCopy?"Optional SDMA desktop test available. 3D games are unsupported.":"CPU display fallback. Check PS4F, MSI and the last probe. No Pro 3D support.";
             if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";
             if(!Upgrade && Service.Length!=0 && !Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) return "Another driver or device error is present. Check Device Manager before installing.";
             if(Hardware.Length==0)return "No matching Plug and Play hardware ID. Check the display device in Device Manager.";
@@ -145,7 +163,12 @@ internal class Device {
                 string key=dev==null?null:dev.GetValue("Driver") as string;
                 if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){
                     if(drv!=null && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase))d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
-                    if(drv!=null && d.Id=="9924" && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase))d.ProReport=ReadProReport(drv.GetValue("GladiusLastProbe") as byte[]);
+                    if(drv!=null && d.Id=="9924" && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase)){
+                        var probe=drv.GetValue("GladiusLastProbe") as byte[];
+                        d.ProReport=ReadProReport(probe);d.CopyReady=ValidProbe(probe);d.DriverKey=key;
+                        d.CopyReport=ReadCopy(drv.GetValue("GladiusLastCopy") as byte[]);
+                        d.PendingCopy=Object.Equals(drv.GetValue("GladiusCopyOnce"),CopyOnce);
+                    }
                     if(drv!=null){d.Version=Convert.ToString(drv.GetValue("DriverVersion"));d.Stage=Convert.ToString(drv.GetValue("Ps4GpuStage","unknown"));d.Inf=Convert.ToString(drv.GetValue("InfPath"));}
                 }
             }

@@ -16,10 +16,10 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
-    for name in (['liverpool.c','liverpool_hw.c','display.c'] if pro else ['liverpool.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
+    for name in (['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
-        code=(folder/name).read_text() if pro and name!='display.c' else original
+        code=(folder/name).read_text() if pro and name in ('liverpool.c','liverpool_hw.c') else original
         if name=='display.c':
             code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "ps4_start.h"')
             code=replace(code,'    if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;', '''    if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
@@ -212,6 +212,37 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
             code=replace(code,'    GuardLog("liverpool: ucode: ACPI PS4F unavailable (0x%08X), trying driver directory", (ULONG)status);','''    GuardLog("liverpool: ucode: missing or invalid PS4F (0x%08X)", (ULONG)status);
     return status;''')
         if name not in ['liverpool_hw.c','display.c']:code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "ps4_model.h"')
+        if pro:
+            if name=='liverpool_ucode.c':
+                code=replace(code,'!Ps4Liverpool(Hw->Device->PciId)','Hw->Device->PciId != 0x99241002u')
+            if name=='liverpool_hw.c':
+                code=replace(code,'#include "liverpool_hw.h"','#include "liverpool_hw.h"\n#include "gladius_sdma.h"')
+                code=replace(code,'    if (hw != NULL && hw->Mmio != NULL) Teardown(hw, TRUE);','    GlQuiesce(Device);\n    if (hw != NULL && hw->Mmio != NULL) Teardown(hw, TRUE);')
+            if name=='liverpool.c':
+                code=replace(code,'#include "ps4_start.h"','#include "ps4_start.h"\n#define GL_IMPLEMENTATION\n#include "gladius_sdma.h"')
+                code=replace(code,'    ULONG pci = 0, bytes = 0;', '''    PHYSICAL_ADDRESS bar;
+    ULONG barBytes;
+    BOOLEAN verified = FALSE;
+    ULONG pci = 0, bytes = 0;''')
+                code=replace(code,'        PHYSICAL_ADDRESS bar;\n        BOOLEAN line =','        BOOLEAN line =')
+                code=replace(code,'        ULONG barBytes;\n        DXGK_DISPLAY_INFORMATION scanout;', '        DXGK_DISPLAY_INFORMATION scanout;')
+                code=replace(code,'        if (scanout.Width && !Ps4CompatiblePost','        verified = scanout.Width && message && !line;\n        if (scanout.Width && !Ps4CompatiblePost')
+                code=replace(code,'    GuardStage(StageStartMmioDone);','    GlBegin(Device,bar,barBytes,verified);\n    GuardStage(StageStartMmioDone);')
+                code=replace(code,'    InteropStartConfirmed(Device);','    GlConfirmed();\n    InteropStartConfirmed(Device);')
+                code=replace(code,'    wasStarted = Device->Started;', '    GlStop(Device);\n    wasStarted = Device->Started;')
+                code=replace(code,'    if (DeviceUid == DISPLAY_ADAPTER_HW_ID && State != PowerDeviceD0 && KeGetCurrentIrql() == PASSIVE_LEVEL)\n        LiverpoolStageStop(Device);','''    if (DeviceUid == DISPLAY_ADAPTER_HW_ID && State != PowerDeviceD0) {
+        GlStop(Device);
+        if (KeGetCurrentIrql() == PASSIVE_LEVEL) LiverpoolStageStop(Device);
+    }''')
+                code=replace(code,'PS4 DOD: firmware display only, hardware acceleration disabled','PS4 Pro DOD: check GladiusLastCopy for SDMA state')
+            if name=='display.c':
+                code=replace(code,'#include "ps4_start.h"','#include "ps4_start.h"\n#include "gladius_sdma.h"')
+                code=replace(code,'        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy','        GlInvalidate();\n        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy')
+                code=replace(code,'    // A tightly packed full-width update','    if (GlFill(Device,Present,Rect)) return;\n    // A tightly packed full-width update')
+                code=replace(code,'            CopyRect(device, Present, r);','            CopyRect(device, Present, r);\n            GlFullFrame();')
+                code=replace(code,'    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);','''    if (!GlMove(device,Present)) {
+        for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
+    }''')
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
     (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')
@@ -221,7 +252,7 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.4'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.5'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()

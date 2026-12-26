@@ -1,6 +1,6 @@
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -26,8 +26,12 @@
+@@ -26,8 +26,14 @@
  // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
  // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
  #include "bc250kmd.h"
@@ -10,10 +10,12 @@
  #include "liverpool_hw.h"
 +#define PS4_START_IMPLEMENTATION
 +#include "ps4_start.h"
++#define GL_IMPLEMENTATION
++#include "gladius_sdma.h"
  
  // ---- the console log -----------------------------------------------------------------------------------------
  
-@@ -168,6 +172,7 @@
+@@ -168,6 +174,7 @@
              if (d->Type != CmResourceTypeInterrupt) continue;
              found = TRUE;
              *Message = (d->Flags & CM_RESOURCE_INTERRUPT_MESSAGE) != 0;
@@ -21,7 +23,7 @@
              GuardLog("liverpool: interrupt resource %s, flags 0x%X", *Message ? "message" : "line", (ULONG)d->Flags);
          }
      }
-@@ -217,6 +222,7 @@
+@@ -217,6 +224,7 @@
      PHYSICAL_ADDRESS bar;
      const UCHAR* mmio;
      ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
@@ -29,7 +31,7 @@
      ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
      ULONGLONG surface, vramMc, vramCpu, expected;
      BOOLEAN message = FALSE, interrupt;
-@@ -233,7 +239,12 @@
+@@ -233,7 +241,12 @@
          GuardLog("liverpool: probe skipped, BAR5 not identified 0x%08X", (ULONG)status);
          return STATUS_SUCCESS;
      }
@@ -43,7 +45,7 @@
      if (mmio == NULL) {
          GuardLog("liverpool: probe skipped, BAR5 0x%llX not mapped", (ULONGLONG)bar.QuadPart);
          return STATUS_SUCCESS;
-@@ -254,11 +265,18 @@
+@@ -254,11 +267,18 @@
      viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
      location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
      offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
@@ -63,7 +65,7 @@
  
      g_CrtcHTotal = (hTotal & 0x1FFFu) + 1;
      g_CrtcVTotal = (vTotal & 0x1FFFu) + 1;
-@@ -278,7 +296,9 @@
+@@ -278,7 +298,9 @@
      GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
      // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
      // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
@@ -74,7 +76,7 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -286,9 +306,10 @@
+@@ -286,9 +308,10 @@
          Scanout->PhysicAddress.QuadPart = (LONGLONG)expected;
          Scanout->TargetId = BC250_CHILD_UID;
      }
@@ -86,7 +88,7 @@
          GuardLog("liverpool: started all the same, this image allows it");
  #else
          return STATUS_DEVICE_HARDWARE_ERROR;
-@@ -321,7 +342,7 @@
+@@ -321,7 +344,7 @@
      ULONGLONG now;
  
      if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
@@ -95,7 +97,7 @@
      // The picture check (wddm.c WddmLiverpoolPictureDump): at the first present 20 s and 90 s into the start, on the
      // full table, when the raw state value Ps4GpuPictureDump is not 0 (hwtest.py sets it).
      if (Device->FullWddm && g_PictureWanted && g_Presents != 0) {
-@@ -354,9 +375,12 @@
+@@ -354,9 +377,13 @@
          now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
@@ -108,15 +110,18 @@
 +        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);
 +    }
 +
++    GlConfirmed();
      InteropStartConfirmed(Device);
  }
  
-@@ -426,11 +450,9 @@
+@@ -426,11 +453,12 @@
  NTSTATUS LiverpoolStartDevice(_Inout_ BC250_DEVICE* Device, _In_ PDXGK_START_INFO StartInfo,
                                _In_ PDXGKRNL_INTERFACE Interface, _Out_ PULONG Sources, _Out_ PULONG Children)
  {
 -    ULONG pci = 0, bytes = 0, barBytes = 0;
--    PHYSICAL_ADDRESS bar;
+     PHYSICAL_ADDRESS bar;
++    ULONG barBytes;
++    BOOLEAN verified = FALSE;
 +    ULONG pci = 0, bytes = 0;
      BOOLEAN message = FALSE;
 -    DXGK_DISPLAY_INFORMATION scanout;
@@ -125,7 +130,7 @@
  
      // The durable state first, as on the BC-250: nothing below may run on an unpublished generation (pnp.c).
      status = DriverStateActivateDevice(Device->PhysicalDeviceObject);
-@@ -441,23 +463,11 @@
+@@ -441,23 +469,11 @@
      GuardStage(StageStartEnter);
      GuardLogKeepEpisode(L"start");
      GuardRecordStartAttempt();
@@ -150,7 +155,7 @@
      }
      GuardStage(StageStartGuardPassed);
  
-@@ -514,30 +524,54 @@
+@@ -514,30 +530,53 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -181,9 +186,7 @@
 -    if (Device->Post.Width == 0 || Device->Post.Height == 0 || Device->Post.PhysicAddress.QuadPart == 0) {
 -        if (scanout.Width != 0) {
 +    {
-+        PHYSICAL_ADDRESS bar;
 +        BOOLEAN line = ProbeInterrupt(Device, &message) && !message;
-+        ULONG barBytes;
 +        DXGK_DISPLAY_INFORMATION scanout;
 +        NTSTATUS probe;
 +        if (!NT_SUCCESS(status)) goto failed;
@@ -192,6 +195,7 @@
 +            status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
 +            goto failed;
 +        }
++        verified = scanout.Width && message && !line;
 +        if (scanout.Width && !Ps4CompatiblePost((ULONGLONG)Device->Post.PhysicAddress.QuadPart,
 +            Device->Post.Width, Device->Post.Height, Device->Post.Pitch, scanout.Pitch)) {
 +            status = STATUS_GRAPHICS_NO_ACTIVE_VIDPN;
@@ -218,7 +222,7 @@
      }
      Device->DisplayStart = Bc250DisplayStartClassify(status, Device->Post.Width, Device->Post.Height,
                                                       Device->Post.Pitch, (ULONGLONG)Device->Post.PhysicAddress.QuadPart);
-@@ -552,6 +586,8 @@
+@@ -552,6 +591,8 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -227,7 +231,7 @@
      status = DisplayMapFramebuffer(Device);
      if (!NT_SUCCESS(status)) goto failed;
      GuardLog("liverpool: framebuffer mapped %s, %llu bytes",
-@@ -559,8 +595,7 @@
+@@ -559,8 +600,7 @@
               (ULONGLONG)Device->FramebufferLength);
      GuardStage(StageStartFramebufferMapped);
  
@@ -237,7 +241,7 @@
  
      // The one mode: the POST geometry with unspecified frequencies, the display-only form (FullWddm is FALSE, so
      // this reads no register), and modeset.c's software state for it: one source mode, identity, no EDID.
-@@ -568,30 +603,15 @@
+@@ -568,30 +608,16 @@
      status = DisplayPrepareInheritedTiming(Device);
      if (!NT_SUCCESS(status)) goto failed;
      ModesetStart(Device);
@@ -245,6 +249,7 @@
 -    // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
 -    GuardStartStep(L"LiverpoolStage");
 -    LiverpoolStageRun(Device, bar, barBytes, message);
++    GlBegin(Device,bar,barBytes,verified);
      GuardStage(StageStartMmioDone);
 -    if (LiverpoolFullTable()) {
 -        status = LiverpoolStartFull(Device, message);
@@ -266,11 +271,11 @@
 -    GuardLog("liverpool: started, display-only, %s", Device->LiverpoolHw != NULL && ((LVP_HW*)Device->LiverpoolHw)->Reached != 0 ?
 -             "stage 1 engines behind it" : "no register written");
 +    Ps4RecordStart(Device, Ps4Started, STATUS_SUCCESS);
-+    GuardLog("PS4 DOD: firmware display only, hardware acceleration disabled");
++    GuardLog("PS4 Pro DOD: check GladiusLastCopy for SDMA state");
      return STATUS_SUCCESS;
  
  failed:
-@@ -602,6 +622,7 @@
+@@ -602,6 +628,7 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -278,17 +283,39 @@
      return status;
  }
  
-@@ -611,6 +632,7 @@
+@@ -610,7 +637,9 @@
+     BOOLEAN wasStarted;
  
      if (Device->StopDone) return STATUS_SUCCESS;
++    GlStop(Device);
      wasStarted = Device->Started;
 +    if (wasStarted) Ps4RecordStart(Device, Ps4Stopped, STATUS_SUCCESS);
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
+@@ -684,7 +713,9 @@
+         GuardLog("liverpool: full table: power state %d for 0x%X, engines kept", (int)State, DeviceUid);
+         return STATUS_SUCCESS;
+     }
+-    if (DeviceUid == DISPLAY_ADAPTER_HW_ID && State != PowerDeviceD0 && KeGetCurrentIrql() == PASSIVE_LEVEL)
+-        LiverpoolStageStop(Device);
++    if (DeviceUid == DISPLAY_ADAPTER_HW_ID && State != PowerDeviceD0) {
++        GlStop(Device);
++        if (KeGetCurrentIrql() == PASSIVE_LEVEL) LiverpoolStageStop(Device);
++    }
+     return STATUS_SUCCESS;
+ }
 --- a/driver/kmd/liverpool_hw.c
 +++ b/driver/kmd/liverpool_hw.c
-@@ -327,22 +327,9 @@
+@@ -26,6 +26,7 @@
+ #include "bc250kmd.h"
+ #include "state_kernel.h"
+ #include "liverpool_hw.h"
++#include "gladius_sdma.h"
+ #include <intrin.h>
+ 
+ #define LVP_VALUE_STAGE      L"Ps4GpuStage"
+@@ -327,22 +328,9 @@
  
  BOOLEAN LiverpoolEntryFullTable(void)
  {
@@ -314,17 +341,34 @@
  }
  
  // A start on either table: keep Ps4GpuFullTableArm in step with the request. Returns the level the bring-up levels
+@@ -586,6 +574,7 @@
+ void LiverpoolStageQuiesce(_Inout_ BC250_DEVICE* Device)
+ {
+     LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
++    GlQuiesce(Device);
+     if (hw != NULL && hw->Mmio != NULL) Teardown(hw, TRUE);
+ }
+ 
 --- a/driver/kmd/display.c
 +++ b/driver/kmd/display.c
-@@ -1,6 +1,7 @@
+@@ -1,6 +1,8 @@
  // Display side of the M3 miniport: one source, one target, one mode (the one the firmware left), present by
  // CPU copy into the firmware's framebuffer. No MMIO. Written against the documented display-only DDI.
  #include "bc250kmd.h"
 +#include "ps4_start.h"
++#include "gladius_sdma.h"
  #include "liverpool_uvd_job.h"
  ULONGLONG WddmContextRoot(_In_opt_ HANDLE hContext);
  ULONGLONG WddmDeviceRoot(_In_ HANDLE hAdapter, _In_opt_ HANDLE hDevice);
-@@ -2222,7 +2223,20 @@
+@@ -1899,6 +1901,7 @@
+     else if (!Visibility->Visible && device->Framebuffer != NULL) {
+         // Liverpool with a page flip in effect: the black picture is the firmware's surface, so the CRTC goes back to it.
+         if (device->Liverpool) LiverpoolFlipToFirmware(device);
++        GlInvalidate();
+         RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy no-MMIO display-only fallback
+     }
+     if (NT_SUCCESS(status))
+@@ -2222,7 +2225,21 @@
      if (Rect.right > (LONG)Device->Post.Width) Rect.right = (LONG)Device->Post.Width;
      if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
      if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
@@ -334,6 +378,7 @@
 +        Ps4DisplayStats.Bytes += (ULONGLONG)(Rect.right-Rect.left)*(Rect.bottom-Rect.top)*4u;
 +    }
 +
++    if (GlFill(Device,Present,Rect)) return;
 +    // A tightly packed full-width update can use one contiguous write.
 +    // Partial or padded surfaces must preserve the pitch and untouched pixels.
 +    if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
@@ -346,7 +391,7 @@
      for (y = Rect.top; y < Rect.bottom; y++)
      {
          const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
-@@ -2231,21 +2245,79 @@
+@@ -2231,21 +2248,82 @@
      }
  }
  
@@ -399,10 +444,13 @@
 +        if (r.left <= 0 && r.top <= 0 && r.right >= (LONG)device->Post.Width &&
 +            r.bottom >= (LONG)device->Post.Height) {
 +            CopyRect(device, Present, r);
++            GlFullFrame();
 +            return;
 +        }
 +    }
-+    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
++    if (!GlMove(device,Present)) {
++        for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
++    }
 +    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
 +    CopyRect(device, Present, pending);
 +}
@@ -429,3 +477,34 @@
      g_Presents++;
  
      if (!device->PresentSeen) { device->PresentSeen = TRUE; GuardStage(StageFirstPresentDone); }
+--- a/driver/kmd/liverpool_ucode.c
++++ b/driver/kmd/liverpool_ucode.c
+@@ -12,6 +12,7 @@
+ // images are read and validated with the rest so that a package without them is refused here, but stage 1 does
+ // not load them: the compute micro engines stay halted until stage 2 sets up their queues.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ #include <aux_klib.h>
+ 
+@@ -101,6 +102,10 @@
+         ExFreePoolWithTag(buf, LVP_TAG);
+         return STATUS_INVALID_IMAGE_FORMAT;
+     }
++    if (!Hw->Device || Hw->Device->PciId != 0x99241002u || Ps4CheckStore(buf,tableBytes,Hw->Device->PciId)) {
++        ExFreePoolWithTag(buf, LVP_TAG);
++        return STATUS_INVALID_IMAGE_FORMAT;
++    }
+     store = (const PS4F_STORE*)(buf + PS4F_ACPI_HEADER_BYTES);
+     if (store->Magic != PS4F_STORE_MAGIC || store->Version != PS4F_STORE_VERSION ||
+         store->TotalBytes < sizeof(PS4F_STORE) ||
+@@ -165,7 +170,8 @@
+ #if !PS4GPU_KIT_UCODE
+     status = FwLoadFromAcpi(Hw);
+     if (NT_SUCCESS(status)) return STATUS_SUCCESS;
+-    GuardLog("liverpool: ucode: ACPI PS4F unavailable (0x%08X), trying driver directory", (ULONG)status);
++    GuardLog("liverpool: ucode: missing or invalid PS4F (0x%08X)", (ULONG)status);
++    return status;
+ #else
+     // development-kit build (build.sh PS4GPU_KIT_UCODE=1): the owner's kit liverpool_*.bin next to the driver; PS4F unused
+     GuardLog("liverpool: ucode: kit build, reading the driver directory");
