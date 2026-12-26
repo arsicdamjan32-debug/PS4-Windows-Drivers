@@ -1,4 +1,4 @@
-"""Build the PS4 Pro-only distribution from the verified v0.6 driver binaries."""
+"""Build the PS4 Pro-only distribution from the verified v0.7 driver binaries."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.6.0-test.1.zip'
-output = root / 'Liverpool-PS4-Pro-ONLY-v0.6.0-pro.1.zip'
+source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.7.0-test.1.zip'
+output = root / 'Liverpool-PS4-Pro-ONLY-v0.7.0-pro.1.zip'
 
 
 
@@ -50,7 +50,7 @@ def package():
                 raise ValueError('Unexpected target in ' + name)
             files[folder + name] = data
             lines.append(line)
-    if len(lines) != 13 or len([n for n in files if n.endswith('.inf')]) != 2:
+    if len(lines) != 15 or len([n for n in files if n.endswith('.inf')]) != 2:
         raise ValueError('Incomplete PS4 Pro package')
     files['Panel/Compact.exe'] = (root / 'build/CompactPro.exe').read_bytes()
     files['README.md'] = (root / 'PS4-PRO.md').read_bytes()

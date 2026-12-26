@@ -1,20 +1,28 @@
-# PS4 Windows graphics test kit v0.6.0-test.1
+# PS4 Windows graphics test kit v0.7.0-test.1
 
 **Experimental. No physical PS4 was attached during development.** Keep your working display driver until you have a backup and a way to reach Safe Mode. A failed graphics start can hang Windows or leave HDMI blank. These community drivers do not include AMD Software Adrenalin. No performance improvement has been measured on a console.
 
 | Console | PCI ID | Driver | What you can test |
 |---|---|---|---|
-| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.8.0 | Stage 0 display and optional Stage 8 WDDM |
-| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.8.0 | Same accelerated Liverpool engine with its own PCI ID |
-| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.8.0 | Updated firmware checks, display, optional Stage 8 and telemetry |
-| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.7 | 1080p display and optional one-start SDMA test for 2D desktop operations |
-| Pro CUH-7xxx (opt-in) | 1002:9924 | ps4gpu 1.1.0.2 | Experimental x64 Direct3D 11 via DXVK and RADV, and Vulkan |
+| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.9.0 | Stage 0 display and optional Stage 8 WDDM |
+| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.9.0 | Same accelerated Liverpool engine with its own PCI ID |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.9.0 | Updated firmware checks, display, optional Stage 8 and telemetry |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.8 | 1080p display and optional one-start SDMA test for 2D desktop operations |
+| Pro CUH-7xxx (opt-in) | 1002:9924 | ps4gpu 1.1.0.3 | Experimental x64 Direct3D 11 via DXVK and RADV, Vulkan and OpenGL |
 
-## Changes in v0.6.0-test.1
+## Changes in v0.7.0-test.1
 
-- The display path now combines up to eight pending rectangles, including interleaved strips, when it can do so without copying untouched pixels. This reduces repeated writes in some desktop updates. No game performance gain has been measured.
-- The WDDM driver checks the required 1080p timing before engine startup. The report distinguishes a newly queued Stage 8 request from BAR5 mapping, paging, display timing and full WDDM startup. A failed engine step is retained during teardown.
-- **Draw test** verifies two different 1280 by 720 frames, including a pixel coordinate pattern. **Save report** retains the most recent result through Refresh in the same panel session on the same device and driver. The result has its own timestamp.
+- The Pro test driver includes a paired x64 Mesa OpenGL ICD and RadeonSI window bridge. CPU desktop composition remains the default on Pro.
+- Aligned display-only copies can use 64-bit writes on write-combined framebuffers. WDDM channel conversion writes complete aligned pixels.
+- The panel checks display timing, tests OpenGL in a child process and reports game startup failures.
+
+## If a game closes immediately or the desktop feels slow
+
+1. Start the panel and use **Gaming > Add game** to select the game executable, such as GeometryDash.exe. Keep it selected. You can run the game from Steam. **System > Save report** includes the selected executable name, its architecture and a matching Application Error 1000 event if available. The search covers up to 32 recent errors within one day. Review the report before sharing it.
+2. Run **System > OpenGL test**. The separate x64 process creates a small window, checks the OpenGL version, reads back two colors and requests two swaps. Record the renderer, version and **PS4 ICD loaded** result. GDI Generic, OpenGL 1.1 or a failed context cannot demonstrate the PS4 OpenGL path. A pass checks rendering and swap calls only. Confirm the game actually displays frames on HDMI.
+3. Pro acceleration requires the optional ps4gpu package with successful full Stage 8 startup. The default ps4dod driver and Stage 0 provide desktop display. Pro has no 32-bit OpenGL driver. Keep Steam open if the game requires it. A launch through the panel also records the direct child exit code and elapsed time. An early zero exit can be a launcher handoff. Check the Steam launch separately. Avoid copying random DLLs into the game folder.
+4. While dragging a window, check **System** for the desktop compositor's displayed frames per second and dropped frames, when available. The count can fall at idle. **Refresh** rechecks the Windows mode. A legacy frequency of 0 or 1 means default. The panel checks the active target and path before showing **Refresh unspecified**. Check the monitor's own signal information for the HDMI timing. The driver keeps the firmware mode. This update does not force 60 Hz or change Windows Settings.
+5. Save a report after the tests. Include the exact game build, whether Steam was used and any crash time. Leave the driver at Stage 0 if startup or rendering is unstable. See the recovery steps below.
 
 ## Dashboard and launcher
 
@@ -29,7 +37,7 @@
 
 1. Start from a working 42EDK II desktop with an HDMI picture. Use x64 Windows build 19041 or newer with Test Mode already configured. The app leaves boot settings and console firmware alone. Back up Windows and prepare a recovery USB.
 2. Extract the entire ZIP into a new folder. Keep Panel, ps4gpu and Gladius together. Open **Panel\Liverpool.exe** normally. Check the detected model and save a report before installation. Detection uses the live display PCI ID and PS4 ACPI markers. PS4F indicates the presence of a firmware table. Its headers, sizes, ranges and checksum are checked separately. No microcode is included in this kit.
-3. For previous ps4gpu versions, select **Stage 0** and restart before upgrading. This covers Fat and Slim 1.0.3.0 through 1.0.7.0, Slim 1.0.2.0 or 1.0.2.1, and Pro 1.1.0.0 or 1.1.0.1. Confirm a stable desktop. Pro WDDM updates directly to ps4gpu 1.1.0.2. Pro ps4dod 1.0.0.1 through 1.0.0.6 updates to the new display driver first. Cancel any pending 2D test before updating. The previous Fat ps4dod 1.0.0.1 package can be updated directly. Leave unrelated drivers alone.
+3. For previous ps4gpu versions, select **Stage 0** and restart before upgrading. This covers Fat and Slim 1.0.3.0 through 1.0.8.0, Slim 1.0.2.0 or 1.0.2.1, and Pro 1.1.0.0 through 1.1.0.2. Confirm a stable desktop. Pro WDDM updates directly to ps4gpu 1.1.0.3. Pro ps4dod 1.0.0.1 through 1.0.0.7 updates to the new display driver first. Cancel any pending 2D test before updating. The previous Fat ps4dod 1.0.0.1 package can be updated directly. Leave unrelated drivers alone.
 4. Choose **Install driver** or **Update driver**. Confirm the model in the administrator prompt. The panel verifies package hashes and uses a local PS4 UEFI Test certificate. If needed it creates a nonexportable signing certificate and trusts it in Local Machine Root and Trusted Publishers. Trust persists after driver removal. The Liverpool installer also clears stale full-table requests and configures the shared Windows graphics router defaults. It does not install audio, network or storage drivers.
 5. Restart when requested. Leave the desktop running for two minutes, reopen the panel and **Save report**. Verify the service and version in the table above. A successful install request alone does not confirm that the driver started. If it fails, check Device Manager and Windows\INF\setupapi.dev.log.
 
@@ -41,10 +49,10 @@ Before mapping the screen, the driver checks that Windows has reserved its memor
 
 ## Optional Pro 3D test
 
-**This replaces the active Pro display driver and can leave Windows without video.** Back up your system and prepare a recovery USB before switching. The experimental four-shader-engine configuration remains unverified on a physical Pro. The desktop compositor defaults to CPU rendering. The Pro test targets 64-bit Direct3D 11 and Vulkan applications. It does not include 32-bit, Direct3D 12 or OpenGL hardware support.
+**This replaces the active Pro display driver and can leave Windows without video.** Back up your system and prepare a recovery USB before switching. The experimental four-shader-engine configuration remains unverified on a physical Pro. The desktop compositor defaults to CPU rendering. The Pro test targets 64-bit Direct3D 11, Vulkan and OpenGL applications. It does not include 32-bit or Direct3D 12 hardware support.
 
-1. If already using ps4gpu 1.1.0.2, confirm a stable Stage 0 desktop and proceed to step 3. Otherwise check that the panel detects Pro (1002:9924) with ps4dod 1.0.0.7 running normally. If necessary use the display installation steps above first. Confirm a stable desktop for two minutes and **Save report**. Cancel any pending 2D test. Check for valid Gladius PS4F firmware with all eight images. If **Install 3D test** is unavailable, keep the display driver and check the panel message.
-2. Choose **Install 3D test**, confirm the model, wait for installation to finish and restart. At **Stage 0**, verify a stable desktop for two minutes and confirm ps4gpu 1.1.0.2. Save a report. Stop here if the display or driver is unhealthy.
+1. If already using ps4gpu 1.1.0.3, confirm a stable Stage 0 desktop and proceed to step 3. Otherwise check that the panel detects Pro (1002:9924) with ps4dod 1.0.0.8 running normally. If necessary use the display installation steps above first. Confirm a stable desktop for two minutes and **Save report**. Cancel any pending 2D test. Check for valid Gladius PS4F firmware with all eight images. If **Install 3D test** is unavailable, keep the display driver and check the panel message.
+2. Choose **Install 3D test**, confirm the model, wait for installation to finish and restart. At **Stage 0**, verify a stable desktop for two minutes and confirm ps4gpu 1.1.0.3. Save a report. Stop here if the display or driver is unhealthy.
 3. Save work, choose **Stage 8** and check that the command succeeds. Restart once and allow at least a minute for the desktop to settle. Select **Refresh** and **Save report**. On the first restart, display-only mode is expected. Look for a current **Stage 8 queued** message and desktop confirmation. Wait for both before restarting again. If the message is missing, save a report and stop. The paging test runs during the second start. If startup fails or the display is unstable, stop, choose **Stage 0** and restart. Use recovery if needed.
 4. After a successful first start, restart a second time and wait another minute. Confirm the startup record shows WDDM stage 8 and full WDDM startup passed. Run **Draw test**. Look for Direct3D 11 via DXVK and RADV with a successful 720p shader readback. Choose **Save report** after the test. A working desktop or a Stage 8 request alone does not verify 3D acceleration. Review reports for private information before sharing.
 5. To disable the engine test, choose **Stage 0** and restart once. This keeps ps4gpu installed in display mode. To restore ps4dod, use the recovery steps below.
@@ -59,7 +67,7 @@ The Gladius driver keeps the running firmware display and uses a temporary read-
 
 #### Optional Pro 2D test
 
-1. First confirm a stable 1080p desktop on ps4dod 1.0.0.7 for at least two minutes and save a report. Check for Test Mode, a valid Gladius PS4F table with all eight firmware images, MSI interrupts and an active firmware display. If the test is unavailable, keep using the normal display path.
+1. First confirm a stable 1080p desktop on ps4dod 1.0.0.8 for at least two minutes and save a report. Check for Test Mode, a valid Gladius PS4F table with all eight firmware images, MSI interrupts and an active firmware display. If the test is unavailable, keep using the normal display path.
 2. **A test can hang Windows or interrupt HDMI.** Save work, back up Windows and prepare Safe Mode recovery first. Select **Test 2D once**, approve the administrator prompt and confirm the warning. Select **Cancel 2D test** before restarting if you change your mind.
 3. Restart once. The driver consumes the request before writing to the engine. It checks the current display, firmware, VRAM and engine state, then tests an offscreen fill and copy. A failed check or transfer should leave desktop updates on the CPU. A hardware hang can still require recovery.
 4. Move a large window and leave the desktop active for two minutes. Choose **Refresh** and **Save report** before restarting again. Check the UTC time of the last SDMA record. **Desktop confirmed** refers to display startup. **SDMA self-test passed** means the offscreen test succeeded. Nonzero moves or fills show completed desktop operations. The record captures milestones such as the first successful operation and desktop confirmation. It may be stale and does not measure speed or ongoing activity.

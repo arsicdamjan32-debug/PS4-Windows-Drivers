@@ -1,6 +1,6 @@
 # Local Windows build inputs
 
-## PS4 Pro only edition v0.6.0-pro.1
+## PS4 Pro only edition v0.7.0-pro.1
 
 Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
 
@@ -30,7 +30,7 @@ build\git\cmd\git.exe -C build\base apply ../../../PS4-Windows-Drivers/ps4gpu/ps
 build\git\cmd\git.exe -C build\base apply ../../native/telemetry.patch ../../native/adl.patch
 ~~~
 
-The native build script derives the file list and kernel flags from the pinned build.sh. The architecture is x64 Windows MSVC. The kernel uses the retail firmware path. No raw debug escapes or development kit firmware are enabled. The production ADL builds do not contain the test hooks. The original graphics engines are retained except for the two Pro RADV DLLs described below. See its licenses/SOURCES.txt for exact revisions.
+The native build script derives the file list and kernel flags from the pinned build.sh. The architecture is x64 Windows MSVC. The kernel uses the retail firmware path. No raw debug escapes or development kit firmware are enabled. The production ADL builds do not contain the test hooks. The original graphics engines are retained except for the Pro RADV and RadeonSI DLLs described below. See its licenses/SOURCES.txt for exact revisions.
 
 ## Preparing the Pro x64 renderer
 
@@ -44,9 +44,25 @@ build/git/cmd/git.exe -C build/mesa-pro/mesa apply ../retail.patch ../../../nati
 - In the LLVM bin directory provide copies of clang-23.exe as clang-cl.exe and ld.lld.exe as lld-link.exe if needed. In mesa/subprojects/packagecache place zlib-1.3.1.tar.gz and zlib_1.3.1-1_patch.zip using the URLs and digests in mesa/subprojects/zlib.wrap. Extract DirectX-Headers v1.619.1 to mesa/subprojects/DirectX-Headers-1.0.
 - The RADV build runs a simulated device test. The same x64 output supplies vulkan_radeon.dll and amdgpu_wddm_radv_d3d11.dll in Gladius/9924/Render. The Pro kernel build uses native/render.py to generate a separate tree in build/pro3d. The changes in gladius3d.patch are incremental to family.patch.
 
+## Pro x64 OpenGL and window bridge
+
+Use a separate tree for the WGL and D3D10 targets. The RADV checkout lacks this WDDM frontend. Use a build root without spaces. Prepare the RADV tools and subprojects above, then do the following.
+
+1. Extract [Mesa RadeonSI](https://codeload.github.com/NarYuki/mesa-amdgpu-wddm/tar.gz/111d2238eb769932759cdaa30bd2829f10f076d5) into build/gl7/mesa with the first directory stripped. SHA-256 is 7A7FB766B4B9AEC47D72FB610D4238288C0204A604B0431D78B489F1E78FD653. Use the same DirectX-Headers-1.0 and packagecache directories under mesa/subprojects as the RADV tree.
+2. Extract [WinFlexBison 2.5.26](https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip) into build/gl7/flex. SHA-256 is D6B348E63EF2A1101298ACE92F70DB4CE917AF9AC85AFD4E822BEA9AA7F9E18A.
+3. Save [the upstream intrinsic shim](https://raw.githubusercontent.com/NarYuki/PS4-EDK2/v1.0.4/windows/ps4gpu/umd/compat/clangcl-msvc-intrin.h) as build/gl7/clangcl-msvc-intrin.h. SHA-256 is 08DA17066E4C187FE8932719993CD927AE86AAA380006B204153A75B1495463F.
+4. Run the following once from the root. The patch uses the same Pro shader-engine checks as the RADV build. See the upstream [build-gl.sh](https://github.com/NarYuki/PS4-EDK2/blob/v1.0.4/windows/ps4gpu/umd/build-gl.sh) and [Mesa sources](https://github.com/NarYuki/mesa-amdgpu-wddm/tree/111d2238eb769932759cdaa30bd2829f10f076d5/src/gallium/targets/wgl).
+
+~~~bat
+build/git/cmd/git.exe -C build/gl7/mesa apply ../../../native/gladius-gl.patch
+native\gl.cmd
+~~~
+
+The result includes ps4gpu_gl.dll and bc250d3d_radeonsi.dll under build/gl7/out64/src/gallium/targets. The hosted caps test uses the compiled Mesa parser. The render package checks validate the actual DLL hashes and exports. The panel self-test requires a host graphics driver with OpenGL 2.0 or newer.
+
 ## Build and signing on an x64 development machine
 
-Use the pinned inputs above. Prepare the sibling release, original Fat and Slim user-mode files and the Pro RADV build first. Run these commands in a VS 2022 x64 developer prompt from the source root. Liverpool.proj drives the same Python overlays and WDK/LLVM compiler flags as the manual build below.
+Use the pinned inputs above. Prepare the sibling release, original Fat and Slim user-mode files and both Pro Mesa builds first. Run these commands in a VS 2022 x64 developer prompt from the source root. Liverpool.proj drives the same Python overlays and WDK/LLVM compiler flags as the manual build below.
 
 ~~~bat
 msbuild Liverpool.proj /t:Build
@@ -74,6 +90,7 @@ Use the original supplied release directory as the sibling PS4-Windows-Drivers f
 build\python\python.exe native\build.py --family
 build\python\python.exe native\build.py --gladius
 native\radv.cmd
+native\gl.cmd
 build\python\python.exe native\build.py --pro3d
 build\python\python.exe native\catalog.py
 Build.cmd
@@ -82,6 +99,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.6.0-test.1.zip.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.7.0-test.1.zip.
 
 The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks both WDDM variants for identical stage sequencing, exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.

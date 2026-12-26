@@ -1,6 +1,14 @@
-# Liverpool v0.6 engineering review and bring-up
+# Liverpool v0.7 engineering review and bring-up
 
 This is a development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. The HAL, firmware and render paths need hardware validation before distribution as production software.
+
+## v0.7 desktop and game startup
+
+The display-only DDI retains unspecified timing. The full WDDM driver keeps the existing 1080p firmware timing checks. PrimaryMode reads the active primary target, then the path, then DEVMODEW. Clone ambiguity and unknown rates are explicit. DWM counters sample desktop activity independently. No refresh override, new IOCTL, PCI ID or MMIO operation was added.
+
+The display-only WC fast path copies aligned 64-byte blocks with eight integer writes and preserves the CRT fallback for tails, misalignment and UC mappings. The WDDM ABGR conversion uses aligned pixel writes. TODO(HW-VERIFY) Compare copy duration and DWM frame delivery on the same firmware, image and monitor before claiming a speedup.
+
+The optional Pro INF adds x64 OpenGLDriverName, OpenGLVersion and OpenGLFlags. The Pro WGL build reuses the existing Gladius topology and raster configuration from the RADV overlay. No WOW64 ICD is registered. The presentation worker retains its code for the process lifetime. A failed producer fence stops the queue before handing off the texture. TODO(HW-VERIFY) Confirm WGL swaps, the composition bridge, window resize, repeated context creation, D0/D3 and exit on Pro hardware. The host probe tests the PC's installed ICD. A successful swap request cannot verify HDMI delivery.
 
 ## Scope and inventory
 
@@ -8,12 +16,12 @@ The source repository is the Liverpool Git checkout. The reference distribution 
 
 | Shipping project or input | Files and role |
 |---|---|
-| Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.8.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
-| Pro 9924 | Gladius/9924/ps4dod.inf, ps4dod.sys 1.0.0.7. native/display.py, gladius.patch, gladius_probe.h, gladius_packets.h and gladius_sdma.h. |
-| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.2. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. x64 DXVK/RADV. |
-| Build and release | Liverpool.proj, Build.cmd, CMakeLists.txt, native/build.py, family.py, display.py, render.py, catalog.py, adl.cmd, radv.cmd, kit.py, pro-kit.py, verify.ps1. The upstream list compiles 168 kernel translation units plus CRT per target. The display-only legacy and experimental build modes are outside these kits. |
-| Shared code | native/ps4_model.h, ps4_start.h, ps4gpu_ioctl.h and ps4_metrics.h. Firmware admission, start records, adapter counters and read contract. No new request queues or pool allocations in the kernel. |
-| User software | src/Panel.cs and Shell.cs for UI, Library.cs, Cache.cs, Metrics.cs, Tools.cs, Driver.cs and ConsoleDevice.cs. Gpu.cpp and Frames.h for DXGI, PDH, ETW and D3D11. Compact.cpp for the independent Win32 edition. Install.cs, Sign.ps1 and ps4gpu/set-stage.cmd and .ps1 handle privileged installation and stage changes. |
+| Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.9.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
+| Pro 9924 | Gladius/9924/ps4dod.inf, ps4dod.sys 1.0.0.8. native/display.py, gladius.patch, gladius_probe.h, gladius_packets.h and gladius_sdma.h. |
+| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.3. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
+| Build and release | Liverpool.proj, Build.cmd, CMakeLists.txt, native/build.py, family.py, display.py, render.py, catalog.py, adl.cmd, radv.cmd, gl.cmd, kit.py, pro-kit.py, verify.ps1. The upstream list compiles 168 kernel translation units plus CRT per target. The display-only legacy and experimental build modes are outside these kits. |
+| Shared code | native/ps4_pixels.h, ps4_model.h, ps4_start.h, ps4gpu_ioctl.h and ps4_metrics.h. Firmware admission, start records, adapter counters and read contract. No new request queues or pool allocations in the kernel. |
+| User software | src/Panel.cs and Shell.cs for UI, Library.cs, Cache.cs, Metrics.cs, Tools.cs, Driver.cs and ConsoleDevice.cs. OpenGL.cs, Display.h, Gpu.cpp and Frames.h for DXGI, PDH, ETW and D3D11. Compact.cpp for the independent Win32 edition. Install.cs, Sign.ps1 and ps4gpu/set-stage.cmd and .ps1 handle privileged installation and stage changes. |
 | Tests | src/Checks.cs, native/test.cmd, test-models.py, test-engine.c, test-gladius.c, test-start.c, test-query.c, test-frames.cpp, test-render.py, test-radv.py, test-radv.c, test-stage-plan.ps1 and test-signing-plan.ps1. |
 | External devices | The sibling 42EDK II distribution has ps4gbe, ps4sdio, ps4wdi, ps4wlan, ps4gpu and ps4hda INFs, install scripts, SDIO checks and Windows setup helpers. These are separate packages. No bus, StorPort, SATA, NVMe, USB miniport, PEP, WDF project, ASL or ACPI override is tracked in Liverpool. No NCQ, sector reporting, IOMMU or firmware edits here. |
 
@@ -59,7 +67,7 @@ Caps bits 0 through 6 respectively indicate present count, power, full WDDM, WC,
 
 - Establish recovery first. Keep the prior working INF, firmware version, Windows image and a known-good boot route. Capture the unmodified serial boot log. Use only a debugger transport verified on the particular board. Save matching PDBs from build/family, build/pro and build/pro3d.
 - Test one PCI ID at a time. Capture dxdiag /t before and after, System logs, System > Save report, and resource assignments. Check POST pitch, PS4F, reserved VRAM, Test Mode, MSI and actual WDDM start. Verify display-only for two minutes before optional tests. Follow ACCELERATION.md for the two-restart Stage 8 sequence.
-- Record D3D feature levels and the two-frame shader result. Run the same workload at the same resolution, with matching sync and caps, cold and warm cache. Compare CPU time, bandwidth, frame percentiles and visual corruption against v0.5. Log DPC/ISR tails using LatencyMon or WPR/WPA during idle, scrolling, game load and USB/storage activity. Check fence completion before dependent work and compare to hardware vblank. Never infer FPS from the kernel count.
+- Record D3D feature levels and the two-frame shader result. Run the same workload at the same resolution, with matching sync and caps, cold and warm cache. Compare CPU time, bandwidth, frame percentiles and visual corruption against v0.6. Log DPC/ISR tails using LatencyMon or WPR/WPA during idle, scrolling, game load and USB/storage activity. Check fence completion before dependent work and compare to hardware vblank. Never infer FPS from the kernel count.
 - On an isolated test system, run the panel and compact monitor together. Toggle HUD and CSV, refresh, close, restart, disable/re-enable the adapter and inspect stale handles, CPU, pool and ETW loss. Exercise stop and restart before D3 tests. Monitor HDMI, inhibit additional submissions on failure and recover via Stage 0. Avoid sleep on a machine you rely on until real D3 retention is proven.
 - Capture lifecycle events using an elevated test terminal. Run logman start LiverpoolKmd -p "{a02d38cd-31e1-4786-959b-d4857b61e476}" 1 4 -o Liverpool.etl -ets and logman stop LiverpoolKmd -ets after a controlled restart of the display device. No ETW collection service is installed. For a bugcheck, retain the dump locally, load the matching symbols in WinDbg, run !analyze -v, kv and lmvm ps4gpu or lmvm ps4dod. Include the bugcheck code and failing module in the issue. Redact personal data and never post full dumps or firmware.
 
