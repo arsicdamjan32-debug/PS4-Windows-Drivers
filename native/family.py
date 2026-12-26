@@ -443,16 +443,9 @@ def package(root,out,pro):
     (out/'ps4gpu.inf').write_bytes(inf.replace('\n','\r\n').encode('ascii'))
     for name in re.findall(r'^([\w.]+)\s*=',inf.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M):
         if name!='ps4gpu.sys':shutil.copy2(base/name,out/name)
-    script=(base/'set-stage.ps1').read_text()
-    script=script[:script.index('    $gpu =')] + r'''    $ErrorActionPreference = 'Stop'
-    $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[0234](?:&|\\|$)' })
-    if ($found.Count -ne 1) { throw 'Expected exactly one PS4 display adapter.' }
-    $gpu = $found[0]
-''' + script[script.index('    $service ='):]
-    script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.4' } else { '1.0.10.0' }
-    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
-    $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
-    (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))
+    # Keep the maintained guarded request script. The upstream helper can re-arm a failed start.
+    script=root/'ps4gpu/set-stage.ps1'
+    if not script.is_file(): raise FileNotFoundError(script)
+    if script.resolve()!=(out/script.name).resolve(): shutil.copy2(script,out/script.name)
     for f in ['set-stage.cmd','uninstall.cmd','uninstall.ps1','NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)
     shutil.copytree(base/'licenses',out/'licenses',dirs_exist_ok=True)

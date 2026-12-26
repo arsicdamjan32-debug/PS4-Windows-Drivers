@@ -9,50 +9,116 @@
 #   5  + SDMA microcode and ring tests
 #   6  + VM contexts, an indirect buffer in VMID 1
 #   7  + SDMA paging primitives
-#   8  the full WDDM table (stage 2). Takes TWO starts: the first one, still on the display-only
-#      table, arms it; the driver load after that takes the full table. Leaving 8 takes one: a level
-#      below 8 removes the arm value here, so the next driver load is display-only.
+#   8  request full WDDM from Stage 0. Only the driver can arm a second start.
 #
-# Every call also writes a new arm value.  If a level hung or crashed the machine, the driver
-# stays at stage 0 until this script is run again: that is what the arm value is for.
+# Use Stage 0 for recovery. Never repeat an 8 or clear a failed start record.
 param([Parameter(Mandatory)][ValidateRange(0, 8)][int]$Stage)
-Start-Transcript -Path (Join-Path $PSScriptRoot 'set-stage.log') -Force | Out-Null
-try {
-    $ErrorActionPreference = 'Stop'
+
+function Get-StageTarget {
     $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[0234](?:&|\\|$)' })
     if ($found.Count -ne 1) { throw 'Expected exactly one PS4 display adapter.' }
     $gpu = $found[0]
     $service = (Get-PnpDeviceProperty -InstanceId $gpu.InstanceId -KeyName DEVPKEY_Device_Service).Data
-    if ($service -ne 'ps4gpu') { throw "the GPU is driven by '$service', not by ps4gpu: use Liverpool.exe first" }
+    if ($service -isnot [string] -or $service -ne 'ps4gpu') { throw 'This GPU requires the ps4gpu driver. Use Liverpool.exe first.' }
     $driver = (Get-PnpDeviceProperty -InstanceId $gpu.InstanceId -KeyName DEVPKEY_Device_Driver).Data
-    $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
-    if (-not (Test-Path $key)) { throw "driver key not found: $key" }
-    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.4' } else { '1.0.10.0' }
-    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
-    $before = (Get-ItemProperty $key -Name Ps4GpuStage -ErrorAction SilentlyContinue).Ps4GpuStage
-    Set-ItemProperty $key -Name Ps4GpuStage -Type DWord -Value $Stage
-    Set-ItemProperty $key -Name Ps4GpuStageArm -Type DWord -Value (Get-Random -Minimum 1 -Maximum 0x7FFFFFFF)
-    if ($Stage -lt 8) {
-        # Leaving level 8 in one start: the arm value the next DriverEntry reads goes now (as install.ps1 does),
-        # not at the next start of the full table, which would only take effect at the load after it.
-        $state = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps4gpu\SharedState\StateV2\Generations'
-        if (Test-Path $state) {
-            foreach ($generation in Get-ChildItem $state) {
-                $data = Join-Path $generation.PSPath 'Data'
-                if ($null -ne (Get-ItemProperty $data -Name Ps4GpuFullTableArm -ErrorAction SilentlyContinue).Ps4GpuFullTableArm) {
-                    Remove-ItemProperty $data -Name Ps4GpuFullTableArm -ErrorAction Stop
-                    Write-Host 'full WDDM table was armed: disarmed, the next driver load is display-only'
-                }
-            }
+    if ($driver -isnot [string] -or $driver -notmatch '\A\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z') { throw 'Invalid display driver key.' }
+    $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
+    $values = Get-ItemProperty -LiteralPath $path
+    if ($Stage -gt 0) {
+        $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.5' } else { '1.0.10.0' }
+        if (-not [object]::Equals($values.DriverVersion, $expected)) { throw "Install the matching $expected driver first." }
+        $level = $values.Ps4GpuStage
+        if ($level -isnot [int] -or $level -lt 0 -or $level -ge 8 -or ($Stage -eq 8 -and $level -ne 0)) {
+            throw 'Return to Stage 0 and restart before another test.'
         }
     }
+    return [pscustomobject]@{ Instance=$gpu.InstanceId; Key=$path; Values=$values }
+}
+
+function Get-ClearGeneration {
+    $active = (Get-ItemProperty -LiteralPath $state -Name Active).Active
+    if ($active -isnot [string] -or $active -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Invalid active driver generation.' }
+    $path = "$state\Generations\$active"
+    $ready = (Get-ItemProperty -LiteralPath $path -Name Ready).Ready
+    if (-not [object]::Equals($ready, 2)) { throw 'The active driver generation is unavailable.' }
+    $data = Get-Item -LiteralPath "$path\Data"
+    try {
+        if (-not [object]::Equals($data.GetValue('UnconfirmedStarts'), 0) -or
+            ($data.GetValueNames() -match '^(Ps4GpuFullTableArm|Ps4GpuStageTrying|Ps4GpuStageTryingArm)$')) {
+            throw 'Driver startup is unconfirmed or guarded. Save a report and use Stage 0 for recovery.'
+        }
+    } finally { $data.Dispose() }
+    if (-not [object]::Equals((Get-ItemProperty -LiteralPath $state -Name Active).Active, $active)) {
+        throw 'The active driver generation changed.'
+    }
+    return $active
+}
+
+function Set-StageValue($Name, $Value) {
+    $type = if ($Value -is [long]) { 'QWord' } else { 'DWord' }
+    Set-ItemProperty -LiteralPath $key -Name $Name -Type $type -Value $Value
+    # Registry DWORD and QWORD read back as Int32 and Int64. Reject coercion.
+    if (-not [object]::Equals((Get-ItemProperty -LiteralPath $key -Name $Name).$Name, $Value)) {
+        throw "Could not verify $Name. Check Stage 0 before restarting."
+    }
+}
+
+Start-Transcript -Path (Join-Path $PSScriptRoot 'set-stage.log') -Force | Out-Null
+$mutex = $null
+$held = $false
+try {
+    $ErrorActionPreference = 'Stop'
+    $mutex = [System.Threading.Mutex]::new($false, 'Global\LiverpoolPs4GpuStageRequest')
+    try { $held = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $held = $true }
+    if (-not $held) { throw 'Another stage change is in progress.' }
+    $state = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps4gpu\SharedState\StateV2'
+    $target = Get-StageTarget
+    $key = $target.Key
+    $before = $target.Values.Ps4GpuStage
+    if ($Stage -eq 0) {
+        # Save the safe stage first. DriverEntry also checks the shared arm before reading the device key.
+        Set-StageValue Ps4GpuStage 0
+        if (Test-Path -LiteralPath "$state\Generations") {
+            foreach ($generation in Get-ChildItem -LiteralPath "$state\Generations") {
+                $path = "$($generation.PSPath)\Data"
+                if (-not (Test-Path -LiteralPath $path)) { continue }
+                $data = Get-Item -LiteralPath $path
+                try {
+                    if ($data.GetValueNames() -contains 'Ps4GpuFullTableArm') {
+                        Remove-ItemProperty -LiteralPath $path -Name Ps4GpuFullTableArm
+                        if ($data.GetValueNames() -contains 'Ps4GpuFullTableArm') { throw 'Could not disarm the full WDDM table.' }
+                    }
+                } finally { $data.Dispose() }
+            }
+        }
+    } else {
+        $active = Get-ClearGeneration
+        $arm = Get-Random -Minimum 1 -Maximum 0x7FFFFFFF
+        if ($arm -isnot [int] -or $arm -le 0 -or $arm -eq $target.Values.Ps4GpuStageArm) { throw 'Could not generate a fresh request.' }
+        Set-StageValue Ps4GpuStageArm $arm
+        if ($Stage -eq 8) {
+            $time = [DateTime]::UtcNow.ToFileTimeUtc()
+            Set-StageValue Ps4GpuRequestTime $time
+            Set-StageValue Ps4GpuRequestArm $arm
+        }
+        # Recheck the binding, guard and complete request before publishing the stage last.
+        $current = Get-StageTarget
+        $values = $current.Values
+        if ($current.Instance -ne $target.Instance -or $current.Key -ne $key -or
+            $values.Ps4GpuStage -ne $before -or -not [object]::Equals($values.Ps4GpuStageArm, $arm) -or
+            ($Stage -eq 8 -and (-not [object]::Equals($values.Ps4GpuRequestTime, $time) -or
+                               -not [object]::Equals($values.Ps4GpuRequestArm, $arm))) -or
+            (Get-ClearGeneration) -cne $active) { throw 'The device, guard or stage request changed. Save a report before restarting.' }
+        Set-StageValue Ps4GpuStage $Stage
+    }
     Write-Host "Ps4GpuStage: $before -> $Stage   ($key)"
-    Write-Host 'It takes effect at the next start of the device: reboot, or'
-    Write-Host "    pnputil /restart-device `"$($gpu.InstanceId)`""
-    Write-Host 'Read the result on the console UART: lines "ps4gpu: liverpool: stage N ...: PASS" or "FAIL".'
+    Write-Host 'Restart to apply the request. Check Startup details in Liverpool.exe.'
+    if ($Stage -eq 8) { Write-Host 'Wait for Stage 8 queued and desktop confirmation before the second restart.' }
 } catch {
     Write-Host "FAILED: $_"
     exit 1
 } finally {
+    if ($held) { $mutex.ReleaseMutex() }
+    if ($null -ne $mutex) { $mutex.Dispose() }
     Stop-Transcript | Out-Null
 }
