@@ -5,7 +5,7 @@ Class       = Display
 ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
 CatalogFile = ps4gpu.cat
-DriverVer   = 12/26/2026,1.1.0.2
+DriverVer   = 12/26/2026,1.1.0.3
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -19,12 +19,14 @@ ps4gpu.sys = 1
 ps4gpuumd.dll = 1
 bc250d3d_router.dll = 1
 bc250d3d.dll = 1
+bc250d3d_radeonsi.dll = 1
 amdgpu_wddm_d3d11.dll = 1
 amdgpu_wddm_dxvk.dll = 1
 amdgpu_wddm_radv_d3d11.dll = 1
 amdgpu_wddm_d3d11.config = 1
 vulkan_radeon.dll = 1
 radeon_icd.x86_64.json = 1
+ps4gpu_gl.dll = 1
 
 [Manufacturer]
 %Provider% = Models,NTamd64.10.0...19041
@@ -42,6 +44,9 @@ AddReg       = Ps4Gpu_Stage, Ps4Gpu_Router
 HKR,, Ps4GpuStage, 0x00010001, 0
 HKR,, UserModeDriverName, 0x00010000, %13%\amdgpu_wddm_d3d11.dll, %13%\bc250d3d_router.dll, %13%\bc250d3d_router.dll
 HKR,, VulkanDriverName, 0x00010000, %13%\radeon_icd.x86_64.json
+HKR,, OpenGLDriverName, 0x00010000, %13%\ps4gpu_gl.dll
+HKR,, OpenGLVersion, 0x00010001, 1
+HKR,, OpenGLFlags, 0x00010001, 1
 HKR,, ReleaseVersion, 0x00000000, "26.3.0-261205a-ps4gpu"
 
 [Ps4Gpu_Router]
@@ -55,12 +60,14 @@ ps4gpu.sys
 ps4gpuumd.dll
 bc250d3d_router.dll
 bc250d3d.dll
+bc250d3d_radeonsi.dll
 amdgpu_wddm_d3d11.dll
 amdgpu_wddm_dxvk.dll
 amdgpu_wddm_radv_d3d11.dll
 amdgpu_wddm_d3d11.config
 vulkan_radeon.dll
 radeon_icd.x86_64.json
+ps4gpu_gl.dll
 
 [Ps4Gpu_Install.HW]
 AddReg = Ps4Gpu_Msi

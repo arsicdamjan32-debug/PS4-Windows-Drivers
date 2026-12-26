@@ -1,0 +1,188 @@
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -692,10 +692,10 @@
+          identify_chip2(GODAVARI, KABINI);
+          /* Liverpool (PS4) reports FAMILY_KV with external_rev = rev_id + 0x61 (ps4-linux
+           * cik.c), inside Kaveri's SPOOKY range, so only the PCI device ID tells them apart.
+-          * Gladius (PS4 Pro, 0x9924) is a different configuration and is not handled here.
++          * Pro uses the same family as our RADV overlay, with four-SE raster state below.
+           */
+          if (device_info->device_id == 0x9920 || device_info->device_id == 0x9922 ||
+-             device_info->device_id == 0x9923)
++             device_info->device_id == 0x9923 || device_info->device_id == 0x9924)
+             info->family = CHIP_LIVERPOOL;
+          break;
+       case FAMILY_VI:
+@@ -2364,7 +2364,7 @@
+    /* 2 SEs / 4 RBs, ps4-linux gfx_v7_0.c gfx_v7_0_get_csb_buffer (CHIP_LIVERPOOL) */
+    case CHIP_LIVERPOOL:
+       raster_config = 0x2a00161a;
+-      raster_config_1 = 0x00000000;
++      raster_config_1 = info->pci_id == 0x9924 ? 0x0000002e : 0;
+       break;
+    /* 2 SEs / 8 RBs */
+    case CHIP_TAHITI:
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
+@@ -111,6 +111,9 @@
+    info->mec_fw_version = bc250_rd32(blob, BC250_OFF_FW_MEC);
+    info->mec_fw_feature = bc250_rd32(blob, BC250_OFF_FW_MEC + 4);
+ 
++   if (dev->device_id == 0x9924 && (dev->num_shader_engines != 4 || dev->num_shader_arrays_per_engine != 1 ||
++                                    dev->num_rb_pipes != 8 || dev->enabled_rb_pipes_mask != 0xff))
++      return false;
+    if (!ac_identify_chip(info, dev)) {
+       fprintf(stderr, "radv-wddm2: ac_identify_chip refused the caps blob\n");
+       return false;
+--- a/src/gallium/winsys/amdgpu/wddm/amdgpu_wddm_winsys.c
++++ b/src/gallium/winsys/amdgpu/wddm/amdgpu_wddm_winsys.c
+@@ -186,6 +186,9 @@
+       fprintf(stderr, "amdgpu-wddm: caps blob refused\n");
+       goto fail;
+    }
++   /* Only for the Pro WDDM package. */
++   if (ws->info.pci_id != 0x9924 || ws->info.gfx_level != GFX7 || ws->info.num_cu != 36)
++      goto fail;
+    /* GTT: the caps blob's GTT word is 0 on this KMD by design (wddm.c VramPatchCaps: "the winsys
+     * must use GETSEGMENTSIZE's SharedSystemMemorySize"), as RADV's fill_gpu_info does. Liverpool is
+     * an APU, so ac_fill_memory_info took max_heap_size_kb from that 0 too. */
+@@ -201,7 +204,7 @@
+    ws->info.valid_luid = true;
+    memcpy(ws->info.luid, &ws->luid, sizeof(ws->info.luid));
+    snprintf(ws->info.marketing_name, sizeof(ws->info.marketing_name), "%s",
+-            ws->info.family == CHIP_LIVERPOOL ? "AMD Radeon (PS4 Liverpool)" : "AMD BC-250");
++            "AMD Gladius (PlayStation 4 Pro)");
+ 
+    ws->va_top = ws->info.gfx_level >= GFX9 ? AMDGPU_WDDM_GFX9_VM_TOP : AMDGPU_WDDM_GFX6_VM_TOP;
+ 
+--- a/src/gallium/targets/wgl/wgl.c
++++ b/src/gallium/targets/wgl/wgl.c
+@@ -87,34 +87,32 @@
+ #define PS4_UMD_DLL "bc250d3d_radeonsi32.dll"
+ #endif
+ 
++// Only use the matching driver-store bridge. Serialize first use and retain
++// the module reference while the asynchronous presenter can call it.
+ static wgl_bridge_fn
+ radeonsi_wddm_bridge(void)
+ {
++   static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
+    static wgl_bridge_fn fn;
+    static bool tried;
+-
+-   if (tried)
+-      return fn;
+-   tried = true;
+-   HMODULE umd = GetModuleHandleA(PS4_UMD_DLL);
+-   if (!umd) {
+-      char path[MAX_PATH + 32];
++   simple_mtx_lock(&lock);
++   if (!tried) {
++      char path[MAX_PATH + sizeof(PS4_UMD_DLL)];
+       HMODULE self = NULL;
++      tried = true;
+       if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+-                             (LPCSTR)(void *)&radeonsi_wddm_bridge, &self) &&
+-          GetModuleFileNameA(self, path, MAX_PATH)) {
+-         char *slash = strrchr(path, '\\');
++                             (LPCSTR)(void *)&radeonsi_wddm_bridge, &self)) {
++         DWORD n = GetModuleFileNameA(self, path, MAX_PATH);
++         char *slash = n && n < MAX_PATH ? strrchr(path, '\\') : NULL;
+          if (slash) {
+-            strcpy(slash + 1, PS4_UMD_DLL);
+-            umd = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
++            memcpy(slash + 1, PS4_UMD_DLL, sizeof(PS4_UMD_DLL));
++            HMODULE umd = LoadLibraryExA(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++            if (umd)
++               fn = (wgl_bridge_fn)(void *)GetProcAddress(umd, "WindowBridgePresentLinear");
+          }
+       }
+    }
+-   if (umd)
+-      fn = (wgl_bridge_fn)(void *)GetProcAddress(umd, "WindowBridgePresentLinear");
+-   if (!fn)
+-      fprintf(stderr, "wgl: no WindowBridgePresentLinear in " PS4_UMD_DLL " (error %lu): nothing is presented\n",
+-              GetLastError());
++   simple_mtx_unlock(&lock);
+    return fn;
+ }
+ 
+@@ -145,6 +143,7 @@
+    struct pipe_resource *stage[WDDM_STAGES];
+    struct wddm_frame queue[WDDM_STAGES];
+    unsigned produced, consumed;
++   volatile LONG failed;
+    HANDLE idle, work, thread;      /* idle: stage textures free to fill; work: frames queued */
+ } wddm_presenter;
+ 
+@@ -157,12 +156,16 @@
+    for (;;) {
+       struct wddm_frame *f;
+ 
+-      WaitForSingleObject(wddm_presenter.work, INFINITE);
++      if (WaitForSingleObject(wddm_presenter.work, INFINITE) != WAIT_OBJECT_0) return 1;
+       f = &wddm_presenter.queue[wddm_presenter.consumed % WDDM_STAGES];
+-      if (f->fence) {
+-         wddm_presenter.screen->fence_finish(wddm_presenter.screen, NULL, f->fence, 2000ull * 1000 * 1000);
+-         wddm_presenter.screen->fence_reference(wddm_presenter.screen, &f->fence, NULL);
++      // Never hand an unfinished texture to the D3D context or recycle it
++      // after a failed wait. Leave outstanding resources owned until exit.
++      if (!f->fence || !wddm_presenter.screen->fence_finish(wddm_presenter.screen, NULL, f->fence, 2000ull * 1000 * 1000)) {
++         InterlockedExchange(&wddm_presenter.failed, 1);
++         ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
++         return 1;
+       }
++      wddm_presenter.screen->fence_reference(wddm_presenter.screen, &f->fence, NULL);
+       wddm_presenter.bridge(f->window, f->va, f->stage->width0, f->stage->height0, f->pitch, 0, 0);
+       wddm_presenter.consumed++;
+       ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
+@@ -192,9 +195,23 @@
+       wddm_presenter.bridge = bridge;
+       wddm_presenter.idle = CreateSemaphoreA(NULL, WDDM_STAGES, WDDM_STAGES, NULL);
+       wddm_presenter.work = CreateSemaphoreA(NULL, 0, WDDM_STAGES, NULL);
+-      wddm_presenter.thread = CreateThread(NULL, 0, radeonsi_wddm_presenter, NULL, 0, NULL);
++      // The worker persists for the process lifetime. Its code must remain mapped.
++      HMODULE owner;
++      if (wddm_presenter.idle && wddm_presenter.work &&
++          GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
++                             (LPCSTR)(void *)&radeonsi_wddm_presenter, &owner))
++         wddm_presenter.thread = CreateThread(NULL, 0, radeonsi_wddm_presenter, NULL, 0, NULL);
++      if (!wddm_presenter.thread) {
++         if (wddm_presenter.idle) CloseHandle(wddm_presenter.idle);
++         if (wddm_presenter.work) CloseHandle(wddm_presenter.work);
++         wddm_presenter.idle = wddm_presenter.work = NULL;
++      }
+    }
+    if (!wddm_presenter.thread || !wddm_presenter.idle || !wddm_presenter.work) {
++      simple_mtx_unlock(&lock);
++      return;
++   }
++   if (screen != wddm_presenter.screen || InterlockedCompareExchange(&wddm_presenter.failed, 0, 0)) {
+       simple_mtx_unlock(&lock);
+       return;
+    }
+@@ -204,13 +221,22 @@
+       ctx = own;
+    }
+    /* A stage texture to fill: at most WDDM_STAGES frames are outstanding. */
+-   WaitForSingleObject(wddm_presenter.idle, INFINITE);
++   if (WaitForSingleObject(wddm_presenter.idle, 2500) != WAIT_OBJECT_0 ||
++       InterlockedCompareExchange(&wddm_presenter.failed, 0, 0)) {
++      simple_mtx_unlock(&lock);
++      return;
++   }
+    slot = wddm_presenter.produced % WDDM_STAGES;
+    stage = wddm_presenter.stage[slot];
+    if (stage && (stage->width0 != res->width0 || stage->height0 != res->height0)) {
+       /* The size changed: every outstanding frame first (the other tokens), then the textures go. */
+       for (unsigned i = 1; i < WDDM_STAGES; i++)
+-         WaitForSingleObject(wddm_presenter.idle, INFINITE);
++         if (WaitForSingleObject(wddm_presenter.idle, 2500) != WAIT_OBJECT_0 ||
++             InterlockedCompareExchange(&wddm_presenter.failed, 0, 0)) {
++            ReleaseSemaphore(wddm_presenter.idle, i, NULL);
++            simple_mtx_unlock(&lock);
++            return;
++         }
+       for (unsigned i = 0; i < WDDM_STAGES; i++)
+          pipe_resource_reference(&wddm_presenter.stage[i], NULL);
+       ReleaseSemaphore(wddm_presenter.idle, WDDM_STAGES - 1, NULL);

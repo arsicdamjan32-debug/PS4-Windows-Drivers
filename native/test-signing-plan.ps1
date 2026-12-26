@@ -36,6 +36,6 @@ try {
     $env:LIVERPOOL_RENDER="1"
     $signed.Clear()
     & ([scriptblock]::Create($text))
-    if(($signed -join ',') -ne 'ps4gpu.sys,ps4gpuumd.dll,vulkan_radeon.dll,bc250d3d_router.dll,bc250d3d.dll,ps4gpu.cat'){throw 'Unexpected Pro 3D signing plan'}
+    if(($signed -join ',') -ne 'ps4gpu.sys,ps4gpuumd.dll,vulkan_radeon.dll,bc250d3d_router.dll,bc250d3d.dll,bc250d3d_radeonsi.dll,ps4gpu_gl.dll,ps4gpu.cat'){throw 'Unexpected Pro 3D signing plan'}
     Write-Output 'PASS Pro WDDM signing plan (mock)'
 } finally { $env:LIVERPOOL_SERVICE=$old; $env:LIVERPOOL_RENDER=$pro }

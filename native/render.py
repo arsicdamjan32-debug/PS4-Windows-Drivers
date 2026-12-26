@@ -63,17 +63,19 @@ def package(root,out):
     base=root/'ps4gpu'
     radv=root/'build/mesa-pro/bin64/src/amd/vulkan'
     spec=(base/'ps4gpu.inf').read_text()
-    # The older OpenGL, WOW64 and D3D12 engines have no validated Gladius path.
+    # Only register the x64 ICD built with the Pro topology checks. Keep DWM on the CPU.
     files=['ps4gpu.sys','ps4gpuumd.dll','bc250d3d_router.dll','bc250d3d.dll','amdgpu_wddm_d3d11.dll',
            'amdgpu_wddm_dxvk.dll','amdgpu_wddm_radv_d3d11.dll','amdgpu_wddm_d3d11.config',
-           'vulkan_radeon.dll','radeon_icd.x86_64.json']
+           'vulkan_radeon.dll','radeon_icd.x86_64.json','ps4gpu_gl.dll','bc250d3d_radeonsi.dll']
+    targets=root/'build/gl7/out64/src/gallium/targets'
+    gl={'ps4gpu_gl.dll':targets/'wgl/ps4gpu_gl.dll','bc250d3d_radeonsi.dll':targets/'d3d10umd/bc250d3d_radeonsi.dll'}
     lines=[]
     for s in spec.splitlines():
         if s.startswith(';') or s.startswith(('Name9920','Name9922','%Name9920','%Name9922')): continue
-        if s.startswith('HKR,, ') and ('Wow,' in s or 'OpenGL' in s): continue
+        if s.startswith('HKR,, ') and 'Wow,' in s: continue
         if re.match(r'^[\w.]+\.(dll|sys|config|json)\b',s) and s.split()[0] not in files:continue
         s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
-        s=s.replace('1.0.8.0','1.1.0.2').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
+        s=s.replace('1.0.9.0','1.1.0.3').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
         s=s.replace(r', %13%\amdgpu_wddm_d3d12.dll','')
         if s.startswith('HKLM,') and ', Allow,' in s:continue
         lines.append(s)
@@ -81,6 +83,7 @@ def package(root,out):
     for f in files[1:]:
         if f in ('vulkan_radeon.dll','amdgpu_wddm_radv_d3d11.dll'):
             shutil.copy2(radv/'vulkan_radeon.dll',out/f)
+        elif f in gl:shutil.copy2(gl[f],out/f)
         elif f.endswith('.json'):
             manifest=json.loads((radv/f).read_text())
             manifest['ICD']['library_path']=r'.\vulkan_radeon.dll'
