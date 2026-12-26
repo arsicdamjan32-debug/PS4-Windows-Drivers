@@ -171,6 +171,7 @@ partial class Dashboard:Form {
                 report.AppendLine("Selected game    "+name+"    "+GameType(Selected.Exe));
                 report.AppendLine(GameCheck.Scan(Selected.Exe));
                 report.AppendLine("Game folder graphics files    "+LocalGraphics(Selected.Exe));
+                report.AppendLine("Local CPU OpenGL receipt    "+(HasSoftwareReceipt(Selected.Exe)?"present":"none"));
                 report.AppendLine(RecentGameFault(name));
             }
             ExportReport(dialog.FileName,report.ToString());
@@ -208,6 +209,9 @@ partial class Dashboard:Form {
         }
     }
     void RemoveGame(){
+        if(Selected!=null && HasSoftwareReceipt(Selected.Exe)){
+            notice.Text="Use Check game > Undo CPU OpenGL before removing this profile.";return;
+        }
         if(Selected==null || MessageBox.Show(this,"Remove this profile? Your game files will stay in place.","Game profiles",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
         var g=Selected;entries.Remove(g);games.Items.Remove(g);if(games.Items.Count>0)games.SelectedIndex=0;LoadGame();Game.Save(db,entries);
     }

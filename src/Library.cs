@@ -146,7 +146,7 @@ partial class Dashboard {
         }}catch(Exception ex){Error(ex);}
     }
     void SafeReset(){
-        if(MessageBox.Show(this,"Clear all launch overrides and arguments for future launches? This leaves the installed driver and running games alone.","Reset profiles",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+        if(MessageBox.Show(this,"Clear all launch overrides and arguments for future launches? Local OpenGL files stay in place. Use Check game to undo them.","Reset profiles",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         ResetProfiles();
     }
     internal void TestRecovery(string root,Action<bool,string> check){
@@ -209,21 +209,32 @@ partial class Dashboard {
             string detail=await Task.Run(()=>GameCheck.Scan(file)+"\n\nGame folder graphics files    "+LocalGraphics(file)+"\n\n"+RecentGameFault(name));
             if(IsDisposed || Disposing || g!=Selected)return;
             string type=GameType(file);
-            bool supported=dev.Pro3D && dev.Current && type=="64-bit" && Available;
+            bool undo=HasSoftwareReceipt(file);
+            bool supported=dev.Pro3D && dev.Current && type=="64-bit" && Available && !undo && (live.Caps&4)!=0;
+            bool local=type=="64-bit" && ImportsOpenGl(detail) && Available;
+            bool softwarePass=outcomes[4]!=null && outcomes[4].Contains("Passed");
             int choice=0;
-            using(var d=new Form{Text="Check game",ClientSize=new Size(650,454),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
+            using(var d=new Form{Text="Check game",ClientSize=new Size(650,492),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
                 Caption(d,name+"     /     "+type,18,10,618,36,13,white,true);
                 var output=new TextBox{Text=detail.Replace("\r\n","\n").Replace("\n",Environment.NewLine),Bounds=new Rectangle(20,55,610,178),Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Font=Font,BackColor=panel,ForeColor=white,BorderStyle=BorderStyle.None};
                 d.Controls.Add(output);
-                Caption(d,"Only common direct imports are checked. Files may load from other folders. Verify missing files from the original game or official runtime installer.",18,235,617,49,9,muted);
-                Caption(d,"OpenGL comparison",18,291,612,26,11,white,true);
-                Caption(d,supported?"Try a clean launch with GDI presentation or CPU rendering. These options affect this launch only and require the game to use the installed Pro OpenGL driver.":"Comparison launches require an x64 game and the current Pro WDDM driver. Use Graphics tests > CPU OpenGL to check the bundled software renderer.",18,319,614,65,9,muted);
-                ActionButton(d,"GDI presentation",20,395,177,delegate{choice=1;d.Close();}).Enabled=supported;
-                ActionButton(d,"CPU OpenGL",207,395,164,delegate{choice=2;d.Close();}).Enabled=supported;
-                d.CancelButton=ActionButton(d,"Close",493,395,137,delegate{d.Close();},true);
+                Caption(d,"OpenGL compatibility",18,241,390,31,12,white,true);
+                var badge=Caption(d,undo?"LOCAL FILES ADDED":softwarePass?"CPU TEST PASSED":"CPU TEST AVAILABLE",400,245,227,22,9,undo?red:muted,true);
+                badge.TextAlign=ContentAlignment.MiddleRight;
+                Caption(d,undo?"The local CPU renderer stays in this folder for every launch, including Clean launch. Undo it before testing hardware OpenGL.":
+                    local?"Try the included software renderer if Windows only offers OpenGL 1.1. This adds two files to the game folder until you undo it. CPU rendering can be slow.":
+                    "Adding the CPU renderer requires a local x64 game with a direct OpenGL import. Only common direct imports are checked.",18,278,613,57,10,muted);
+                ActionButton(d,undo?"Undo CPU OpenGL":"Use CPU OpenGL",20,341,192,delegate{choice=3;d.Close();},true).Enabled=undo || local;
+                ActionButton(d,"Graphics tests",224,341,159,delegate{choice=4;d.Close();});
+                Caption(d,supported?"One launch with the installed Pro OpenGL driver":"Single-launch options require the live Pro 3D driver and no local override.",18,385,612,34,9,soft);
+                ActionButton(d,"GDI presentation",20,430,177,delegate{choice=1;d.Close();}).Enabled=supported;
+                ActionButton(d,"CPU hint once",207,430,164,delegate{choice=2;d.Close();}).Enabled=supported;
+                d.CancelButton=ActionButton(d,"Close",493,430,137,delegate{d.Close();});
                 d.ShowDialog(this);
             }
-            if(choice!=0)StartGame(g,true,choice);
+            if(choice==4)SelectPage(7);
+            else if(choice==3)ChangeSoftwareGl(g,undo);
+            else if(choice!=0)StartGame(g,true,choice);
         }catch(Exception ex){if(!IsDisposed)Error(ex);}finally{if(!IsDisposed)checkGame.Enabled=Selected!=null;}
     }
     bool plain;
@@ -256,6 +267,7 @@ partial class Dashboard {
             info.EnvironmentVariables[comparison==1?"PS4_GL_GDI":"LIBGL_ALWAYS_SOFTWARE"]="1";
             warning+=(comparison==1?"OpenGL GDI presentation":"OpenGL CPU rendering")+" for this process only.\n";
         }
+        if(HasSoftwareReceipt(g.Exe))warning+="Local CPU OpenGL files were added to this folder. Use Check game to undo.\n";
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
         string prompt=unmodified?"Start without saved arguments, profile or capture?":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;

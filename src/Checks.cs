@@ -241,6 +241,7 @@ internal static class Checks {
         check(File.Exists(Gpu.StageScript()),"Bundled stage script digests");
         string root=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output)),Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path.Combine(root,"0a"));
+        Dashboard.CheckSoftwareGl(root,check);
         var cacheFile=Path.Combine(root,"0a",new string('f',62));File.WriteAllBytes(cacheFile,new byte[128]);
         var unrelated=Path.Combine(root,"0a","keep");File.WriteAllText(unrelated,"untouched");
         check(Dashboard.CacheBytes(root,false)==128,"Only Mesa-style blobs counted");Dashboard.CacheBytes(root,true);
