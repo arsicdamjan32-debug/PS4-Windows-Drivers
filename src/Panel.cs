@@ -9,8 +9,8 @@ using System.Threading.Tasks;
 using System.Windows.Forms;
 
 partial class Dashboard:Form {
-    static readonly Color bg=Color.FromArgb(15,15,17),panel=Color.FromArgb(31,31,35),muted=Color.FromArgb(182,182,191),
-        hot=Color.FromArgb(208,22,49),mint=Color.FromArgb(239,239,243),white=Color.FromArgb(250,250,252),control=Color.FromArgb(56,56,62),red=Color.FromArgb(255,65,85);
+    static readonly Color bg=Color.FromArgb(16,16,16),panel=Color.FromArgb(32,32,32),muted=Color.FromArgb(177,177,177),
+        hot=Color.FromArgb(222,0,52),mint=Color.FromArgb(239,239,243),white=Color.FromArgb(250,250,252),control=Color.FromArgb(54,54,54),red=Color.FromArgb(255,52,87);
     static string db=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Liverpool","profiles.json");
     Device dev; IntPtr monitor;
     string lastDraw="";
@@ -39,7 +39,7 @@ partial class Dashboard:Form {
         bt.FlatAppearance.BorderSize=0;
         bt.Paint+=delegate(object sender,PaintEventArgs e){
             if(bt.Enabled)return;
-            e.Graphics.Clear(control);
+            e.Graphics.Clear(bt.BackColor);
             TextRenderer.DrawText(e.Graphics,bt.Text,bt.Font,bt.ClientRectangle,muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
         };bt.Click+=delegate{try{act();}catch(Exception ex){Error(ex);}}; p.Controls.Add(bt);return bt;
     }
@@ -77,10 +77,10 @@ partial class Dashboard:Form {
     }
     internal void DisplayDevice(Device detected){
         if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service)
-            {lastDraw=lastGl=lastGame="";ClearSamples();}
+            {lastDraw=lastGame="";ClearTests();ClearSamples();}
         dev=detected;purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
-        run.Visible=!dev.Found || dev.Wddm;
+        run.Visible=clean.Visible=!dev.Excluded;
         bool pro=dev.Id=="9924" && !dev.Pro3D;
         copyTest.Visible=pro && (dev.Current || dev.CancelOldCopy);copyTest.Enabled=!installing && (dev.CanCopy || dev.PendingCopy);
         copyTest.Text=dev.PendingCopy?"Cancel 2D test":"Test 2D once";
@@ -96,7 +96,7 @@ partial class Dashboard:Form {
         if(!pro && !dev.Wddm)notice.Text="Connect a supported console to enable driver actions.";
         UpdateHome();
         arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=!drawing && dev.CanRender && monitor!=IntPtr.Zero;
-        run.Enabled=test.Enabled && Selected!=null && active==null;
+        LaunchState();
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
@@ -116,8 +116,8 @@ partial class Dashboard:Form {
         }catch(Exception e){Error(e);}finally{copyTest.Enabled=dev.CanCopy || dev.PendingCopy;}
     }
     async void InstallDriver(){
-        if(installing)return;
-        installing=true;install.Enabled=false;install.Text="Checking…";
+        if(installing || probing || drawing || active!=null){notice.Text="Close the game or finish the test first.";return;}
+        installing=true;LaunchState();install.Enabled=false;install.Text="Checking…";
         try{
             var d=Device.Scan();Install.RequireMatch(d,dev.Id);
             await Task.Run(()=>Install.Verify(d));
@@ -133,14 +133,14 @@ partial class Dashboard:Form {
             else if(exit==2)result.Text="Installation cancelled.";
             else result.Text="Installation failed. Check the Windows setupapi.dev.log file.";
         }catch(Exception e){Error(e);}finally{
-            installing=false;install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":"Install driver";install.Enabled=dev.Reason=="";
+            installing=false;LaunchState();install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":"Install driver";install.Enabled=dev.Reason=="";
         }
     }
     void Report(){
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.7.0-pro.1 PS4 Pro only    ":"Liverpool v0.7.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.8.0-pro.1 PS4 Pro only    ":"Liverpool v0.8.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
@@ -157,11 +157,13 @@ partial class Dashboard:Form {
             report.AppendLine("CPU   "+values[2].Text);
             report.AppendLine(HealthText());
             report.AppendLine(modeInfo);
-            if(lastGl!="")report.AppendLine("Last OpenGL test    "+lastGl);
+            for(int i=0;i<apiNames.Length;i++)if(outcomes[i]!=null)report.AppendLine(apiNames[i]+" test    "+outcomes[i]);
             if(lastGame!="")report.AppendLine("Last game launch    "+lastGame);
             if(Selected!=null){
                 string name=Path.GetFileName(Selected.Exe);
                 report.AppendLine("Selected game    "+name+"    "+GameType(Selected.Exe));
+                report.AppendLine(GameCheck.Scan(Selected.Exe));
+                report.AppendLine("Game folder graphics files    "+LocalGraphics(Selected.Exe));
                 report.AppendLine(RecentGameFault(name));
             }
             ExportReport(dialog.FileName,report.ToString());
@@ -181,7 +183,7 @@ partial class Dashboard:Form {
     void LoadGame(){
         loading=true;
         for(int i=0;i<6;i++){inputs[i].Enabled=Selected!=null;inputs[i].SelectedIndex=Selected==null?0:Selected.Options[i];}
-        LoadDetails();loading=false;run.Enabled=test.Enabled && Selected!=null && active==null;
+        LoadDetails();loading=false;LaunchState();
         notice.Text=Selected==null?"Add a game executable to create a profile. The charts show the last 60 seconds.":"Use Launch game for these settings. The overlay shows FPS and frame times on supported D3D11 games.";
     }
     void Save(){
@@ -214,15 +216,15 @@ partial class Dashboard:Form {
         result.Text="Check the stage command window for errors before restarting. Nothing restarts automatically.";
     }
     async void Draw(){
-        if(drawing || !dev.CanRender)return;
-        var source=dev;drawing=true;
+        if(drawing || probing || installing || active!=null || !dev.CanRender)return;
+        var source=dev;drawing=true;LaunchState();
         test.Enabled=false;result.Text="Testing shader output…";
         try{
-            var msg=new StringBuilder(512);
-            int ok=await Task.Run(()=>Gpu.DrawTest(0,msg));
-            RememberDraw(source,msg.ToString());
-            if(lastDraw!=""){result.Text=msg.ToString();result.ForeColor=ok==1?mint:Color.Salmon;}
-        }catch(Exception e){Error(e);}finally{drawing=false;test.Enabled= dev.CanRender && monitor!=IntPtr.Zero;}
+            string msg=await Task.Run(()=>GlProbe.RunChild("draw"));
+            if(IsDisposed || Disposing)return;
+            RememberDraw(source,msg);
+            if(lastDraw!=""){result.Text=msg;result.ForeColor=msg.StartsWith("Passed")?mint:Color.Salmon;}
+        }catch(Exception e){if(!IsDisposed)Error(e);}finally{drawing=false;if(!IsDisposed){LaunchState();test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;}}
     }
     protected override void Dispose(bool disposing){
         if(disposing){StopTools();timer.Dispose();if(monitor!=IntPtr.Zero){Gpu.CloseMonitor(monitor);monitor=IntPtr.Zero;}}
@@ -231,8 +233,8 @@ partial class Dashboard:Form {
 }
 static class App {
     [STAThread] public static int Main(string[] args){
-        if(args.Length==1 && args[0]=="--probe-gl"){
-            try{return GlProbe.Test();}catch(Exception ex){Console.WriteLine(ex.GetType().Name);return 7;}
+        if(args.Length==1 && args[0].StartsWith("--probe-",StringComparison.Ordinal)){
+            try{return GlProbe.Dispatch(args[0]);}catch(Exception ex){Console.WriteLine(ex.GetType().Name);return 7;}
         }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         try{

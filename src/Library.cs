@@ -14,7 +14,7 @@ partial class Dashboard {
     readonly CheckBox reserve=new CheckBox();
     readonly TextBox args=new TextBox();
     readonly PictureBox cover=new PictureBox();
-    Label duration;
+    Label duration;Button clean,checkGame;
     Process active;Game playing;bool changing;
     readonly Stopwatch elapsed=new Stopwatch();
     static string settings {get{return Path.Combine(Path.GetDirectoryName(db),"defaults.txt");}}
@@ -36,26 +36,23 @@ partial class Dashboard {
         changing=true;
         int index=global.SelectedIndex;
         for(int n=0;n<6;n++){defaults[n].SelectedIndex=profiles[index][n];defaults[n].Enabled=index==4;}
-        changing=false;SaveProfile();
+        changing=false;UpdateTiles();SaveProfile();
     }
     void SaveProfile(){
-        if(changing || preview)return;
+        if(changing)return;
+        SyncSwitches();if(preview)return;
         if(global.SelectedIndex==4)for(int n=0;n<6;n++)profiles[4][n]=defaults[n].SelectedIndex;
         try{Directory.CreateDirectory(Path.GetDirectoryName(db));File.WriteAllText(settings,global.SelectedIndex+Environment.NewLine+String.Join(Environment.NewLine,profiles[4]));}
         catch(Exception e){notice.Text=e.Message;}
     }
     void BuildDisplay(){
-        var p=Card(pages[2],0,0,960,264);
-        Caption(p,"Global graphics",20,10,360,40,17,white,true);
-        Caption(p,"Choose Custom to edit. Inherit uses the driver default.",405,16,410,30,9,muted);
-        ActionButton(p,"Custom",812,14,125,delegate{global.SelectedIndex=4;});
-        for(int n=0;n<6;n++){
-            int x=22+n%3*310,y=66+n/3*88;
-            Caption(p,Game.Titles[n],x,y,282,24,10,white,true);
-            var c=defaults[n]=new ComboBox();AddSelector(p,c,x,y+30,287);c.Items.AddRange(Game.Labels[n]);
-            c.SelectedIndexChanged+=delegate{SaveProfile();};
-        }
-        var d=Card(pages[2],0,276,960,258);
+        BuildGraphics();
+        var d=Card(pages[6],0,0,960,258);
+        var signal=Card(pages[6],0,272,960,262);
+        Caption(signal,"Refresh rate and desktop activity",22,16,870,42,15,white,true);
+        Caption(signal,"A reported 0 or 1 Hz means Windows did not supply a precise refresh rate. The panel looks for an active display signal first. Changes in desktop activity can affect the DWM frame count even at a fixed refresh rate.",22,66,900,85,10,muted);
+        ActionButton(signal,"Check driver health",22,187,200,delegate{SelectPage(5);});
+        ActionButton(signal,"Graphics tests",234,187,180,delegate{SelectPage(7);},true);
         Caption(d,"Display",20,12,230,42,17,white,true);
         modeLabel=Caption(d,"",22,56,901,38,12,white);
         Caption(d,"This driver inherits the firmware mode. Custom timings, scaling, sharpening, color controls and enhanced sync require additional hardware support.",22,101,904,58,10,muted);
@@ -68,6 +65,7 @@ partial class Dashboard {
     void BuildLibrary(){
         library=Card(pages[1],0,0,960,534);
         Caption(library,"Game profiles",20,10,360,44,17,white,true);
+        checkGame=ActionButton(library,"Check game",378,17,135,InspectGame);
         ActionButton(library,"Scan folder",525,17,139,ScanFolder);
         ActionButton(library,"Add game",675,17,126,AddGame,true);
         ActionButton(library,"Remove",812,17,126,RemoveGame);
@@ -79,7 +77,7 @@ partial class Dashboard {
         library.Controls.Add(args);args.Leave+=delegate{SaveIfSelected();};
         Caption(library,"CPU scheduling",185,210,280,26,10,white,true);
         AddSelector(library,priority,185,240,290);priority.Items.AddRange(new[]{"Default","Below normal","Above normal"});priority.SelectedIndexChanged+=delegate{SaveIfSelected();};
-        duration=Caption(library,"",502,173,428,45,9,muted);
+        duration=Caption(library,"",502,201,428,34,9,muted);
         reserve.SetBounds(503,239,425,30);reserve.Text="Leave logical CPU 0 free for the system";library.Controls.Add(reserve);
         reserve.CheckedChanged+=delegate{SaveIfSelected();};
         for(int n=0;n<6;n++){
@@ -91,14 +89,15 @@ partial class Dashboard {
         ActionButton(library,"Defaults",22,470,130,delegate{Preset(new int[6]);});
         ActionButton(library,"Steady 30",164,470,130,delegate{Preset(new[]{2,2,2,2,2,1});});
         ActionButton(library,"Target 60",306,470,130,delegate{Preset(new[]{6,1,1,2,2,1});});
+        clean=ActionButton(library,"Clean launch",496,470,188,delegate{StartGame(Selected,true);});
         run=ActionButton(library,"Launch game",720,470,216,Launch,true);
     }
     void SaveIfSelected(){if(!loading && Selected!=null)try{Save();}catch(Exception e){Error(e);}}
     void SaveDetails(){Selected.ReserveCpu=reserve.Checked;Selected.Arguments=args.Text;Selected.Priority=Math.Max(0,priority.SelectedIndex);UpdateRecent();}
     void LoadDetails(){
-        var g=Selected;reserve.Enabled=g!=null;reserve.Checked=g!=null && g.ReserveCpu;args.Enabled=priority.Enabled=g!=null;
+        var g=Selected;checkGame.Enabled=g!=null;reserve.Enabled=reserve.Visible=g!=null;reserve.Checked=g!=null && g.ReserveCpu;args.Enabled=priority.Enabled=g!=null;
         args.Text=g==null?"":g.Arguments??"";priority.SelectedIndex=g==null?0:g.Priority;
-        duration.Text=g==null?"Choose an executable to begin.":(g.Seconds/60)+" minutes played   /   Inherit uses the global profile";
+        duration.Text=g==null?"Choose an executable to begin.":GameType(g.Exe)+"     /     "+(g.Seconds/60)+" minutes played";
         if(cover.Image!=null){cover.Image.Dispose();cover.Image=null;}
         if(g!=null)try{
             if(!String.IsNullOrEmpty(g.Cover) && new FileInfo(g.Cover).Length<=8388608){
@@ -179,34 +178,86 @@ partial class Dashboard {
         switch(unchecked((uint)code)){
             case 0xc0000135: hint="Missing DLL. Verify game files and required runtimes.";break;
             case 0xc000007b: hint="Invalid image. Check DLL architecture and game files.";break;
+            case 0xc0000139: hint="Missing entry point. Verify game files and runtime versions.";break;
+            case 0xc0000409: hint="Application stopped unexpectedly. Save a report for the faulting module.";break;
             case 0xc0000142: hint="DLL initialization failed.";break;
             case 0xc000001d: hint="Illegal instruction. Check CPU requirements.";break;
             case 0xc0000005: hint="Access violation. Check the faulting module in Event Viewer.";break;
-            case 0: hint=seconds<10?"Early exit or launcher handoff. Try Steam and System > OpenGL test.":"Process ended normally.";break;
-            default: hint="Check the game log and System > OpenGL test.";break;
+            case 0: hint=seconds<10?"Early exit or launcher handoff. Check Graphics tests and game logs.":"Process ended normally.";break;
+            default: hint="Check the game log and System > Graphics tests.";break;
         }
         return String.Format(inv,"Exit 0x{0:X8} after {1:0.0}s. {2}",code,seconds,hint);
     }
-    void StartGame(Game g){
-        if(g==null || active!=null || monitor==IntPtr.Zero)return;
-        var current=Device.Scan();if(!current.CanRender || current.Instance!=dev.Instance || current.Version!=dev.Version){RefreshDevice();return;}
-        if(Selected!=null)Save();var info=g.LaunchInfo(profiles[global.SelectedIndex]);
+    internal static bool LaunchDevice(Device d){return d!=null && d.Edk && !d.Excluded && d.Bound && (d.Wddm || d.Offer3D);}
+    bool Available {get{return LaunchDevice(dev) && active==null && !installing && !drawing && !probing;}}
+    void LaunchState(){
+        run.Enabled=clean.Enabled=Available && Selected!=null;
+        UpdateRecent();
+    }
+    // Only read the names of known graphics components. Never load a game DLL here.
+    internal static string LocalGraphics(string exe){
+        var found=new List<string>();
+        string dir=Path.GetDirectoryName(exe);
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d9.dll","libEGL.dll","libGLESv2.dll"})
+            if(File.Exists(Path.Combine(dir,dll)))found.Add(dll);
+        return found.Count==0?"None detected":String.Join(", ",found);
+    }
+    async void InspectGame(){
+        var g=Selected;if(g==null)return;
+        string file=g.Exe,name=Path.GetFileName(file);checkGame.Enabled=false;
+        try{
+            string detail=await Task.Run(()=>GameCheck.Scan(file)+"\n\nGame folder graphics files    "+LocalGraphics(file)+"\n\n"+RecentGameFault(name));
+            if(IsDisposed || Disposing || g!=Selected)return;
+            string type=GameType(file);
+            bool supported=dev.Pro3D && dev.Current && type=="64-bit" && Available;
+            int choice=0;
+            using(var d=new Form{Text="Check game",ClientSize=new Size(650,454),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
+                Caption(d,name+"     /     "+type,18,10,618,36,13,white,true);
+                var output=new TextBox{Text=detail.Replace("\r\n","\n").Replace("\n",Environment.NewLine),Bounds=new Rectangle(20,55,610,178),Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,Font=Font,BackColor=panel,ForeColor=white,BorderStyle=BorderStyle.None};
+                d.Controls.Add(output);
+                Caption(d,"Only common direct imports are checked. Files may load from other folders. Verify missing files from the original game or official runtime installer.",18,235,617,49,9,muted);
+                Caption(d,"OpenGL comparison",18,291,612,26,11,white,true);
+                Caption(d,supported?"Try a clean launch with GDI presentation or CPU rendering. These options affect this launch only and require the game to use the installed Pro OpenGL driver.":"Comparison launches require an x64 game and the current Pro WDDM driver. The separate x64 software kit can test CPU OpenGL without that driver.",18,319,614,65,9,muted);
+                ActionButton(d,"GDI presentation",20,395,177,delegate{choice=1;d.Close();}).Enabled=supported;
+                ActionButton(d,"CPU OpenGL",207,395,164,delegate{choice=2;d.Close();}).Enabled=supported;
+                d.CancelButton=ActionButton(d,"Close",493,395,137,delegate{d.Close();},true);
+                d.ShowDialog(this);
+            }
+            if(choice!=0)StartGame(g,true,choice);
+        }catch(Exception ex){if(!IsDisposed)Error(ex);}finally{if(!IsDisposed)checkGame.Enabled=Selected!=null;}
+    }
+    bool plain;
+    void StartGame(Game g,bool unmodified=false,int comparison=0){
+        if(g==null || !Available)return;
+        var current=Device.Scan();if(!LaunchDevice(current) || current.Instance!=dev.Instance || current.Version!=dev.Version || current.Service!=dev.Service){RefreshDevice();return;}
+        if(Selected!=null)Save();
+        var info=unmodified?g.CleanLaunch():g.LaunchInfo(profiles[global.SelectedIndex]);
         launchType=GameType(info.FileName);
-        string warning=current.Pro3D && launchType=="32-bit"?"The Pro driver has no 32-bit GPU support.\n":
-            (live.Caps&4)==0?"Full WDDM is unconfirmed. Check System > OpenGL test.\n":"";
-        if(MessageBox.Show(this,warning+"Launch with this profile?\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-        File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
-        lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType;
+        string warning=current.Id=="9924" && launchType=="32-bit"?"The Pro driver has no 32-bit GPU support.\n":
+            (live.Caps&4)==0?"Full WDDM is unconfirmed. Check System > Graphics tests.\n":"";
+        if(comparison!=0){
+            if(!current.Pro3D || !current.Current || launchType!="64-bit" || !unmodified)return;
+            info.EnvironmentVariables[comparison==1?"PS4_GL_GDI":"LIBGL_ALWAYS_SOFTWARE"]="1";
+            warning+=(comparison==1?"OpenGL GDI presentation":"OpenGL CPU rendering")+" for this process only.\n";
+        }
+        if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
+        string prompt=unmodified?"Start without saved arguments, profile or capture?":"Launch with this profile?";
+        if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        plain=unmodified;
+        lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType+(comparison==1?"    GL GDI":comparison==2?"    GL CPU":plain?"    clean":"    profiled")+"    local graphics files    "+LocalGraphics(g.Exe);
+        if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
         try{
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");
         }catch(Exception ex){
             var win=ex as System.ComponentModel.Win32Exception;
             lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
-            File.Delete(pending);throw;
+            if(!plain)File.Delete(pending);
+            notice.Text="Launch failed. Check System > Graphics tests or Save report.";UpdateTestSummary();throw;
         }
-        purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;run.Enabled=false;UpdateRecent();
+        purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;LaunchState();
         notice.Text="Playing   /   "+Path.GetFileName(g.Exe);
+        if(plain)return;
         if(g.ReserveCpu)try{
             long mask=active.ProcessorAffinity.ToInt64() & ~1L;
             if(mask!=0)active.ProcessorAffinity=new IntPtr(mask);
@@ -222,8 +273,9 @@ partial class Dashboard {
         string detail=exited?ExitDetail(code,elapsed.Elapsed.TotalSeconds):"Panel closed while running.";
         lastGame+="    "+detail;
         active.Dispose();active=null;playing=null;
-        if(code<0){ResetProfiles();detail+=" Launch profiles reset.";}
-        else {Game.Save(db,entries);File.Delete(pending);LoadGame();}
+        // A handled child failure is different from an interrupted panel or OS session.
+        if(!plain)File.Delete(pending);
+        Game.Save(db,entries);LoadGame();UpdateTestSummary();
         notice.Text=launchType+"    /    "+detail;
     }
 }

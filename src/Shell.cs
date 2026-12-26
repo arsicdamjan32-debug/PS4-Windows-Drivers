@@ -7,8 +7,8 @@ using System.IO;
 // All dashboard pages share one sampling timer and a single adapter handle.
 partial class Dashboard {
     bool preview;
-    readonly Panel[] pages=new Panel[6];
-    readonly Button[] tabs=new Button[6];
+    readonly Panel[] pages=new Panel[8];
+    readonly Button[] tabs=new Button[8];
     readonly ComboBox global=new ComboBox();
     readonly Label[] recent=new Label[2];
     readonly Button[] play=new Button[2];
@@ -18,13 +18,6 @@ partial class Dashboard {
     int page;
     Panel Card(Control parent,int x,int y,int w,int h){
         var p=new Panel{BackColor=panel,Bounds=new Rectangle(x,y,w,h)};parent.Controls.Add(p);return p;
-    }
-    internal void SelectPage(int next){
-        page=next;
-        for(int n=0;n<pages.Length;n++){
-            pages[n].Visible=n==next;tabs[n].ForeColor=n==next?white:muted;tabs[n].Invalidate();
-        }
-        if(next==5 && dev!=null)health.Text=HealthText();
     }
     void Art(object sender,PaintEventArgs e){
         var p=(Panel)sender;var g=e.Graphics;int w=p.Width,h=p.Height;
@@ -42,24 +35,7 @@ partial class Dashboard {
     }
     void BuildShell(){
         AutoScroll=true;DoubleBuffered=true;
-        var nav=Box(0,0,1000,62);nav.BackColor=Color.FromArgb(24,24,27);
-        nav.Paint+=delegate(object s,PaintEventArgs e){
-            using(var b=new SolidBrush(red))for(int n=0;n<3;n++){
-                int x=18+10*n;e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-                e.Graphics.FillPolygon(b,new[]{new Point(x,41),new Point(x+7,41),new Point(x+21,20),new Point(x+14,20)});
-            }
-        };
-        Caption(nav,"LIVERPOOL",68,0,132,60,14,white,true);
-        string[] names={"Home","Gaming","Display","Performance","Cooling","System"};int at=210;
-        for(int i=0;i<6;i++){
-            int index=i,w=i==3?128:94;
-            var b=tabs[i]=ActionButton(nav,names[i],at,0,w,delegate{SelectPage(index);});
-            b.BackColor=nav.BackColor;b.Height=62;b.FlatAppearance.MouseOverBackColor=panel;
-            b.Paint+=delegate(object s,PaintEventArgs e){if(page==index)using(var pen=new Pen(red,4))e.Graphics.DrawLine(pen,12,60,b.Width-12,60);};
-            at+=w;pages[i]=Box(20,80,960,534);pages[i].BackColor=bg;
-        }
-        ActionButton(nav,"Refresh",872,14,108,RefreshDevice);
-        notice=Caption(this,"",20,620,960,32,9,muted);
+        Navigation();
         var home=pages[0];var hero=Card(home,0,0,960,178);hero.Paint+=Art;
         headlineTag=Caption(hero,"",22,14,295,20,9,red,true);
         homeMode=Caption(hero,"",325,14,380,20,9,white,true);homeMode.BackColor=Color.Transparent;
@@ -85,7 +61,7 @@ partial class Dashboard {
         AddSelector(profile,global,16,53,280);global.Items.AddRange(PresetNames);
         global.SelectedIndexChanged+=delegate{SelectProfile();};
         Caption(profile,"Applies at launch. Individual game settings take priority.",16,89,277,45,9,muted);
-        ActionButton(profile,"Edit settings",16,132,140,delegate{SelectPage(2);}).Height=27;
+        ActionButton(profile,"Graphics",16,132,140,delegate{SelectPage(2);}).Height=27;
         diagnostics=Card(home,324,362,636,172);
         Caption(diagnostics,"Gladius display",16,9,300,31,13,white,true);
         handoff=Caption(diagnostics,"",16,39,606,61,9,white);
@@ -97,11 +73,12 @@ partial class Dashboard {
             int j=i;recent[i]=Caption(quick,"",17,49+54*i,455,46,10,white);
             play[i]=ActionButton(quick,"Launch",500,55+54*i,119,delegate{StartGame(shortcuts[j]);});
         }
-        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();
+        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.7.0    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.0    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        adapterName.Text=dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
         modeLabel.Text=DisplayMode();homeMode.Text=modeLabel.Text.Replace("Primary     /     ","");health.Text=HealthText();UpdateRecent();
     }
     void UpdateRecent(){
@@ -110,7 +87,7 @@ partial class Dashboard {
         for(int i=0;i<2;i++){
             Game game=shortcuts[i]=i<sorted.Count?sorted[i]:null;
             recent[i].Text=game==null?(i==0?"Add a game to save your first launch profile.":""):Path.GetFileNameWithoutExtension(game.Exe)+"     /     "+(game.LastPlayed==0?"Ready to play":game.Seconds/60+" min played");
-            play[i].Visible=game!=null;play[i].Enabled=dev!=null && dev.CanRender && monitor!=IntPtr.Zero && active==null;
+            play[i].Visible=game!=null;play[i].Enabled=Available;
         }
     }
     void BuildCooling(){
@@ -144,7 +121,7 @@ partial class Dashboard {
     void BuildSystem(){
         var p=Card(pages[5],0,0,960,534);
         Caption(p,"Driver health",22,18,375,44,18,white,true);
-        glButton=ActionButton(p,"OpenGL test",396,22,160,ProbeGl);
+        ActionButton(p,"Graphics tests",396,22,160,delegate{SelectPage(7);});
         ActionButton(p,"Check again",570,22,144,RefreshDevice);
         ActionButton(p,"Save report",727,22,208,Report,true);
         health=Caption(p,"",24,73,910,340,10,white);

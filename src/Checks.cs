@@ -95,7 +95,7 @@ internal static class Checks {
                 bool blocked=false;
                 try{Install.RequireMatch(unit,did);}catch(InvalidOperationException){blocked=true;}
                 check(blocked && unit.Reason.Contains("PS4 Pro only"),"Pro-only installation guard "+did);
-                unit.Bound=unit.Healthy=unit.Firmware=true;unit.Version="1.0.9.0";unit.Service="ps4gpu";
+                unit.Bound=unit.Healthy=unit.Firmware=true;unit.Version="1.0.10.0";unit.Service="ps4gpu";
                 check(!unit.Wddm && !unit.CanRender && !unit.CanArm,"Pro-only stage guard "+did);
                 blocked=false;
                 try{Install.Verify(unit);}catch(InvalidOperationException){blocked=true;}
@@ -140,7 +140,9 @@ internal static class Checks {
                 unit.Version="1.0.7.0";unit.Stage="8";check(!unit.CanArm && !unit.Upgrade,"v0.5 active "+did);
                 unit.Stage="0";check(unit.Upgrade,"v0.5 upgrade "+did);
                 unit.Version="1.0.8.0";unit.Stage="8";check(!unit.CanArm && !unit.Upgrade,"v0.6 active "+did);
-                unit.Stage="0";check(unit.Upgrade,"v0.6 upgrade "+did);unit.Version="1.0.9.0";
+                unit.Stage="0";check(unit.Upgrade,"v0.6 upgrade "+did);
+                unit.Version="1.0.9.0";unit.Stage="8";check(!unit.CanArm && !unit.Upgrade,"v0.7 active "+did);
+                unit.Stage="0";check(unit.Upgrade,"v0.7 upgrade "+did);unit.Version="1.0.10.0";
             }
             var record=StartRecord(did,0);unit.ReadStart(record);
             check(unit.LastStart.Contains("display only") && unit.StartFrames=="581" && unit.StartReport.Contains("724 regions copied"),"Startup record despite stage 8 request "+did);
@@ -163,7 +165,10 @@ internal static class Checks {
                 unit.Version="1.1.0.1";check(unit.Upgrade && !unit.CanArm,"v0.5 Pro upgrade");
                 unit.Stage="8";check(!unit.Upgrade && unit.CanRender,"v0.5 Pro reset only");
                 unit.Version="1.1.0.2";check(!unit.Upgrade && !unit.CanArm,"v0.6 Pro reset only");
-                unit.Stage="0";check(unit.Upgrade && unit.Select3D,"v0.6 Pro upgrade");unit.Version="1.1.0.3";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
+                unit.Stage="0";check(unit.Upgrade && unit.Select3D,"v0.6 Pro upgrade");
+                unit.Version="1.1.0.3";check(unit.Upgrade && !unit.CanArm,"v0.7 Pro upgrade");
+                unit.Stage="8";check(!unit.Upgrade && unit.CanRender && !unit.CanArm,"v0.7 Pro reset only");
+                unit.Version="1.1.0.4";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
                 check(unit.Current && unit.CanRender && unit.CanArm && !unit.CanCopy && unit.LastStart.Contains("WDDM stage 8"),"Pro WDDM 3D route");
             }
             {
@@ -189,7 +194,7 @@ internal static class Checks {
                 unit.Version="1.0.6.0";unit.Stage="8";
                 check(!unit.CanArm && !unit.Upgrade && unit.Reason!="","Block active v0.4 stage "+did);
                 unit.Stage="0";check(!unit.Upgrade && !unit.CanRender && unit.Reason!="","Reject Fat and Slim v0.4 driver on Pro");
-                unit.Version="1.0.9.0";check(!unit.CanRender && !unit.CanArm,"Wrong WDDM family blocked");
+                unit.Version="1.0.10.0";check(!unit.CanRender && !unit.CanArm,"Wrong WDDM family blocked");
                 unit.Service="ps4dod";unit.Version="1.0.0.8";unit.CheckStore(table);
             }
             unit.CopyReady=true;check(unit.CanCopy==!unit.Liverpool,"Restrict copy test to Pro "+did);
@@ -218,6 +223,20 @@ internal static class Checks {
         var inherited=new Game{Exe=Application.ExecutablePath,Arguments="--example"}.LaunchInfo(new[]{2,0,0,0,0,0});
         check(inherited.EnvironmentVariables["AMDGPU_WDDM_FRAME_RATE_LIMIT"]=="30" && inherited.Arguments=="--example","Global launch settings");
         var game=new Game{Exe=Application.ExecutablePath,Options=new[]{6,1,1,2,2,1}};
+        game.Arguments="--test";var clean=game.CleanLaunch();
+        check(clean.Arguments=="" && clean.WorkingDirectory==Path.GetDirectoryName(game.Exe) && !clean.EnvironmentVariables.ContainsKey("AMDGPU_WDDM_FRAME_RATE_LIMIT") && game.Options[0]==6 && game.Arguments=="--test","Clean launch preserves saved settings and game directory");
+        File.WriteAllText(Path.Combine(root,"opengl32.dll"),"fixture");
+        check(Dashboard.LocalGraphics(Path.Combine(root,"GeometryDash.exe"))=="opengl32.dll","Report local graphics DLL names only");
+        check(GameCheck.Scan(Path.Combine(root,"opengl32.dll")).StartsWith("Unable"),"Reject truncated executable without loading it");
+        var exe=Path.Combine(root,"test.exe");
+        foreach(bool x64 in new[]{false,true}){
+            var image=new byte[1024];Word(image,0,0x5a4d);Word(image,60,64);Word(image,64,0x4550);Word(image,68,x64?0x18664:0x1014c);
+            int dirs=88+(x64?112:96);Word(image,84,240);Word(image,88,x64?0x20b:0x10b);Word(image,dirs-4,16);
+            Word(image,dirs+8,4096);Word(image,dirs+12,40);Word(image,340,4096);Word(image,344,512);Word(image,348,512);
+            Word(image,524,4160);Encoding.ASCII.GetBytes("OPENGL32.dll").CopyTo(image,576);File.WriteAllBytes(exe,image);
+            check(GameCheck.Scan(exe).Contains("opengl32.dll"),"Read graphics imports for "+(x64?"x64":"x86"));
+            Word(image,524,-1);File.WriteAllBytes(exe,image);check(GameCheck.Scan(exe).StartsWith("Unable"),"Reject invalid import range");
+        }
         string path=output+".json";
         Game.Save(path,new List<Game>{game});Game.Save(path,new List<Game>{game});
         var loaded=Game.Load(path)[0];var info=loaded.LaunchInfo();
@@ -239,13 +258,15 @@ internal static class Checks {
             Word(copy,4,8);check(Device.ReadCopy(copy).Contains("CPU fallback"),"SDMA timeout");
             Word(copy,4,9);check(Device.ReadCopy(copy)=="","Unknown copy state");
             Word(copy,4,4);check(Device.ReadCopy(copy)=="","Reject transfers before init");
+            check(Dashboard.LaunchDevice(pro) && !pro.CanRender,"Allow game launcher on healthy Pro display-only without bypassing 3D guards");
+            pro.Ambiguous=true;check(!Dashboard.LaunchDevice(pro),"Block ambiguous console launch");pro.Ambiguous=false;
             form.DisplayDevice(pro);Capture(form,bmp,output+".png");
             check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
-            pro.Service="ps4gpu";pro.Version="1.1.0.3";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
+            pro.Service="ps4gpu";pro.Version="1.1.0.4";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
             form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
             check(Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Pro WDDM stage selection");
-            string[] pages={"","Game profiles","Global graphics","Performance","Fan response","Driver health"};
-            for(int n=1;n<6;n++){
+            string[] pages={"","Game profiles","Global Gaming Experience","Performance","Fan response","Driver health","Display","Graphics tests"};
+            for(int n=1;n<pages.Length;n++){
                 form.SelectPage(n);Capture(form,bmp,output+"."+n+".png");check(Has(form,pages[n]),"Dashboard "+pages[n]);
                 if(n==4)check(Has(form,"Apply tuning") && !Has(form,"Apply tuning",true),"No unverified writes");
             }
@@ -261,6 +282,10 @@ internal static class Checks {
         }
         check(true,"Pro UI fixture render");
         string gl=GlProbe.RunChild();check(gl.Contains("Pixel readback and swap calls passed") && gl.Contains("OpenGL x64"),gl);
+        foreach(var probe in new[]{"vk-host","dx-host","warp"}){
+            string value=GlProbe.RunChild(probe);check(value.StartsWith("Passed"),probe+"   "+value);
+        }
+        foreach(var probe in new[]{"vk","dx","draw"})check(GlProbe.RunChild(probe).StartsWith("Failed"),"Reject development GPU in PS4 "+probe+" mode");
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");
         try{
             Thread.Sleep(1100);int temp,load;Gpu.Sample(monitor,out temp,out load);
