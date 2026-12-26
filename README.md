@@ -2,7 +2,12 @@
 
 **Liverpool v0.5.0-test.1 for PS4 Fat, Slim and Pro**
 
-This development build includes the all-model kit and a [PS4 Pro only edition](PS4-PRO.md). See [setup and recovery](ACCELERATION.md) and [build instructions](native/SOURCES.md). GitHub source archives omit compiled drivers. See [published kits](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases) for earlier builds and follow the guide for your version.
+| Compiled driver kit | Setup and recovery |
+| --- | --- |
+| [Fat, Slim and Pro](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.5.0-test.1/Liverpool-v0.5.0-test.1.zip) | [All-model guide](ACCELERATION.md) |
+| [PS4 Pro only](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.5.0-pro.1/Liverpool-PS4-Pro-ONLY-v0.5.0-pro.1.zip) | [Pro guide](PS4-PRO.md) |
+
+Choose one kit. Both include the same Pro drivers. GitHub's automatic source archives omit the compiled drivers. See [release notes](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases) and [build instructions](native/SOURCES.md).
 
 Liverpool is an experimental Windows graphics driver and control panel for PlayStation 4 consoles running [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects your GPU, selects the matching driver, and saves a hardware report. With the WDDM driver, it also offers per-game profiles, performance charts, and a Direct3D 11 draw test.
 
@@ -44,6 +49,6 @@ The Windows development PC passed 222 all-model panel checks and 116 Pro-only pa
 
 - [Panel and installer](src) contain the Windows application, hardware detection, and Direct3D test.
 - [Kernel changes and tests](native) contain build scripts and patches on top of [NarYuki's PS4-EDK2](https://github.com/NarYuki/PS4-EDK2) and [D-Ogi's amdgpu-wddm](https://github.com/D-Ogi/amdgpu-wddm).
-- [Graphics library revisions](ps4gpu/licenses/SOURCES.txt) identify the original Fat and Slim Mesa, DXVK and vkd3d-proton components. Distribute the corresponding vkd3d-proton source archive with the multi-model kit.
+- [Graphics library revisions](ps4gpu/licenses/SOURCES.txt) identify the original Fat and Slim Mesa, DXVK and vkd3d-proton components. The [multi-model release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.5.0-test.1) includes the corresponding vkd3d-proton source archive.
 
 The modified driver follows the [PolyForm Noncommercial 1.0.0 license](ps4gpu/LICENSE.md). See the [required notices](ps4gpu/NOTICE), [third-party credits](THIRD-PARTY.md) and [component licenses](ps4gpu/licenses). This is an unofficial community build.
