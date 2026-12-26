@@ -100,7 +100,7 @@ int main(void){
     RECT bands[]={{0,0,5,1},{0,4,5,5},{0,1,5,2},{0,3,5,4},{0,1,5,2},{0,2,5,3}};
     p.NumDirtyRects=6;p.pDirtyRect=bands;copies=0;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
     assert(copies==1 && !memcmp(dst,src,100));
-    // Fill the batch and force eviction. Disjoint dirty pixels must leave all gaps intact.
+    // Check disjoint regions. Disjoint dirty pixels must leave all gaps intact.
     RECT dots[]={{0,0,1,1},{2,0,3,1},{4,0,5,1},{0,2,1,3},{2,2,3,3},{4,2,5,3}};
     p.pDirtyRect=dots;copies=0;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
     assert(copies==6);
@@ -113,6 +113,26 @@ int main(void){
     assert(Ps4DisplayStats.Copies==1 && Ps4DisplayStats.Bytes==100);
     Ps4DisplayStats.Collect=0;CopyUpdates(&dev,&p);assert(Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Bytes==100);
     p.NumMoves=0;p.NumDirtyRects=0;copies=0;CopyUpdates(&dev,&p);assert(copies==0);
+    RECT sparse[16];
+    for (int i=0;i<16;i++) {
+        int x=2*((i%8)%3), y=2*((i%8)/3);
+        sparse[i]=(RECT){x,y,x+1,y+1};
+    }
+    Ps4DisplayStats=(PS4_DISPLAY_STATS){0};Ps4DisplayStats.Collect=1;
+    p.NumDirtyRects=16;p.pDirtyRect=sparse;CopyUpdates(&dev,&p);
+    assert(Ps4DisplayStats.Copies==8 && Ps4DisplayStats.Bytes==32);
+    sparse[8]=(RECT){4,4,5,5};p.NumDirtyRects=9;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
+    for(int i=0;i<100;i++)assert(dst[i]==((i/20%2==0 && (i/4%5)%2==0) ? src[i]:0xcc));
+    RECT overlap[]={{0,0,5,3},{1,1,4,5}};
+    p.pDirtyRect=overlap;p.NumDirtyRects=2;
+    for(int pass=0;pass<2;pass++){
+        Ps4DisplayStats.Bytes=0;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
+        assert(Ps4DisplayStats.Bytes==84);
+        for(int i=0;i<100;i++)assert(dst[i]==((i/20<3 || ((i/4%5)>0 && (i/4%5)<4))?src[i]:0xcc));
+        RECT temp=overlap[0];overlap[0]=overlap[1];overlap[1]=temp;
+    }
+    puts("PASS 16 sparse updates in 8 copies, eviction preserves holes, 84 bytes for 108 bytes of overlapping input");
+    p.pDirtyRect=dirty;Ps4DisplayStats.Collect=0;
     unsigned seed=42;
     for(int k=0;k<32768;k++){
         dev.Post.Pitch=(k&1)?28:20;p.Pitch=(k&2)?28:20;

@@ -45,9 +45,9 @@ def generate(root,src,obj,pro):
             # Combine consecutive bands only when their union is exactly rectangular.
             first=code.index('    for (i = 0; i < Present->NumMoves; i++) CopyRect')
             last=code.index('    g_Presents++;',first)
-            helper='''// Hold at most four rectangles on the stack. All reads use the final frame,
+            helper='''// Hold at most eight rectangles on the stack. All reads use the final frame,
 // so unrelated updates may be reordered, but holes must never be filled.
-typedef struct { RECT Rects[4]; ULONG Count; } PS4_BATCH;
+typedef struct { RECT Rects[8]; ULONG Count, Victim; } PS4_BATCH;
 static int MergeRect(RECT* a, RECT b)
 {
     if (b.left >= a->left && b.right <= a->right && b.top >= a->top && b.bottom <= a->bottom) return 1;
@@ -68,6 +68,19 @@ static int MergeRect(RECT* a, RECT b)
     return 0;
 }
 
+// Remove a covered edge only when the remainder stays rectangular.
+// Containment has already been handled by MergeRect.
+static void TrimEdge(RECT* r, RECT cover)
+{
+    if (cover.left <= r->left && cover.right >= r->right) {
+        if (cover.top <= r->top && cover.bottom > r->top) r->top = cover.bottom;
+        else if (cover.bottom >= r->bottom && cover.top < r->bottom) r->bottom = cover.top;
+    } else if (cover.top <= r->top && cover.bottom >= r->bottom) {
+        if (cover.left <= r->left && cover.right > r->left) r->left = cover.right;
+        else if (cover.right >= r->right && cover.left < r->right) r->right = cover.left;
+    }
+}
+
 static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
                       PS4_BATCH* Batch, RECT Next)
 {
@@ -78,12 +91,23 @@ static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYO
     if (Next.bottom > (LONG)Device->Post.Height) Next.bottom = (LONG)Device->Post.Height;
     if (Next.left >= Next.right || Next.top >= Next.bottom) return;
     while (i < Batch->Count) {
-        if (!MergeRect(&Next, Batch->Rects[i])) { ++i; continue; }
+        if (!MergeRect(&Next, Batch->Rects[i])) {
+            TrimEdge(&Next, Batch->Rects[i]);
+            TrimEdge(&Batch->Rects[i], Next);
+            ++i;
+            continue;
+        }
         // A new strip can bridge two previously separate regions.
         Batch->Rects[i] = Batch->Rects[--Batch->Count];
         i = 0;
     }
-    if (Batch->Count == 4) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
+    if (Batch->Count == 8) {
+        // Rotate evictions so early unrelated updates cannot pin the batch.
+        CopyRect(Device, Present, Batch->Rects[Batch->Victim]);
+        Batch->Rects[Batch->Victim] = Next;
+        Batch->Victim = (Batch->Victim + 1u) & 7u;
+        return;
+    }
     Batch->Rects[Batch->Count++] = Next;
 }
 
@@ -336,11 +360,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.6'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.7'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.7.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.8.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -356,7 +380,7 @@ def package(root,out,pro):
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.1' } else { '1.0.7.0' }
+    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.2' } else { '1.0.8.0' }
     if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))

@@ -391,13 +391,13 @@
      for (y = Rect.top; y < Rect.bottom; y++)
      {
          const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
-@@ -2231,21 +2248,96 @@
+@@ -2231,21 +2248,120 @@
      }
  }
  
-+// Hold at most four rectangles on the stack. All reads use the final frame,
++// Hold at most eight rectangles on the stack. All reads use the final frame,
 +// so unrelated updates may be reordered, but holes must never be filled.
-+typedef struct { RECT Rects[4]; ULONG Count; } PS4_BATCH;
++typedef struct { RECT Rects[8]; ULONG Count, Victim; } PS4_BATCH;
 +static int MergeRect(RECT* a, RECT b)
 +{
 +    if (b.left >= a->left && b.right <= a->right && b.top >= a->top && b.bottom <= a->bottom) return 1;
@@ -418,6 +418,19 @@
 +    return 0;
 +}
 +
++// Remove a covered edge only when the remainder stays rectangular.
++// Containment has already been handled by MergeRect.
++static void TrimEdge(RECT* r, RECT cover)
++{
++    if (cover.left <= r->left && cover.right >= r->right) {
++        if (cover.top <= r->top && cover.bottom > r->top) r->top = cover.bottom;
++        else if (cover.bottom >= r->bottom && cover.top < r->bottom) r->bottom = cover.top;
++    } else if (cover.top <= r->top && cover.bottom >= r->bottom) {
++        if (cover.left <= r->left && cover.right > r->left) r->left = cover.right;
++        else if (cover.right >= r->right && cover.left < r->right) r->right = cover.left;
++    }
++}
++
 +static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
 +                      PS4_BATCH* Batch, RECT Next)
 +{
@@ -428,12 +441,23 @@
 +    if (Next.bottom > (LONG)Device->Post.Height) Next.bottom = (LONG)Device->Post.Height;
 +    if (Next.left >= Next.right || Next.top >= Next.bottom) return;
 +    while (i < Batch->Count) {
-+        if (!MergeRect(&Next, Batch->Rects[i])) { ++i; continue; }
++        if (!MergeRect(&Next, Batch->Rects[i])) {
++            TrimEdge(&Next, Batch->Rects[i]);
++            TrimEdge(&Batch->Rects[i], Next);
++            ++i;
++            continue;
++        }
 +        // A new strip can bridge two previously separate regions.
 +        Batch->Rects[i] = Batch->Rects[--Batch->Count];
 +        i = 0;
 +    }
-+    if (Batch->Count == 4) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
++    if (Batch->Count == 8) {
++        // Rotate evictions so early unrelated updates cannot pin the batch.
++        CopyRect(Device, Present, Batch->Rects[Batch->Victim]);
++        Batch->Rects[Batch->Victim] = Next;
++        Batch->Victim = (Batch->Victim + 1u) & 7u;
++        return;
++    }
 +    Batch->Rects[Batch->Count++] = Next;
 +}
 +

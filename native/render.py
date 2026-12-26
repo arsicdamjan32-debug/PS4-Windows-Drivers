@@ -73,7 +73,7 @@ def package(root,out):
         if s.startswith('HKR,, ') and ('Wow,' in s or 'OpenGL' in s): continue
         if re.match(r'^[\w.]+\.(dll|sys|config|json)\b',s) and s.split()[0] not in files:continue
         s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
-        s=s.replace('1.0.7.0','1.1.0.1').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
+        s=s.replace('1.0.8.0','1.1.0.2').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
         s=s.replace(r', %13%\amdgpu_wddm_d3d12.dll','')
         if s.startswith('HKLM,') and ', Allow,' in s:continue
         lines.append(s)

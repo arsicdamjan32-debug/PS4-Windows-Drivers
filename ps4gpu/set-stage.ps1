@@ -27,7 +27,7 @@ try {
     $driver = (Get-PnpDeviceProperty -InstanceId $gpu.InstanceId -KeyName DEVPKEY_Device_Driver).Data
     $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
     if (-not (Test-Path $key)) { throw "driver key not found: $key" }
-    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.1' } else { '1.0.7.0' }
+    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.2' } else { '1.0.8.0' }
     if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before = (Get-ItemProperty $key -Name Ps4GpuStage -ErrorAction SilentlyContinue).Ps4GpuStage
     Set-ItemProperty $key -Name Ps4GpuStage -Type DWord -Value $Stage
