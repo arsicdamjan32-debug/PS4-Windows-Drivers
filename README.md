@@ -1,6 +1,12 @@
 # PS4 Windows Drivers
 
-**Liverpool v0.8.1 prerelease for PS4 Fat, Slim and Pro**
+**Liverpool v0.8.2 development source for PS4 Fat, Slim and Pro**
+
+This branch contains the optional Pro ps4gpu 1.1.0.5 kernel update, stricter Stage 8 startup checks, Gaming Advisors, settings search and an opt-in, reversible CPU OpenGL comparison for compatible x64 games. The Pro display-only and Fat and Slim driver versions are unchanged. No PS4 Pro hardware acceleration result has been verified for this build. Read the [Pro upgrade guide](PS4-PRO.md#checking-an-existing-installation) before changing an existing driver.
+
+## Published v0.8.1 packages
+
+The downloads and model table below describe the previous release. Use the included README for that version.
 
 The launcher separates the requested stage, recorded startup and live WDDM status. It now checks DXGI and KMT adapter identity, reports WGL context failures, includes CPU OpenGL and a private Vulkan test loader, and matches game crashes to the launched process. See [Pro troubleshooting](PS4-PRO.md#checking-an-existing-installation) or [all models](ACCELERATION.md#checking-an-existing-installation). No kernel driver update is needed for a working v0.8.0 installation.
 
