@@ -180,6 +180,13 @@ int main(void){
 # Exercise the exact stage sequence compiled for both kernel variants.
 sequence=(b/'family/source/liverpool_hw.c').read_text()
 assert sequence==(b/'pro3d/source/liverpool_hw.c').read_text()
+frame=(b/'family/source/liverpool_wddm.c').read_text()
+assert frame==(b/'pro3d/source/liverpool_wddm.c').read_text()
+init='ExInitializeFastMutex(&g_FrameCopyMutex);'
+assert frame.count(init)==1 and 'g_FrameCopyMutexReady' not in frame
+assert frame.index('NTSTATUS LiverpoolGpuStartup(')<frame.index(init)<frame.index('hw->PagingStarted = TRUE;')
+assert wddm.index('status=GpuStartupInitialize(Device,startup);')<wddm.index('InterlockedExchangePointer(&Device->Wddm,wddm);')
+(b/'frame-copy.inc').write_text(frame[frame.index('BOOLEAN LiverpoolFrameCopy('):frame.index('// The frame copies since')])
 def extract(signature):
     pos=sequence.index(signature)
     return sequence[pos:sequence.index(chr(10)+'}',pos)+2]+chr(10)
@@ -191,6 +198,8 @@ sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c'
 sp.run([b/'model-tests.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-engine.exe'],cwd=b,check=True)
 sp.run([b/'test-engine.exe'],check=True)
+sp.run([clang,'-std=c11','-O2','-I.','../native/test-frame-copy.c','-o','test-frame-copy.exe'],cwd=b,check=True)
+sp.run([b/'test-frame-copy.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
 sp.run([b/'test-start.exe'],cwd=b,check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','../native/test-query.c','-o','test-query.exe'],cwd=b,check=True)

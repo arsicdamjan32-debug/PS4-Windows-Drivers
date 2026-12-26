@@ -16,7 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
-    for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_hw.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
+    for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name in ('liverpool.c','liverpool_hw.c') else original
@@ -310,6 +310,28 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
         if (reached) Ps4RecordEngine(Device,8,STATUS_PENDING);
         status = LiverpoolStartFull(Device, message);
         if (reached) Ps4RecordEngine(Device,8,status);''')
+        if name=='liverpool_wddm.c':
+            # The blit DDI and flip worker can enter concurrently. Publishing a ready
+            # bit before ExInitializeFastMutex let the second caller use zeroed storage.
+            code=replace(code,'''static FAST_MUTEX g_FrameCopyMutex;
+static volatile LONG g_FrameCopyMutexReady;
+''','')
+            code=replace(code,'NTSTATUS LiverpoolGpuStartup(','''static FAST_MUTEX g_FrameCopyMutex;
+
+NTSTATUS LiverpoolGpuStartup(''')
+            code=replace(code,'    hw->PagingStarted = TRUE;', '''    // Single adapter. WddmStart publishes Device->Wddm only after this returns.
+    ExInitializeFastMutex(&g_FrameCopyMutex);
+    hw->PagingStarted = TRUE;''')
+            lazy='    if (InterlockedCompareExchange(&g_FrameCopyMutexReady, 1, 0) == 0) ExInitializeFastMutex(&g_FrameCopyMutex);'+chr(10)
+            if code.count(lazy)!=2: raise ValueError('Unexpected SDMA frame copy lock sites')
+            code=code.replace(lazy,'')
+            # A caller already waiting on the mutex can have passed the outer check
+            # just before the previous submission timed out and closed this path.
+            code=replace(code,'    // One sub-window packet and one wait', '''    if (g_FrameCopyClosed) {
+        ExReleaseFastMutex(&g_FrameCopyMutex);
+        return FALSE;
+    }
+    // One sub-window packet and one wait''')
         if name=='liverpool_caps.c':
             code=replace(code,'    if ((config[0] & 0xFFFFu) != 0x1002u) config[0] = LIVERPOOL_PCI_ID;', '''    // Use the verified enumeration identity, even on a failed subsequent read.
     if (!Ps4Liverpool(Device->PciId)) return STATUS_NOT_SUPPORTED;
@@ -412,7 +434,7 @@ def package(root,out,pro):
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.9.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.10.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -428,7 +450,7 @@ def package(root,out,pro):
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.3' } else { '1.0.9.0' }
+    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.4' } else { '1.0.10.0' }
     if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))
