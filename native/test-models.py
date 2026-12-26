@@ -168,5 +168,7 @@ sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.
 sp.run([b/'test-engine.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
 sp.run([b/'test-start.exe'],cwd=b,check=True)
+sp.run([clang,'-std=c11','-O2','-I../native','../native/test-query.c','-o','test-query.exe'],cwd=b,check=True)
+sp.run([b/'test-query.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-I../native','-Ibase/driver/kmd','../native/test-gladius.c','-o','test-gladius.exe'],cwd=b,check=True)
 sp.run([b/'test-gladius.exe'],cwd=b,check=True)

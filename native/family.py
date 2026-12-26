@@ -16,7 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
-    for name in (['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_hw.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
+    for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_hw.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name in ('liverpool.c','liverpool_hw.c') else original
@@ -351,6 +351,40 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
                 code=replace(code,'    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);','''    if (!GlMove(device,Present)) {
         for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
     }''')
+        if name in ('liverpool.c','display.c','wddm.c','perf_data.c'):
+            role={'liverpool.c':'#define PS4_METRICS_OWNER','display.c':'#define PS4_METRICS_QUERY'}.get(name,'')
+            code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"'+chr(10)+role+chr(10)+'#include "ps4_metrics.h"')
+        if name=='liverpool.c':
+            code=replace(code,'    Device->Started = TRUE;', """    {
+        BOOLEAN m;
+        ULONG irq = ProbeInterrupt(Device,&m) ? (m ? 2u : 1u) : 0u;
+        Ps4MetricsStart(Device,irq);
+    }
+    Device->Started = TRUE;""")
+            code=replace(code,'    wasStarted = Device->Started;', '    wasStarted = Device->Started;'+chr(10)+'    if (wasStarted) Ps4MetricsStop();')
+            code=replace(code,'    // Stage 2: the table', """    if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
+        if (State < PowerDeviceD0 || State > PowerDeviceD3) return STATUS_INVALID_PARAMETER;
+        InterlockedExchange(&Ps4Power,State);
+        InterlockedExchange(&Ps4Temp,0);
+    }
+    // Stage 2: the table""")
+        if name=='display.c':
+            code=replace(code,'    if (Device->Post.Pitch < Device->Post.Width * 4)',"""    if (!Device->Post.Width || Device->Post.Width > 0x3FFFFFFFu || !Device->Post.Height ||
+        Device->Post.Height > 0x7FFFFFFFu || (Device->Post.Pitch & 3u) || Device->Post.Pitch < Device->Post.Width * 4)""")
+            code=replace(code,'    if (device->Liverpool) return STATUS_NOT_SUPPORTED;     // every escape is a BC-250 diagnostic or control','    if (device->Liverpool) return Ps4Query(device, Escape);')
+            code=replace(code,'    BC250_ESCAPE* data = (BC250_ESCAPE*)Escape->pPrivateDriverData;', '    BC250_ESCAPE* data = Escape ? (BC250_ESCAPE*)Escape->pPrivateDriverData : NULL;')
+            code=replace(code,'    Bc250EscapeCommandsUnique();','    if (!device || !Escape) return STATUS_INVALID_PARAMETER;'+chr(10)+'    Bc250EscapeCommandsUnique();')
+            code=replace(code,'    g_Presents++;','    InterlockedIncrement64(&Ps4Presents);'+chr(10)+'    g_Presents++;')
+        if name=='wddm.c':
+            start=code.index('    static volatile LONG calls;',code.index('static NTSTATUS Bc250WddmPresent(_In_'))
+            end=code.index('    return status;',start)
+            code=code[:start]+"""    // Aggregate successful DDI calls only. No time reads or periodic GuardLog here.
+    NTSTATUS status = Bc250WddmPresentImpl(hContext, pPresent);
+    if (status == STATUS_SUCCESS) InterlockedIncrement64(&Ps4Presents);
+"""+code[end:]
+        if name=='perf_data.c':
+            code=replace(code,'        S->LiverpoolThermalLimits = 1;',"""        if (ReadTemperature) InterlockedExchange(&Ps4Temp,S->TemperatureValid ? S->TemperatureMc/100 : 0);
+        S->LiverpoolThermalLimits = 1;""")
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
     (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')

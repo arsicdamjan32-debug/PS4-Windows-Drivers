@@ -107,14 +107,16 @@ internal static class Checks {
             if(!unit.Liverpool){check(unit.Upgrade && !unit.CanCopy,"Upgrade Pro test 2");unit.Version="1.0.0.5";
                 unit.PendingCopy=true;check(unit.CancelOldCopy && unit.Reason!="","Cancel older Pro 2D request before upgrade");
                 unit.PendingCopy=false;check(unit.Upgrade && unit.Reason=="" && !unit.Offer3D,"Upgrade v0.4 Pro display first");
-                unit.Version="1.0.0.7";}
+                unit.Version="1.0.0.6";unit.PendingCopy=true;check(unit.CancelOldCopy && !unit.Offer3D,"v0.5 Pro pending copy");
+                unit.PendingCopy=false;check(unit.Upgrade && !unit.Offer3D,"v0.5 display upgrade first");unit.Version="1.0.0.7";}
             if(unit.Liverpool){
                 check(!unit.CanArm && !unit.Upgrade,"Old 1.0.5.0 driver cannot arm "+did);
                 unit.Stage="0";check(unit.Upgrade,"Upgrade 1.0.5.0 at stage zero "+did);
                 unit.Version="1.0.6.0";unit.Stage="8";
                 check(!unit.CanArm && !unit.Upgrade && unit.Reason!="","Block active v0.4 stage "+did);
                 unit.Stage="0";check(unit.Upgrade && unit.Reason=="","Upgrade v0.4 at Stage 0 "+did);
-                unit.Version="1.0.8.0";
+                unit.Version="1.0.7.0";unit.Stage="8";check(!unit.CanArm && !unit.Upgrade,"v0.5 active "+did);
+                unit.Stage="0";check(unit.Upgrade,"v0.5 upgrade "+did);unit.Version="1.0.8.0";
             }
             var record=StartRecord(did,0);unit.ReadStart(record);
             check(unit.LastStart.Contains("display only") && unit.StartFrames=="581" && unit.StartReport.Contains("724 regions copied"),"Startup record despite stage 8 request "+did);
@@ -134,7 +136,8 @@ internal static class Checks {
                 check(unit.CanRender && !unit.CanArm && !unit.Upgrade && unit.Reason!="","Allow reset but block active v0.4 Pro WDDM upgrade");
                 unit.Stage="0";check(unit.Upgrade && unit.Reason=="" && unit.Payload=="9924-render","Pro WDDM upgrade selects renderer");
                 Install.Verify(unit);
-                unit.Version="1.1.0.2";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
+                unit.Version="1.1.0.1";check(unit.Upgrade && !unit.CanArm,"v0.5 Pro upgrade");
+                unit.Stage="8";check(!unit.Upgrade && unit.CanRender,"v0.5 Pro reset only");unit.Version="1.1.0.2";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
                 check(unit.Current && unit.CanRender && unit.CanArm && !unit.CanCopy && unit.LastStart.Contains("WDDM stage 8"),"Pro WDDM 3D route");
             }
             {
