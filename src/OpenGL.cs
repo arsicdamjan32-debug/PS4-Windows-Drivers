@@ -1,38 +1,50 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
+using System.Text;
 using System.Windows.Forms;
 
 // Run in a separate copy of the panel. An ICD load failure or user-mode crash
-// must leave the diagnostic UI alive. The installed-driver test runs from Panel, away from game DLLs.
+// must leave the diagnostic UI alive. Never probe a game directory.
 internal sealed class GlProbe : Form {
-    protected override CreateParams CreateParams { get { var p=base.CreateParams;p.ClassStyle|=32;return p; } } // CS_OWNDC
+    const uint DrawSwapGl=0x25; // PFD_DRAW_TO_WINDOW | PFD_DOUBLEBUFFER | PFD_SUPPORT_OPENGL
+    const int OwnDC=0x20;
+    protected override CreateParams CreateParams { get { var p=base.CreateParams;p.ClassStyle|=OwnDC;return p; } }
+    protected override bool ShowWithoutActivation { get { return true; } }
     [StructLayout(LayoutKind.Explicit,Size=40)] struct PixelFormat {
         [FieldOffset(0)] internal ushort Size;
         [FieldOffset(2)] internal ushort Version;
         [FieldOffset(4)] internal uint Flags;
+        [FieldOffset(8)] internal byte Type;
         [FieldOffset(9)] internal byte ColorBits;
+        [FieldOffset(16)] internal byte AlphaBits;
         [FieldOffset(23)] internal byte DepthBits;
+        [FieldOffset(24)] internal byte StencilBits;
     }
-    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr window);
-    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
-    [DllImport("gdi32.dll")] static extern int ChoosePixelFormat(IntPtr dc,ref PixelFormat fmt);
-    [DllImport("gdi32.dll")] static extern bool SetPixelFormat(IntPtr dc,int idx,ref PixelFormat fmt);
-    [DllImport("gdi32.dll")] static extern bool SwapBuffers(IntPtr dc);
+    [DllImport("user32.dll",SetLastError=true)] static extern IntPtr GetDC(IntPtr window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window,IntPtr dc);
+    [DllImport("gdi32.dll",SetLastError=true)] static extern int ChoosePixelFormat(IntPtr dc,ref PixelFormat fmt);
+    [DllImport("gdi32.dll",SetLastError=true)] static extern int DescribePixelFormat(IntPtr dc,int idx,uint size,out PixelFormat fmt);
+    [DllImport("gdi32.dll",SetLastError=true)] static extern bool SetPixelFormat(IntPtr dc,int idx,ref PixelFormat fmt);
+    [DllImport("gdi32.dll",SetLastError=true)] static extern bool SwapBuffers(IntPtr dc);
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
-    [DllImport("opengl32.dll")] static extern IntPtr wglCreateContext(IntPtr dc);
-    [DllImport("opengl32.dll")] static extern bool wglMakeCurrent(IntPtr dc,IntPtr gl);
-    [DllImport("opengl32.dll")] static extern bool wglDeleteContext(IntPtr gl);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
+    [DllImport("kernel32.dll")] static extern void SetLastError(uint code);
+    [DllImport("opengl32.dll",SetLastError=true)] static extern IntPtr wglCreateContext(IntPtr dc);
+    [DllImport("opengl32.dll",SetLastError=true)] static extern bool wglMakeCurrent(IntPtr dc,IntPtr gl);
+    [DllImport("opengl32.dll",SetLastError=true)] static extern bool wglDeleteContext(IntPtr gl);
     [DllImport("opengl32.dll")] static extern IntPtr glGetString(uint name);
     [DllImport("opengl32.dll")] static extern uint glGetError();
     [DllImport("opengl32.dll")] static extern void glClearColor(float r,float g,float b,float a);
     [DllImport("opengl32.dll")] static extern void glClear(uint mask);
+    [DllImport("opengl32.dll")] static extern void glViewport(int x,int y,int width,int height);
     [DllImport("opengl32.dll")] static extern void glReadPixels(int x,int y,int w,int h,uint fmt,uint type,out uint pixel);
     static string TextOf(uint key){return Marshal.PtrToStringAnsi(glGetString(key))??"unknown";}
-    // A clear can pass without a usable GLSL compiler or draw path. Exercise
-    // the GL 2.0 compatibility context with a minimal program and two swaps.
+    // A clear can pass without a usable GLSL compiler or draw path.
     [DllImport("opengl32.dll",ExactSpelling=true)] static extern IntPtr wglGetProcAddress(string name);
     [DllImport("opengl32.dll")] static extern void glBegin(uint mode);
     [DllImport("opengl32.dll")] static extern void glVertex2f(float x,float y);
@@ -44,70 +56,146 @@ internal sealed class GlProbe : Form {
     delegate void Operation(uint id);
     delegate void Attach(uint program,uint shader);
     delegate void Query(uint id,uint key,out int status);
+    delegate void InfoLog(uint id,int maxLength,out int length,StringBuilder text);
     static T Entry<T>(string name) where T:class {
         IntPtr ptr=wglGetProcAddress(name);
         long addr=ptr.ToInt64();
         if(addr==-1 || (addr>=0 && addr<=3))throw new EntryPointNotFoundException(name);
         return (T)(object)Marshal.GetDelegateForFunctionPointer(ptr,typeof(T));
     }
+    static bool Compiled(uint id,bool program){
+        int ok;
+        Entry<Query>(program?"glGetProgramiv":"glGetShaderiv")(id,program?0x8B82u:0x8B81u,out ok);
+        if(ok!=0)return true;
+        var text=new StringBuilder(384);
+        int n;
+        Entry<InfoLog>(program?"glGetProgramInfoLog":"glGetShaderInfoLog")(id,text.Capacity,out n,text);
+        Console.WriteLine("{0} failed. {1}",program?"glLinkProgram":"glCompileShader",text);
+        return false;
+    }
     static bool Program(){
         uint program=Entry<ProgramId>("glCreateProgram")();
-        if(program==0)return false;
+        if(program==0){Console.WriteLine("glCreateProgram returned zero.");return false;}
         var src=new[]{"#version 110\nvoid main(){gl_Position=gl_Vertex;gl_FrontColor=gl_Color;}",
                       "#version 110\nvoid main(){gl_FragColor=gl_Color;}"};
-        int ok;
         for(int i=0;i<2;i++){
             uint shader=Entry<Shader>("glCreateShader")(i==0?0x8B31u:0x8B30u);
-            if(shader==0)return false;
+            if(shader==0){Console.WriteLine("glCreateShader returned zero.");return false;}
             IntPtr p=Marshal.StringToHGlobalAnsi(src[i]);
             try{Entry<Source>("glShaderSource")(shader,1,ref p,IntPtr.Zero);}finally{Marshal.FreeHGlobal(p);}
             Entry<Operation>("glCompileShader")(shader);
-            Entry<Query>("glGetShaderiv")(shader,0x8B81,out ok);
-            if(ok==0)return false;
+            if(!Compiled(shader,false))return false;
             Entry<Attach>("glAttachShader")(program,shader);
             Entry<Operation>("glDeleteShader")(shader);
         }
         Entry<Operation>("glLinkProgram")(program);
-        Entry<Query>("glGetProgramiv")(program,0x8B82,out ok);
-        if(ok==0)return false;
+        if(!Compiled(program,true))return false;
         Entry<Operation>("glUseProgram")(program);
         Entry<Operation>("glDeleteProgram")(program); // Released with this one-shot context.
-        return glGetError()==0;
+        uint error=glGetError();
+        if(error!=0)Console.WriteLine("GLSL setup error 0x{0:X4}",error);
+        return error==0;
+    }
+
+    // Flush before native calls so a hang or an ICD crash leaves its last step
+    // in the parent. The .NET Framework can otherwise report a stale Win32 error.
+    static void Step(string name){
+        Console.WriteLine("@step "+name);Console.Out.Flush();SetLastError(0);
+    }
+    static bool IcdLoaded(){return GetModuleHandle("ps4gpu_gl.dll")!=IntPtr.Zero;}
+    static int Failed(int code,string call){
+        int error=Marshal.GetLastWin32Error();
+        Console.WriteLine("{0} failed ({1}). PS4 ICD loaded {2}.",call,
+            error==0?"no Win32 error supplied":"0x"+error.ToString("X8")+" "+new Win32Exception(error).Message,IcdLoaded());
+        return code;
+    }
+    static int Draw(IntPtr dc,Size size){
+        Step("glGetString");
+        string version=TextOf(0x1F02),renderer=TextOf(0x1F01);
+        bool software=renderer.IndexOf("softpipe",StringComparison.OrdinalIgnoreCase)>=0 || renderer.IndexOf("llvmpipe",StringComparison.OrdinalIgnoreCase)>=0 || renderer=="GDI Generic";
+        Console.WriteLine("OpenGL x64 {0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,IcdLoaded(),software?" / CPU rendering":"");
+        if(version.Length<2 || version[0]<'2' || version[0]>'9')return 4;
+        Step("GLSL program");
+        try{if(!Program())return 8;}
+        catch(EntryPointNotFoundException ex){Console.WriteLine("wglGetProcAddress failed for "+ex.Message);return 8;}
+        glViewport(0,0,size.Width,size.Height);
+        for(int i=0;i<2;i++){
+            Step("GLSL draw and readback");
+            glClearColor(0,1,0,1);glClear(0x4000);
+            glColor3f(i,0,1-i);glBegin(4);
+            glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(0,1);glEnd();
+            uint pixel;glReadPixels(size.Width/2,size.Height/2,1,1,0x1908,0x1401,out pixel);
+            uint error=glGetError();
+            if(error!=0 || (pixel&0xffffff)!=(i==0?0xff0000u:0xffu)){
+                Console.WriteLine("Frame {0} error 0x{1:X4} pixel 0x{2:X8} size {3}",i,error,pixel,size);return 5;
+            }
+            Step("SwapBuffers");
+            if(!SwapBuffers(dc))return Failed(6,"SwapBuffers");
+            Application.DoEvents();
+        }
+        return 0;
+    }
+    int Attempt(PixelFormat request,ref int previous){
+        Show();Application.DoEvents();
+        IntPtr hwnd=Handle;
+        Step("GetDC");
+        IntPtr dc=GetDC(hwnd);
+        if(dc==IntPtr.Zero)return Failed(1,"GetDC");
+        int result=3;
+        IntPtr context=IntPtr.Zero;
+        bool current=false;
+        try{
+            Step("ChoosePixelFormat");
+            int idx=ChoosePixelFormat(dc,ref request);
+            if(idx==0)return Failed(2,"ChoosePixelFormat");
+            if(idx==previous)return 2; // The alternate request mapped to the same rejected format.
+            previous=idx;
+            PixelFormat actual;
+            Step("DescribePixelFormat");
+            if(DescribePixelFormat(dc,idx,request.Size,out actual)==0)return Failed(2,"DescribePixelFormat");
+            Console.WriteLine("PFD #{0} RGBA {1}/{2} Z{3} S{4} flags 0x{5:X}.",idx,actual.ColorBits,actual.AlphaBits,actual.DepthBits,actual.StencilBits,actual.Flags);
+            if(actual.Type!=0 || (actual.Flags&DrawSwapGl)!=DrawSwapGl){Console.WriteLine("No double-buffered RGBA window format.");return 2;}
+            Step("SetPixelFormat");
+            if(!SetPixelFormat(dc,idx,ref actual))return Failed(2,"SetPixelFormat");
+            Step("wglCreateContext");
+            context=wglCreateContext(dc);
+            if(context==IntPtr.Zero)return Failed(3,"wglCreateContext");
+            Step("wglMakeCurrent");
+            current=wglMakeCurrent(dc,context);
+            result=current?Draw(dc,ClientSize):Failed(3,"wglMakeCurrent");
+        }finally{
+            if(current){
+                Step("wglMakeCurrent(NULL)");
+                if(!wglMakeCurrent(IntPtr.Zero,IntPtr.Zero))result=Failed(9,"wglMakeCurrent(NULL)");
+            }
+            if(context!=IntPtr.Zero){
+                Step("wglDeleteContext");
+                if(!wglDeleteContext(context))result=Failed(9,"wglDeleteContext");
+            }
+            ReleaseDC(hwnd,dc);
+        }
+        return result;
     }
     internal static int Test(){
-        using(var f=new GlProbe{FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,ClientSize=new Size(64,64),StartPosition=FormStartPosition.CenterScreen}){
-            f.Show();Application.DoEvents();IntPtr hwnd=f.Handle,dc=GetDC(hwnd),gl=IntPtr.Zero;
-            if(dc==IntPtr.Zero)return 1;
-            try{
-                var fmt=new PixelFormat{Size=40,Version=1,Flags=0x25,ColorBits=24,DepthBits=16};
-                int idx=ChoosePixelFormat(dc,ref fmt);
-                if(idx==0 || !SetPixelFormat(dc,idx,ref fmt))return 2;
-                gl=wglCreateContext(dc);if(gl==IntPtr.Zero || !wglMakeCurrent(dc,gl))return 3;
-                string version=TextOf(0x1F02);
-                bool icd=GetModuleHandle("ps4gpu_gl.dll")!=IntPtr.Zero;
-                string renderer=TextOf(0x1F01);
-                bool software=renderer.IndexOf("softpipe",StringComparison.OrdinalIgnoreCase)>=0 || renderer.IndexOf("llvmpipe",StringComparison.OrdinalIgnoreCase)>=0 || renderer=="GDI Generic";
-                Console.WriteLine("OpenGL x64 {0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,icd,software?" / CPU rendering":"");
-                if(version.Length<2 || version[0]<'2' || version[0]>'9')return 4;
-                if(!Program())return 8;
-                for(int i=0;i<2;i++){
-                    glClearColor(0,1,0,1);glClear(0x4000);
-                    glColor3f(i,0,1-i);glBegin(4);
-                    glVertex2f(-1,-1);glVertex2f(1,-1);glVertex2f(0,1);glEnd();
-                    uint pixel;glReadPixels(f.ClientSize.Width/2,f.ClientSize.Height/2,1,1,0x1908,0x1401,out pixel);
-                    uint error=glGetError();
-                    if(error!=0 || (pixel&0xffffff)!=(i==0?0xff0000u:0xffu)){
-                        Console.WriteLine("Frame {0} error 0x{1:X4} pixel 0x{2:X8} size {3}",i,error,pixel,f.ClientSize);return 5;
-                    }
-                    if(!SwapBuffers(dc))return 6;
-                    Application.DoEvents();
-                }
-                return 0;
-            }finally{
-                if(gl!=IntPtr.Zero){wglMakeCurrent(IntPtr.Zero,IntPtr.Zero);wglDeleteContext(gl);}
-                ReleaseDC(hwnd,dc);
+        // Let the Windows OpenGL dispatcher initialize before GDI chooses a PFD.
+        // Keep this module reference for the lifetime of the short-lived child.
+        Step("LoadLibraryEx(opengl32)");
+        IntPtr runtime=LoadLibraryEx(Path.Combine(Environment.SystemDirectory,"opengl32.dll"),IntPtr.Zero,0x800);
+        if(runtime==IntPtr.Zero)return Failed(7,"LoadLibraryEx(opengl32)");
+        if(GetModuleHandle("opengl32.dll")!=runtime){Console.WriteLine("Unexpected local OpenGL runtime.");return 7;}
+        int previous=0,first=0;
+        // Each window can have its pixel format set only once. Prefer the format
+        // exercised by SoftGL and retry the older 24/16 format on a fresh HWND.
+        foreach(var request in new[]{
+            new PixelFormat{Size=40,Version=1,Flags=DrawSwapGl,ColorBits=32,AlphaBits=8,DepthBits=24,StencilBits=8},
+            new PixelFormat{Size=40,Version=1,Flags=DrawSwapGl,ColorBits=24,DepthBits=16}}){
+            using(var form=new GlProbe{FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,ClientSize=new Size(64,64),StartPosition=FormStartPosition.CenterScreen}){
+                int result=form.Attempt(request,ref previous);
+                if(result!=2 && result!=3)return result;
+                if(first==0)first=result;
             }
         }
+        return first;
     }
     [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
     internal static int Dispatch(string option){
@@ -118,6 +206,7 @@ internal sealed class GlProbe : Form {
         switch(option){
             case "--probe-vk": result=Gpu.VulkanTest(0,msg);break;
             case "--probe-vk-host": result=Gpu.VulkanTest(1,msg);break;
+            case "--probe-inventory": result=Gpu.DxInventory(msg);break;
             case "--probe-draw": result=Gpu.DrawTest(0,msg);break;
             case "--probe-dx": result=Gpu.PresentTest(0,msg);break;
             case "--probe-dx-host": result=Gpu.PresentTest(1,msg);break;
@@ -126,19 +215,76 @@ internal sealed class GlProbe : Form {
         }
         Console.WriteLine(msg.ToString());return result==1?0:1;
     }
+    // This comparison launches only the kit's native test. The panel never loads
+    // its app-local DLL pair, and --probe-gl-soft is deliberately not dispatched.
+    static string Software(){
+        string dir=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,@"..\SoftwareGL"));
+        string[] names={"SoftGL.exe","opengl32.dll","ps4gpu_gl.dll"};
+        var held=new FileStream[names.Length];
+        try{
+            var manifest=Assembly.GetExecutingAssembly().GetManifestResourceStream("softgl.sha256");
+            if(manifest==null)return "Unavailable. This panel has no embedded SoftwareGL catalog.";
+            string[] lines;
+            using(var reader=new StreamReader(manifest))lines=reader.ReadToEnd().Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+            if(lines.Length!=names.Length)return "Failed. Incomplete SoftwareGL catalog.";
+            for(int i=0;i<names.Length;i++){
+                string file=Path.Combine(dir,names[i]);
+                if(!File.Exists(file))return "Unavailable. Extract the matching SoftwareGL folder beside Panel.";
+                // Keep read-only handles until the child exits. Only the explicitly
+                // named files are allowed, and the hashes come from the panel.
+                held[i]=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);
+                string expected=Gpu.Digest(file)+"  "+names[i];
+                if(!Array.Exists(lines,line=>line.Equals(expected,StringComparison.OrdinalIgnoreCase)))
+                    return "Failed. SoftwareGL catalog mismatch for "+names[i]+".";
+            }
+            return Execute(new ProcessStartInfo(Path.Combine(dir,names[0]),"direct"),"gl-soft");
+        }catch(IOException){return "Unavailable. Check the matching SoftwareGL folder beside Panel.";}
+        catch(UnauthorizedAccessException){return "Unavailable. Cannot read the SoftwareGL files.";}
+        catch(Win32Exception ex){return "Failed to start SoftGL.exe. Win32 error "+ex.NativeErrorCode+".";}
+        finally{foreach(var stream in held)if(stream!=null)stream.Dispose();}
+    }
     internal static string RunChild(string probe="gl"){
-        var info=new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe){UseShellExecute=false,RedirectStandardOutput=true,WorkingDirectory=Environment.SystemDirectory,CreateNoWindow=true};
+        return probe=="gl-soft"?Software():Execute(new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe),probe);
+    }
+    static string Execute(ProcessStartInfo info,string probe){
+        bool software=probe=="gl-soft";
+        info.UseShellExecute=false;info.RedirectStandardOutput=true;info.RedirectStandardError=software;
+        info.WorkingDirectory=Environment.SystemDirectory;info.CreateNoWindow=true;
+        if(software || probe=="gl"){
+            // Do not let per-game or inherited Mesa options skew the comparison.
+            foreach(string key in new[]{"LIBGL_ALWAYS_SOFTWARE","GALLIUM_DRIVER","PS4_GL_GDI","WGL_SWAP_INTERVAL","WGL_FORCE_MSAA","MESA_GL_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE"})
+                info.EnvironmentVariables.Remove(key);
+        }
         using(var proc=Process.Start(info)){
             var output=proc.StandardOutput.ReadToEndAsync();
-            if(!proc.WaitForExit(20000)){
+            var errors=software?proc.StandardError.ReadToEndAsync():null;
+            bool timeout=!proc.WaitForExit(20000);
+            if(timeout){
                 try{proc.Kill();}catch(InvalidOperationException){}
-                return "Timeout after 20 seconds. Check the driver before retrying.";
+                proc.WaitForExit(1000);
             }
-            string[] reason={"Pixel readback and swap calls passed (GLSL)","No display context","Pixel format failed","WGL context failed","OpenGL 2.0 unavailable","Pixel test failed","Swap failed","OpenGL component unavailable","GLSL compilation or link failed"};
-            int code=proc.ExitCode;
             string text=output.Wait(1000)?output.Result.Trim():"";
+            string last="";
+            if(probe=="gl"){
+                var details=new StringBuilder();
+                foreach(string line in text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+                    if(line.StartsWith("@step ",StringComparison.Ordinal))last=line.Substring(6);
+                    else details.Append(line).Append(' ');
+                }
+                text=details.ToString().Trim();
+                if(last.Length!=0)last=" During "+last+".";
+            }
+            if(timeout)return "Timeout after 20 seconds."+last+" "+text;
+            int code=proc.ExitCode;
+            if(software){
+                if(code==0 && text.Contains("softpipe") && text.Contains("PASS bootstrap"))
+                    return "Passed    CPU rendering only. "+text.Split('\n')[0].Trim()+". GLSL draw, readback and swaps passed.";
+                string detail=errors.Wait(1000)?errors.Result.Trim():"";
+                return "Failed    CPU OpenGL test exit 0x"+code.ToString("X8")+". "+(detail.Length>384?detail.Substring(0,384):detail);
+            }
+            string[] reason={"Pixel readback and swap calls passed (GLSL)","No display context","Pixel format failed","WGL setup failed","OpenGL 2.0 unavailable","Pixel test failed","Swap failed","OpenGL component unavailable","GLSL compilation or link failed","WGL cleanup failed"};
             string status=probe=="gl" && code>=0 && code<reason.Length?reason[code]:
-                code==0?"Passed":code==1?"Failed":"Probe exit 0x"+code.ToString("X8");
+                code==0?"Passed":code==1?"Failed":"Probe exit 0x"+code.ToString("X8")+"."+last;
             return status+"    "+text;
         }
     }

@@ -10,9 +10,14 @@ target_compile_options(LiverpoolGpu PRIVATE /W4 /EHsc)
 set_property(TARGET LiverpoolGpu PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
 target_link_libraries(LiverpoolGpu PRIVATE dxgi user32 gdi32 pdh shlwapi d3d11 advapi32)
 file(GLOB ui CONFIGURE_DEPENDS src/*.cs)
+# The standalone CMake panel can run without the optional comparison kit.
+set(software_catalog)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/softgl.sha256")
+    set(software_catalog /resource:build/softgl.sha256,softgl.sha256)
+endif()
 add_custom_target(Panel ALL
     COMMAND "${CMAKE_COMMAND}" -E env --unset=LIB "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64
-        /resource:src/payload.sha256,payload.sha256 /resource:src/Sign.ps1,Sign.ps1 /optimize+ /codepage:65001
+        /resource:src/payload.sha256,payload.sha256 /resource:src/Sign.ps1,Sign.ps1 ${software_catalog} /optimize+ /codepage:65001
         "/out:$<TARGET_FILE_DIR:LiverpoolGpu>/Liverpool.exe" /reference:System.IO.Compression.dll /reference:System.Web.Extensions.dll "src\\*.cs"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     DEPENDS LiverpoolGpu ${ui} src/payload.sha256 src/Sign.ps1 VERBATIM)
