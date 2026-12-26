@@ -6,6 +6,9 @@ using System.IO.Compression;
 using System.Text;
 using System.Windows.Forms;
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
+using System.Xml;
 
 partial class Dashboard {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr handle,int id,uint modifiers,uint key);
@@ -81,6 +84,7 @@ partial class Dashboard {
     string HealthText(){
         if(dev==null)return "";
         return dev.Name+"     /     "+dev.Summary()+"\n"+modeLabel.Text+"\n"+desktopRate+"\n"+LiveText()+"\n"+
+            dev.BootStatus(live.Caps,live.Power)+"\n"+
             "Test signing   "+(dev.Found?(dev.TestMode?"On":"Off"):"Unknown")+"      /      INF   "+(dev.Inf==""?"Unavailable":dev.Inf)+"      /      "+dev.StoreStatus+"\n"+
             "POST surface   "+(live.Caps==0?"Unconfirmed":live.Width+" × "+live.Height+"    Pitch "+live.Pitch+" bytes    "+((live.Caps&8)!=0?"Write combined":"WC unconfirmed"))+"     /     DMA alignment unverified\n"+
             "\n"+handoff.Text+"\n"+startup.Text+"\n"+dev.EngineReport;
@@ -89,25 +93,94 @@ partial class Dashboard {
     readonly SampleRecord[] history=new SampleRecord[60];int cursor,records;
     void RememberSample(int load,int temp,int cpu){history[cursor]=new SampleRecord{Utc=DateTime.UtcNow.Ticks,Load=load,Temp=temp,Cpu=cpu,Ram=ram};cursor=(cursor+1)%60;records=Math.Min(60,records+1);}
     static void Put(ZipArchive zip,string name,string text){using(var file=new StreamWriter(zip.CreateEntry(name).Open()))file.Write(text);}
-    // Application Error 1000 has named fields on recent Windows builds. Never
-    // export the event XML, full paths, command line, user name or report ID.
-    internal static string FaultDetail(string xml,string exe){
-        var doc=new System.Xml.XmlDocument{XmlResolver=null};doc.LoadXml(xml);
-        string app="",module="",code="";
-        foreach(System.Xml.XmlElement node in doc.GetElementsByTagName("Data")){
-            switch(node.GetAttribute("Name")){
-                case "AppName":app=node.InnerText;break;
-                case "ModuleName":module=node.InnerText;break;
-                case "ExceptionCode":code=node.InnerText;break;
-            }
-        }
-        if(String.IsNullOrEmpty(exe) || !String.Equals(app,exe,StringComparison.OrdinalIgnoreCase))return "";
-        if(!System.Text.RegularExpressions.Regex.IsMatch(module,@"\A[\w. -]{1,128}\z"))module="unknown";
-        if(code.StartsWith("0x",StringComparison.OrdinalIgnoreCase))code=code.Substring(2);
-        uint n;
-        return "Faulting module "+module+"    /    "+(uint.TryParse(code,System.Globalization.NumberStyles.AllowHexSpecifier,inv,out n)?"0x"+n.ToString("X8"):"unknown exception");
+    // Read only Event 1000 fields. ProcessId here is the faulting application,
+    // not System/Execution/@ProcessID (the event publisher). Never export XML,
+    // paths, command lines, report IDs or user names from the Application log.
+    static bool FaultHex(string value,int digits,out ulong result){
+        result=0;
+        if(String.IsNullOrEmpty(value))return false;
+        if(value.StartsWith("0x",StringComparison.OrdinalIgnoreCase))value=value.Substring(2);
+        return value.Length<=digits && ulong.TryParse(value,NumberStyles.AllowHexSpecifier,inv,out result);
     }
-    static string RecentGameFault(string exe){
+    static bool FaultTime(XmlElement system,string ns,string processTime,DateTime startUtc){
+        var stamp=system["TimeCreated",ns];
+        if(stamp==null)return false;
+        DateTime created;
+        if(!DateTime.TryParseExact(stamp.GetAttribute("SystemTime"),"yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'",inv,
+             DateTimeStyles.AssumeUniversal|DateTimeStyles.AdjustToUniversal,out created) || created<startUtc)return false;
+        // Where available, also reject a previous instance with a reused PID.
+        // Event 1000 stores ProcessCreationTime as a hexadecimal FILETIME.
+        if(String.IsNullOrEmpty(processTime))return true;
+        ulong ticks;
+        if(!FaultHex(processTime,16,out ticks) || ticks>long.MaxValue)return false;
+        DateTime launched=DateTime.FromFileTimeUtc((long)ticks);
+        return launched>=startUtc && launched<=created;
+    }
+    internal static string FaultDetail(string xml,string exe){return ParseFault(xml,exe,0,DateTime.MinValue);}
+    internal static string FaultDetail(string xml,string exe,int pid,DateTime startUtc){
+        if(pid<=0 || startUtc==DateTime.MinValue || startUtc.Kind!=DateTimeKind.Utc)return "";
+        return ParseFault(xml,exe,pid,startUtc);
+    }
+    static string ParseFault(string xml,string exe,int pid,DateTime startUtc){
+        if(String.IsNullOrEmpty(exe) || String.IsNullOrEmpty(xml) || xml.Length>65536)return "";
+        try{
+            var doc=new XmlDocument{XmlResolver=null};
+            var options=new XmlReaderSettings{DtdProcessing=DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=65536};
+            using(var reader=XmlReader.Create(new StringReader(xml),options))doc.Load(reader);
+            var root=doc.DocumentElement;
+            if(root==null || root.LocalName!="Event")return "";
+            string ns=root.NamespaceURI;
+            var system=root["System",ns];
+            if(system!=null){
+                var provider=system["Provider",ns];var id=system["EventID",ns];
+                if(provider==null || provider.GetAttribute("Name")!="Application Error" || id==null || id.InnerText!="1000")return "";
+            }else if(pid!=0)return "";
+            var data=root["EventData",ns];
+            if(data==null || data.ChildNodes.Count>32)return "";
+            // Legacy entries use the same insertion order as the Application
+            // Error provider manifest. Never infer positions in mixed events.
+            string[] fields={"AppName","AppVersion","AppTimeStamp","ModuleName","ModuleVersion",
+                             "ModuleTimeStamp","ExceptionCode","FaultingOffset","ProcessId","ProcessCreationTime"};
+            var values=new string[fields.Length];
+            int count=0;bool named=false;
+            foreach(XmlNode node in data.ChildNodes){
+                var field=node as XmlElement;
+                if(field==null || field.LocalName!="Data" || field.NamespaceURI!=ns || field.ChildNodes.Count>1)return "";
+                string key=field.GetAttribute("Name");
+                if(count==0)named=key.Length!=0;
+                if(named!=(key.Length!=0))return "";
+                int index=named?Array.IndexOf(fields,key):count;
+                if(index>=0 && index<values.Length){
+                    if(values[index]!=null || (field.FirstChild!=null && field.FirstChild.NodeType!=XmlNodeType.Text))return "";
+                    values[index]=field.InnerText;
+                }
+                count++;
+            }
+            if((!named && count<8) || !String.Equals(values[0],exe,StringComparison.OrdinalIgnoreCase))return "";
+            if(pid!=0){
+                string value=values[8]??"";
+                ulong process;
+                bool parsed=value.StartsWith("0x",StringComparison.OrdinalIgnoreCase)?FaultHex(value,8,out process):
+                    ulong.TryParse(value,NumberStyles.None,inv,out process);
+                if(!parsed || process!=(ulong)pid || !FaultTime(system,ns,values[9],startUtc))return "";
+            }
+            ulong code,offset;
+            if(!FaultHex(values[6],8,out code))return "";
+            string module=values[3]??"",version=values[4]??"";
+            if(!Regex.IsMatch(module,@"\A[\w. -]{1,128}\z") || String.IsNullOrWhiteSpace(module))module="unknown";
+            if(!Regex.IsMatch(version,@"\A[0-9]{1,10}(?:\.[0-9]{1,10}){1,3}\z"))version="";
+            return "Faulting module "+module+(version.Length==0?"":" v"+version)+"    /    0x"+code.ToString("X8",inv)+
+                (code==0xC0000005?" access violation":"")+
+                (FaultHex(values[7],16,out offset)?"    /    offset 0x"+offset.ToString("X",inv):"");
+        }catch(XmlException){return "";}catch(ArgumentOutOfRangeException){return "";}
+    }
+    static string RecentGameFault(string exe){return ReadGameFault(exe,0,DateTime.MinValue);}
+    internal static string RecentGameFault(string exe,int pid,DateTime startUtc){
+        if(pid<=0 || startUtc.Kind!=DateTimeKind.Utc || startUtc==DateTime.MinValue || startUtc>DateTime.UtcNow)return "";
+        return ReadGameFault(exe,pid,startUtc);
+    }
+    static string ReadGameFault(string exe,int pid,DateTime startUtc){
+        if(String.IsNullOrEmpty(exe))return "";
         try{
             var query=new System.Diagnostics.Eventing.Reader.EventLogQuery("Application",System.Diagnostics.Eventing.Reader.PathType.LogName,
                 "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= 86400000]]]"){ReverseDirection=true};
@@ -115,12 +188,13 @@ partial class Dashboard {
                 var timer=Stopwatch.StartNew();
                 for(int i=0;i<32 && timer.ElapsedMilliseconds<500;i++)using(var item=events.ReadEvent(TimeSpan.FromMilliseconds(100))){
                     if(item==null)break;
-                    string detail=FaultDetail(item.ToXml(),exe);
-                    if(detail!="")return "Recent matching event 1000    "+item.TimeCreated+"    "+detail;
+                    if(pid!=0 && (!item.TimeCreated.HasValue || item.TimeCreated.Value.ToUniversalTime()<startUtc))continue;
+                    string detail=ParseFault(item.ToXml(),exe,pid,startUtc);
+                    if(detail!="")return pid==0?"Recent matching event 1000    "+item.TimeCreated+"    "+detail:detail;
                 }
             }
-            return "No matching named event in the recent Application Error sample.";
-        }catch(Exception){return "Application events unavailable.";}
+            return pid==0?"No matching event in the recent Application Error sample.":"";
+        }catch(Exception){return pid==0?"Application events unavailable.":"";}
     }
     internal void ExportReport(string path,string report){
         if(path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
