@@ -77,7 +77,7 @@ partial class Dashboard:Form {
     }
     internal void DisplayDevice(Device detected){
         if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service)
-            {lastDraw="";ClearSamples();}
+            {lastDraw=lastGl=lastGame="";ClearSamples();}
         dev=detected;purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
         run.Visible=!dev.Found || dev.Wddm;
@@ -140,7 +140,7 @@ partial class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.6.0-pro.1 PS4 Pro only    ":"Liverpool v0.6.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.7.0-pro.1 PS4 Pro only    ":"Liverpool v0.7.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
@@ -156,6 +156,14 @@ partial class Dashboard:Form {
             if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
             report.AppendLine("CPU   "+values[2].Text);
             report.AppendLine(HealthText());
+            report.AppendLine(modeInfo);
+            if(lastGl!="")report.AppendLine("Last OpenGL test    "+lastGl);
+            if(lastGame!="")report.AppendLine("Last game launch    "+lastGame);
+            if(Selected!=null){
+                string name=Path.GetFileName(Selected.Exe);
+                report.AppendLine("Selected game    "+name+"    "+GameType(Selected.Exe));
+                report.AppendLine(RecentGameFault(name));
+            }
             ExportReport(dialog.FileName,report.ToString());
         }
     }
@@ -167,6 +175,7 @@ partial class Dashboard:Form {
             if(total!=0 && delta>0)cpu=(int)Math.Max(0,Math.Min(100,100.0*(delta-i+idle)/delta));
             total=k+u;idle=i;
         }
+        DesktopSample();
         SampleMetrics(load,temp,cpu);
     }
     void LoadGame(){
@@ -222,6 +231,9 @@ partial class Dashboard:Form {
 }
 static class App {
     [STAThread] public static int Main(string[] args){
+        if(args.Length==1 && args[0]=="--probe-gl"){
+            try{return GlProbe.Test();}catch(Exception ex){Console.WriteLine(ex.GetType().Name);return 7;}
+        }
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         try{
             if(args.Length==2 && args[0]=="--self-test")return Checks.Run(args[1]);

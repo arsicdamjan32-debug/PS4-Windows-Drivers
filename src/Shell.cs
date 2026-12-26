@@ -101,7 +101,7 @@ partial class Dashboard {
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.6.0    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.7.0    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
         modeLabel.Text=DisplayMode();homeMode.Text=modeLabel.Text.Replace("Primary     /     ","");health.Text=HealthText();UpdateRecent();
     }
     void UpdateRecent(){
@@ -144,6 +144,7 @@ partial class Dashboard {
     void BuildSystem(){
         var p=Card(pages[5],0,0,960,534);
         Caption(p,"Driver health",22,18,375,44,18,white,true);
+        glButton=ActionButton(p,"OpenGL test",396,22,160,ProbeGl);
         ActionButton(p,"Check again",570,22,144,RefreshDevice);
         ActionButton(p,"Save report",727,22,208,Report,true);
         health=Caption(p,"",24,73,910,340,10,white);

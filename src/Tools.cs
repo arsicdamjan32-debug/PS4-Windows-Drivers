@@ -10,16 +10,30 @@ using System.Diagnostics;
 partial class Dashboard {
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr handle,int id,uint modifiers,uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr handle,int id);
-    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool EnumDisplaySettings(string name,int index,IntPtr mode);
-    static string DisplayMode(){
-        // DEVMODEW public structure, including the display union.
-        var data=Marshal.AllocHGlobal(220);
-        try{
-            Marshal.Copy(new byte[220],0,data,220);Marshal.WriteInt16(data,68,220);
-            if(!EnumDisplaySettings(null,-1,data))return "Primary display mode unavailable";
-            int hz=Marshal.ReadInt32(data,184);
-            return "Primary     /     "+Marshal.ReadInt32(data,172)+" × "+Marshal.ReadInt32(data,176)+"     /     "+(hz>1?hz+" Hz":"Default refresh")+"     /     "+Marshal.ReadInt32(data,168)+" bits per pixel";
-        }finally{Marshal.FreeHGlobal(data);}
+    [StructLayout(LayoutKind.Sequential)] internal struct Mode { public uint Width,Height,Bpp,Legacy,N,D,Source; }
+    [DllImport("LiverpoolGpu.dll")] static extern int PrimaryMode(out Mode mode);
+    [DllImport("LiverpoolGpu.dll")] static extern int CompositionCounters(out ulong frames,out ulong dropped);
+    internal static string RateLabel(Mode m){
+        if(m.D==0 || m.N<=m.D || m.N>1000UL*m.D)return "Refresh unspecified";
+        return ((double)m.N/m.D).ToString("0.###",inv)+" Hz";
+    }
+    string modeInfo="",desktopRate="";
+    long lastTime;ulong lastShown,lastDropped;
+    string DisplayMode(){
+        Mode m;lastTime=0;desktopRate=modeInfo="";
+        if(PrimaryMode(out m)==0)return "Primary display mode unavailable";
+        string method=m.Source==3?"target signal":m.Source==2?"active path":m.Source==1?"DEVMODE":"unspecified";
+        modeInfo="Windows mode source    "+method+"    /    "+m.N+"/"+m.D+"    /    DEVMODE "+m.Legacy+(m.Legacy<=1?" (default)":"");
+        return "Primary     /     "+m.Width+" \u00d7 "+m.Height+"     /     "+RateLabel(m)+"     /     "+m.Bpp+" bits per pixel";
+    }
+    void DesktopSample(){
+        ulong shown,drops;long now=Stopwatch.GetTimestamp();
+        desktopRate="DWM counters unavailable";
+        if(CompositionCounters(out shown,out drops)==0){lastTime=0;return;}
+        double dt=(now-lastTime)/(double)Stopwatch.Frequency;
+        if(lastTime!=0 && dt>=0.25 && dt<4 && shown>=lastShown && drops>=lastDropped && shown>0)
+            desktopRate=String.Format(inv,"DWM displayed {0:0.0}/s    /    {1} dropped in {2:0.0}s    /    varies with activity",(shown-lastShown)/dt,drops-lastDropped,dt);
+        lastShown=shown;lastDropped=drops;lastTime=now;
     }
     NotifyIcon tray;Form hud;Label hudText;Chart hudChart;bool toolsStarted;
     readonly CheckBox[] shown=new CheckBox[4];
@@ -66,7 +80,7 @@ partial class Dashboard {
     }
     string HealthText(){
         if(dev==null)return "";
-        return dev.Name+"     /     "+dev.Summary()+"\n"+modeLabel.Text+"\n"+LiveText()+"\n"+
+        return dev.Name+"     /     "+dev.Summary()+"\n"+modeLabel.Text+"\n"+desktopRate+"\n"+LiveText()+"\n"+
             "Test signing   "+(dev.Found?(dev.TestMode?"On":"Off"):"Unknown")+"      /      INF   "+(dev.Inf==""?"Unavailable":dev.Inf)+"      /      "+dev.StoreStatus+"\n"+
             "POST surface   "+(live.Caps==0?"Unconfirmed":live.Width+" × "+live.Height+"    Pitch "+live.Pitch+" bytes    "+((live.Caps&8)!=0?"Write combined":"WC unconfirmed"))+"     /     DMA alignment unverified\n"+
             "\n"+handoff.Text+"\n"+startup.Text+"\n"+dev.EngineReport;
@@ -75,6 +89,39 @@ partial class Dashboard {
     readonly SampleRecord[] history=new SampleRecord[60];int cursor,records;
     void RememberSample(int load,int temp,int cpu){history[cursor]=new SampleRecord{Utc=DateTime.UtcNow.Ticks,Load=load,Temp=temp,Cpu=cpu,Ram=ram};cursor=(cursor+1)%60;records=Math.Min(60,records+1);}
     static void Put(ZipArchive zip,string name,string text){using(var file=new StreamWriter(zip.CreateEntry(name).Open()))file.Write(text);}
+    // Application Error 1000 has named fields on recent Windows builds. Never
+    // export the event XML, full paths, command line, user name or report ID.
+    internal static string FaultDetail(string xml,string exe){
+        var doc=new System.Xml.XmlDocument{XmlResolver=null};doc.LoadXml(xml);
+        string app="",module="",code="";
+        foreach(System.Xml.XmlElement node in doc.GetElementsByTagName("Data")){
+            switch(node.GetAttribute("Name")){
+                case "AppName":app=node.InnerText;break;
+                case "ModuleName":module=node.InnerText;break;
+                case "ExceptionCode":code=node.InnerText;break;
+            }
+        }
+        if(String.IsNullOrEmpty(exe) || !String.Equals(app,exe,StringComparison.OrdinalIgnoreCase))return "";
+        if(!System.Text.RegularExpressions.Regex.IsMatch(module,@"\A[\w. -]{1,128}\z"))module="unknown";
+        if(code.StartsWith("0x",StringComparison.OrdinalIgnoreCase))code=code.Substring(2);
+        uint n;
+        return "Faulting module "+module+"    /    "+(uint.TryParse(code,System.Globalization.NumberStyles.AllowHexSpecifier,inv,out n)?"0x"+n.ToString("X8"):"unknown exception");
+    }
+    static string RecentGameFault(string exe){
+        try{
+            var query=new System.Diagnostics.Eventing.Reader.EventLogQuery("Application",System.Diagnostics.Eventing.Reader.PathType.LogName,
+                "*[System[Provider[@Name='Application Error'] and EventID=1000 and TimeCreated[timediff(@SystemTime) <= 86400000]]]"){ReverseDirection=true};
+            using(var events=new System.Diagnostics.Eventing.Reader.EventLogReader(query)){
+                var timer=Stopwatch.StartNew();
+                for(int i=0;i<32 && timer.ElapsedMilliseconds<500;i++)using(var item=events.ReadEvent(TimeSpan.FromMilliseconds(100))){
+                    if(item==null)break;
+                    string detail=FaultDetail(item.ToXml(),exe);
+                    if(detail!="")return "Recent matching event 1000    "+item.TimeCreated+"    "+detail;
+                }
+            }
+            return "No matching named event in the recent Application Error sample.";
+        }catch(Exception){return "Application events unavailable.";}
+    }
     internal void ExportReport(string path,string report){
         if(path.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
             var csv=new StringBuilder("utc,gpu_pct,apu_deci_c,cpu_pct,ram_pct\n");

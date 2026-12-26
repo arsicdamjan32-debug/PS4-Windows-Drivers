@@ -8,7 +8,7 @@ target_include_directories(LiverpoolGpu PRIVATE build/base/driver/kmd)
 target_compile_features(LiverpoolGpu PRIVATE cxx_std_17)
 target_compile_options(LiverpoolGpu PRIVATE /W4 /EHsc)
 set_property(TARGET LiverpoolGpu PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
-target_link_libraries(LiverpoolGpu PRIVATE dxgi gdi32 pdh shlwapi d3d11 d3dcompiler advapi32)
+target_link_libraries(LiverpoolGpu PRIVATE dxgi user32 gdi32 pdh shlwapi d3d11 d3dcompiler advapi32)
 file(GLOB ui CONFIGURE_DEPENDS src/*.cs)
 add_custom_target(Panel ALL
     COMMAND "${CMAKE_COMMAND}" -E env --unset=LIB "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64

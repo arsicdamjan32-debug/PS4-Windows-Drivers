@@ -45,6 +45,15 @@ internal static class Checks {
     internal static int Run(string output){
         var log=new StringBuilder();
         Action<bool,string> check=(ok,name)=>{log.AppendLine((ok?"PASS  ":"FAIL  ")+name); File.WriteAllText(output,log.ToString());if(!ok)throw new Exception(name);};
+        check(Dashboard.RateLabel(new Dashboard.Mode{N=1,D=1})=="Refresh unspecified" && Dashboard.RateLabel(new Dashboard.Mode{N=60,D=0})=="Refresh unspecified","Reject sentinel and invalid rates");
+        check(Dashboard.RateLabel(new Dashboard.Mode{N=60000,D=1001})=="59.94 Hz","Preserve fractional target rate");
+        check(Dashboard.GameType(Application.ExecutablePath)=="64-bit","Detect game process architecture");
+        check(Dashboard.ExitDetail(0,1).Contains("handoff") && Dashboard.ExitDetail(0,30).Contains("normally"),"Short-lived launchers");
+        check(Dashboard.ExitDetail(unchecked((int)0xc0000135),0.5).Contains("0xC0000135") && Dashboard.ExitDetail(unchecked((int)0xc000007b),1).Contains("architecture"),"Missing and invalid DLL status");
+        string fault="<Event><EventData><Data Name='AppName'>GeometryDash.exe</Data><Data Name='ModuleName'>ps4gpu_gl.dll</Data><Data Name='ExceptionCode'>c0000005</Data><Data Name='AppPath'>private</Data></EventData></Event>";
+        string detail=Dashboard.FaultDetail(fault,"geometrydash.exe");
+        check(detail.Contains("ps4gpu_gl.dll") && detail.Contains("0xC0000005") && !detail.Contains("private"),"Selected game event and redaction");
+        check(Dashboard.FaultDetail(fault,"other.exe")=="" && !Dashboard.FaultDetail(fault.Replace("ps4gpu_gl.dll","private/module.dll"),"GeometryDash.exe").Contains("private"),"Reject unrelated events and paths");
         string recordPath=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output)),"ps4-start.bin");
         if(File.Exists(recordPath)){
             var proDevice=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");
@@ -86,7 +95,7 @@ internal static class Checks {
                 bool blocked=false;
                 try{Install.RequireMatch(unit,did);}catch(InvalidOperationException){blocked=true;}
                 check(blocked && unit.Reason.Contains("PS4 Pro only"),"Pro-only installation guard "+did);
-                unit.Bound=unit.Healthy=unit.Firmware=true;unit.Version="1.0.8.0";unit.Service="ps4gpu";
+                unit.Bound=unit.Healthy=unit.Firmware=true;unit.Version="1.0.9.0";unit.Service="ps4gpu";
                 check(!unit.Wddm && !unit.CanRender && !unit.CanArm,"Pro-only stage guard "+did);
                 blocked=false;
                 try{Install.Verify(unit);}catch(InvalidOperationException){blocked=true;}
@@ -119,7 +128,9 @@ internal static class Checks {
                 unit.PendingCopy=true;check(unit.CancelOldCopy && unit.Reason!="","Cancel older Pro 2D request before upgrade");
                 unit.PendingCopy=false;check(unit.Upgrade && unit.Reason=="" && !unit.Offer3D,"Upgrade v0.4 Pro display first");
                 unit.Version="1.0.0.6";unit.PendingCopy=true;check(unit.CancelOldCopy && !unit.Offer3D,"v0.5 Pro pending copy");
-                unit.PendingCopy=false;check(unit.Upgrade && !unit.Offer3D,"v0.5 display upgrade first");unit.Version="1.0.0.7";}
+                unit.PendingCopy=false;check(unit.Upgrade && !unit.Offer3D,"v0.5 display upgrade first");
+                unit.Version="1.0.0.7";unit.PendingCopy=true;check(unit.CancelOldCopy && unit.Reason!="","v0.6 pending copy");
+                unit.PendingCopy=false;check(unit.Upgrade && !unit.Offer3D,"v0.6 display upgrade");unit.Version="1.0.0.8";}
             if(unit.Liverpool){
                 check(!unit.CanArm && !unit.Upgrade,"Old 1.0.5.0 driver cannot arm "+did);
                 unit.Stage="0";check(unit.Upgrade,"Upgrade 1.0.5.0 at stage zero "+did);
@@ -127,7 +138,9 @@ internal static class Checks {
                 check(!unit.CanArm && !unit.Upgrade && unit.Reason!="","Block active v0.4 stage "+did);
                 unit.Stage="0";check(unit.Upgrade && unit.Reason=="","Upgrade v0.4 at Stage 0 "+did);
                 unit.Version="1.0.7.0";unit.Stage="8";check(!unit.CanArm && !unit.Upgrade,"v0.5 active "+did);
-                unit.Stage="0";check(unit.Upgrade,"v0.5 upgrade "+did);unit.Version="1.0.8.0";
+                unit.Stage="0";check(unit.Upgrade,"v0.5 upgrade "+did);
+                unit.Version="1.0.8.0";unit.Stage="8";check(!unit.CanArm && !unit.Upgrade,"v0.6 active "+did);
+                unit.Stage="0";check(unit.Upgrade,"v0.6 upgrade "+did);unit.Version="1.0.9.0";
             }
             var record=StartRecord(did,0);unit.ReadStart(record);
             check(unit.LastStart.Contains("display only") && unit.StartFrames=="581" && unit.StartReport.Contains("724 regions copied"),"Startup record despite stage 8 request "+did);
@@ -148,7 +161,9 @@ internal static class Checks {
                 unit.Stage="0";check(unit.Upgrade && unit.Reason=="" && unit.Payload=="9924-render","Pro WDDM upgrade selects renderer");
                 Install.Verify(unit);
                 unit.Version="1.1.0.1";check(unit.Upgrade && !unit.CanArm,"v0.5 Pro upgrade");
-                unit.Stage="8";check(!unit.Upgrade && unit.CanRender,"v0.5 Pro reset only");unit.Version="1.1.0.2";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
+                unit.Stage="8";check(!unit.Upgrade && unit.CanRender,"v0.5 Pro reset only");
+                unit.Version="1.1.0.2";check(!unit.Upgrade && !unit.CanArm,"v0.6 Pro reset only");
+                unit.Stage="0";check(unit.Upgrade && unit.Select3D,"v0.6 Pro upgrade");unit.Version="1.1.0.3";unit.Stage="8";unit.ReadStart(StartRecord(did,8));
                 check(unit.Current && unit.CanRender && unit.CanArm && !unit.CanCopy && unit.LastStart.Contains("WDDM stage 8"),"Pro WDDM 3D route");
             }
             {
@@ -174,8 +189,8 @@ internal static class Checks {
                 unit.Version="1.0.6.0";unit.Stage="8";
                 check(!unit.CanArm && !unit.Upgrade && unit.Reason!="","Block active v0.4 stage "+did);
                 unit.Stage="0";check(!unit.Upgrade && !unit.CanRender && unit.Reason!="","Reject Fat and Slim v0.4 driver on Pro");
-                unit.Version="1.0.8.0";check(!unit.CanRender && !unit.CanArm,"Wrong WDDM family blocked");
-                unit.Service="ps4dod";unit.Version="1.0.0.7";unit.CheckStore(table);
+                unit.Version="1.0.9.0";check(!unit.CanRender && !unit.CanArm,"Wrong WDDM family blocked");
+                unit.Service="ps4dod";unit.Version="1.0.0.8";unit.CheckStore(table);
             }
             unit.CopyReady=true;check(unit.CanCopy==!unit.Liverpool,"Restrict copy test to Pro "+did);
             unit.PendingCopy=true;check(!unit.CanCopy,"No duplicate copy test "+did);unit.PendingCopy=false;
@@ -213,7 +228,7 @@ internal static class Checks {
         using(var form=new Dashboard(true)) using(var bmp=new Bitmap(form.ClientSize.Width,form.ClientSize.Height)){
             form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000); form.ShowInTaskbar=false; form.Opacity=0; form.Show(); Application.DoEvents();
             var pro=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");pro.Marker="MCFG";pro.TestMode=true;pro.SupportedOS=true;pro.Service="BasicDisplay";pro.Hardware=@"PCI\VEN_1002&DEV_9924&SUBSYS_01231002";
-            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version="1.0.0.7";
+            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version="1.0.0.8";
             pro.ReadStart(StartRecord("9924",0));Array.Resize(ref snapshot,40);Word(snapshot,28,1);Word(snapshot,32,2);Word(snapshot,36,2);
             pro.CheckStore(Store(true));pro.ProReport=Device.ReadProReport(snapshot);pro.CopyReady=Device.ValidProbe(snapshot);
             check(pro.CanCopy,"Gladius opt-in available");
@@ -226,7 +241,7 @@ internal static class Checks {
             Word(copy,4,4);check(Device.ReadCopy(copy)=="","Reject transfers before init");
             form.DisplayDevice(pro);Capture(form,bmp,output+".png");
             check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
-            pro.Service="ps4gpu";pro.Version="1.1.0.2";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
+            pro.Service="ps4gpu";pro.Version="1.1.0.3";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
             form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
             check(Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Pro WDDM stage selection");
             string[] pages={"","Game profiles","Global graphics","Performance","Fan response","Driver health"};
@@ -245,6 +260,7 @@ internal static class Checks {
             form.Hide();
         }
         check(true,"Pro UI fixture render");
+        string gl=GlProbe.RunChild();check(gl.Contains("Pixel readback and swap calls passed") && gl.Contains("OpenGL x64"),gl);
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");
         try{
             Thread.Sleep(1100);int temp,load;Gpu.Sample(monitor,out temp,out load);

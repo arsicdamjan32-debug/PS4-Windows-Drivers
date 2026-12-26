@@ -18,6 +18,7 @@
 using Microsoft::WRL::ComPtr;
 #define API extern "C" __declspec(dllexport)
 
+#include "Display.h"
 #include "Frames.h"
 #include "../native/ps4gpu_ioctl.h"
 API int VerifyStore(const unsigned char *data, unsigned int bytes, unsigned int pci) {

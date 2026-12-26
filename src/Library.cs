@@ -167,13 +167,44 @@ partial class Dashboard {
         profiles[4]=new int[6];global.SelectedIndex=4;SelectProfile();LoadGame();Game.Save(db,entries);
         File.Delete(pending);notice.Text="Launch settings reset to driver defaults.";
     }
+    string lastGame="",launchType="";
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool GetBinaryType(string file,out uint type);
+    internal static string GameType(string file){
+        uint type;
+        return !GetBinaryType(file,out type)?"unknown architecture":type==6?"64-bit":type==0?"32-bit":"other architecture";
+    }
+    internal static string ExitDetail(int code,double seconds){
+        string hint;
+        switch(unchecked((uint)code)){
+            case 0xc0000135: hint="Missing DLL. Verify game files and required runtimes.";break;
+            case 0xc000007b: hint="Invalid image. Check DLL architecture and game files.";break;
+            case 0xc0000142: hint="DLL initialization failed.";break;
+            case 0xc000001d: hint="Illegal instruction. Check CPU requirements.";break;
+            case 0xc0000005: hint="Access violation. Check the faulting module in Event Viewer.";break;
+            case 0: hint=seconds<10?"Early exit or launcher handoff. Try Steam and System > OpenGL test.":"Process ended normally.";break;
+            default: hint="Check the game log and System > OpenGL test.";break;
+        }
+        return String.Format(inv,"Exit 0x{0:X8} after {1:0.0}s. {2}",code,seconds,hint);
+    }
     void StartGame(Game g){
         if(g==null || active!=null || monitor==IntPtr.Zero)return;
         var current=Device.Scan();if(!current.CanRender || current.Instance!=dev.Instance || current.Version!=dev.Version){RefreshDevice();return;}
         if(Selected!=null)Save();var info=g.LaunchInfo(profiles[global.SelectedIndex]);
-        if(MessageBox.Show(this,"Launch with this profile?\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        launchType=GameType(info.FileName);
+        string warning=current.Pro3D && launchType=="32-bit"?"The Pro driver has no 32-bit GPU support.\n":
+            (live.Caps&4)==0?"Full WDDM is unconfirmed. Check System > OpenGL test.\n":"";
+        if(MessageBox.Show(this,warning+"Launch with this profile?\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
         File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
-        try{active=Process.Start(info);}catch{File.Delete(pending);throw;}
+        lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType;
+        try{
+            active=Process.Start(info);
+            if(active==null)throw new InvalidOperationException("Windows returned no game process.");
+        }catch(Exception ex){
+            var win=ex as System.ComponentModel.Win32Exception;
+            lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
+            File.Delete(pending);throw;
+        }
         purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;run.Enabled=false;UpdateRecent();
         notice.Text="Playing   /   "+Path.GetFileName(g.Exe);
         if(g.ReserveCpu)try{
@@ -186,8 +217,13 @@ partial class Dashboard {
     void FinishGame(){
         if(active==null)return;
         StopTrace();elapsed.Stop();playing.Seconds+=(long)elapsed.Elapsed.TotalSeconds;
-        bool crash=active.HasExited && active.ExitCode<0;active.Dispose();active=null;playing=null;
-        if(crash){ResetProfiles();notice.Text="Game exited with a failure status. Launch settings were reset.";}
+        bool exited=active.HasExited;
+        int code=exited?active.ExitCode:0;
+        string detail=exited?ExitDetail(code,elapsed.Elapsed.TotalSeconds):"Panel closed while running.";
+        lastGame+="    "+detail;
+        active.Dispose();active=null;playing=null;
+        if(code<0){ResetProfiles();detail+=" Launch profiles reset.";}
         else {Game.Save(db,entries);File.Delete(pending);LoadGame();}
+        notice.Text=launchType+"    /    "+detail;
     }
 }
