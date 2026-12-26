@@ -101,13 +101,20 @@ API int DrawTest(int host, wchar_t* msg){
     }
     float4 ps(float4 p:SV_POSITION):SV_TARGET {
         return float4(p.x/1280.0,p.y/720.0,0.5,1.0);
+    }
+    float4 tiles(float4 p:SV_POSITION):SV_TARGET {
+        uint x=(uint)p.x, y=(uint)p.y;
+        uint high=(x>>8) | ((y>>8)<<3);
+        return float4(x & 255, y & 255, high ^ 165, 255) / 255.0;
     })";
-    ComPtr<ID3DBlob> v,p;
+    ComPtr<ID3DBlob> v,p,pattern;
     TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&v,nullptr));
     TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&p,nullptr));
-    ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps;
+    TRY(D3DCompile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"tiles","ps_5_0",0,0,&pattern,nullptr));
+    ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps,tiles;
     TRY(d->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs));
     TRY(d->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
+    TRY(d->CreatePixelShader(pattern->GetBufferPointer(),pattern->GetBufferSize(),nullptr,&tiles));
     D3D11_TEXTURE2D_DESC td{1280,720,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0};
     ComPtr<ID3D11Texture2D> rt,read;
     TRY(d->CreateTexture2D(&td,nullptr,&rt));
@@ -116,35 +123,39 @@ API int DrawTest(int host, wchar_t* msg){
     ComPtr<ID3D11RenderTargetView> view;
     TRY(d->CreateRenderTargetView(rt.Get(),nullptr,&view));
     D3D11_VIEWPORT vp{0,0,1280,720,0,1};
-    c->RSSetViewports(1,&vp); c->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+    c->RSSetViewports(1,&vp);
     c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    c->VSSetShader(vs.Get(),nullptr,0);c->PSSetShader(ps.Get(),nullptr,0);
-    c->Draw(3,0); c->OMSetRenderTargets(0,nullptr,nullptr);
-    c->CopyResource(read.Get(),rt.Get());
-    D3D11_MAPPED_SUBRESOURCE map{};
-    TRY(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
-    // Sample every tile band and both edges. Two diagonal points can miss a bad
-    // raster configuration, misaddressed rows or the loss of an entire render backend.
-    bool ok=map.pData && map.RowPitch>=1280*4;
-    unsigned samples=0;
-    for(unsigned row=0;ok && row<=45;row++){
-        unsigned y=std::min(row*16u,719u);
-        for(unsigned col=0;col<=80;col++){
-            unsigned x=std::min(col*16u,1279u);
-            const auto px=(const BYTE*)map.pData+y*map.RowPitch+x*4;
-            int r=(int)((2*x+1)*255+1280)/2560;
-            int g=(int)((2*y+1)*255+720)/1440;
-            if(abs(px[0]-r)>1 || abs(px[1]-g)>1 || abs(px[2]-128)>1 || px[3]!=255){
-                swprintf_s(msg,512,L"D3D11 shader mismatch at (%u,%u), expected %d,%d,128,255, read %u,%u,%u,%u",
-                           x,y,r,g,(unsigned)px[0],(unsigned)px[1],(unsigned)px[2],(unsigned)px[3]);
-                ok=false;break;
+    c->VSSetShader(vs.Get(),nullptr,0);
+    // Render twice to the same surface. The second shader encodes every pixel's
+    // coordinates so a stale tile or a one-pixel offset cannot hide in a gradient.
+    for(unsigned pass=0;pass<2;++pass){
+        c->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+        c->PSSetShader(pass?tiles.Get():ps.Get(),nullptr,0);
+        c->Draw(3,0); c->OMSetRenderTargets(0,nullptr,nullptr);
+        c->CopyResource(read.Get(),rt.Get());
+        D3D11_MAPPED_SUBRESOURCE map{};
+        TRY(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
+        bool ok=map.pData && map.RowPitch>=1280*4;
+        if(!ok)wcscpy_s(msg,512,L"Invalid D3D11 readback pitch.");
+        for(unsigned y=0;ok && y<720;++y){
+            const BYTE* row=static_cast<const BYTE*>(map.pData)+size_t(y)*map.RowPitch;
+            for(unsigned x=0;x<1280;++x){
+                const BYTE* px=row+x*4;
+                int r=pass?int(x&255):int(((2*x+1)*255+1280)/2560);
+                int g=pass?int(y&255):int(((2*y+1)*255+720)/1440);
+                int b=pass?int(((x>>8)|((y>>8)<<3))^165):128;
+                int tolerance=pass?0:1;
+                if(abs(px[0]-r)>tolerance || abs(px[1]-g)>tolerance || abs(px[2]-b)>tolerance || px[3]!=255){
+                    swprintf_s(msg,512,L"D3D11 pass %u mismatch at (%u,%u), expected %d,%d,%d,255, read %u,%u,%u,%u",
+                               pass+1,x,y,r,g,b,(unsigned)px[0],(unsigned)px[1],(unsigned)px[2],(unsigned)px[3]);
+                    ok=false;break;
+                }
             }
-            samples++;
         }
+        c->Unmap(read.Get(),0);
+        if(!ok)return 0;
     }
-    c->Unmap(read.Get(),0);
-    if(ok)swprintf_s(msg,512,L"%s  /  %s  /  720p shader readback passed (%u samples)",desc.Description,host?L"Host D3D11":L"D3D11 via DXVK + RADV",samples);
-    else if(!map.pData || map.RowPitch<1280*4)wcscpy_s(msg,512,L"Invalid D3D11 readback pitch.");
-    return ok?1:0;
+    swprintf_s(msg,512,L"%s  /  %s  /  720p shader readback passed (2 frames, 1843200 pixels)",
+               desc.Description,host?L"Host D3D11":L"D3D11 via DXVK + RADV");
+    return 1;
 }
-

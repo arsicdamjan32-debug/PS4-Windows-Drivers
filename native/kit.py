@@ -30,7 +30,7 @@ for f in (family/'licenses').rglob('*'):
     if f.is_file():files['ps4gpu/'+f.relative_to(family).as_posix()]=f
 for f in ['NOTICE','LICENSE.md','THIRD-PARTY.md','telemetry.patch']:
     files['ps4gpu/'+f]=family/f
-for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','render.py','radv.cmd','test-render.py','test-radv.py','test-radv.c','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','test-models.py','test-start.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
+for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','render.py','radv.cmd','test-render.py','test-radv.py','test-radv.c','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','test-models.py','test-start.c','test-engine.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
     files['native/'+f]=root/'native'/f
 for f in ['Liverpool.exe','LiverpoolGpu.dll']:files['Panel/'+f]=root/'Panel'/f
 for f in (root/'src').iterdir():
@@ -38,8 +38,9 @@ for f in (root/'src').iterdir():
 files['Build.cmd']=root/'Build.cmd'
 files['README.md']=root/'ACCELERATION.md'
 files['ACCELERATION.md']=root/'ACCELERATION.md'
+files['PS4-PRO.md']=root/'PS4-PRO.md'
 files['THIRD-PARTY.md']=root.parent/'PS4-Windows-Drivers/THIRD-PARTY.md'
-path=root/'Liverpool-v0.4.0-test.1.zip'
+path=root/'Liverpool-v0.5.0-test.1.zip'
 manifest={}
 with ZipFile(path.with_suffix('.tmp'),'w',ZIP_DEFLATED,compresslevel=3) as z:
     for key,file in sorted(files.items()):

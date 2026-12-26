@@ -19,7 +19,7 @@
  #define LVP_IH_SRC_CP_EOP                               181
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -540,8 +540,8 @@
+@@ -541,8 +541,8 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -30,10 +30,10 @@
          status = STATUS_NOT_SUPPORTED;
          goto failed;
      }
-@@ -601,7 +601,17 @@
-     // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
-     // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
-     GuardStartStep(L"LiverpoolStage");
+@@ -610,7 +610,17 @@
+         Ps4RecordEngine(Device,11,status);
+         goto failed;
+     }
 -    LiverpoolStageRun(Device, bar, barBytes, message);
 +    // Never start a Pro engine on a guessed framebuffer or line interrupt.
 +    if (message && scanout.Width && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
@@ -48,7 +48,7 @@
 +    }
      GuardStage(StageStartMmioDone);
      if (LiverpoolFullTable()) {
-         status = LiverpoolStartFull(Device, message);
+         const LVP_HW* ready = (const LVP_HW*)Device->LiverpoolHw;
 --- a/driver/kmd/liverpool_ucode.c
 +++ b/driver/kmd/liverpool_ucode.c
 @@ -102,7 +102,7 @@

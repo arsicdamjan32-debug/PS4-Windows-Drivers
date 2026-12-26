@@ -63,11 +63,11 @@ internal static class Install {
     internal static int CopyTest(bool enable){
         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 1;
         var d=Device.Scan();
-        if(d.Pro3D || !d.Current || !d.Edk || d.Id!="9924" || (enable?!d.CanCopy:!d.PendingCopy))return 1;
+        if(d.Pro3D || (!d.Current && !d.CancelOldCopy) || !d.Edk || d.Id!="9924" || (enable?!d.CanCopy:!d.PendingCopy))return 1;
         if(!System.Text.RegularExpressions.Regex.IsMatch(d.DriverKey,@"^\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))return 1;
         if(enable && MessageBox.Show("Run the experimental PS4 Pro SDMA0 engine on the next driver start?\n\nThis can hang Windows or interrupt HDMI. Back up your work and prepare Safe Mode recovery. This tests desktop moves and solid fills only. No 3D acceleration or automatic restart.","PS4 Pro 2D test",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         var now=Device.Scan();
-        if(now.Pro3D || now.Instance!=d.Instance || now.DriverKey!=d.DriverKey || !now.Current || !now.Edk || (enable?!now.CanCopy:!now.PendingCopy))return 1;
+        if(now.Pro3D || now.Instance!=d.Instance || now.DriverKey!=d.DriverKey || (!now.Current && !now.CancelOldCopy) || !now.Edk || (enable?!now.CanCopy:!now.PendingCopy))return 1;
         using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+d.DriverKey,true)){
             if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version))return 1;
             if(enable)key.SetValue("GladiusCopyOnce",Device.CopyOnce,RegistryValueKind.DWord);

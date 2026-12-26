@@ -32,6 +32,9 @@ typedef struct {RECT DestRect;} MOVE;
 typedef struct {const UCHAR* pSource; int Pitch; ULONG NumMoves,NumDirtyRects; MOVE* pMoves; RECT* pDirtyRect;} DXGKARG_PRESENT_DISPLAYONLY;
 ''' +copy+ r'''
 int main(void){
+    assert(Ps4FullTiming(1920,1080,2200,1125));
+    assert(!Ps4FullTiming(1920,1080,2199,1125) && !Ps4FullTiming(1920,1080,2200,1126));
+    assert(!Ps4FullTiming(1280,1080,2200,1125) && !Ps4FullTiming(1920,720,2200,1125));
     assert(Ps4Liverpool(0x99201002) && Ps4Liverpool(0x99221002) && Ps4Liverpool(0x99231002));
     {
         unsigned long masks[4]={0x3ef,0x3ef,0x3ef,0x3ef};
@@ -90,9 +93,18 @@ int main(void){
     }
     BC250_DEVICE dev={{5,5,20},dst};
     DXGKARG_PRESENT_DISPLAYONLY p={src,20};
-    RECT pending={0};copies=0;
+    PS4_BATCH pending={0};copies=0;
     for(int y=0;y<5;y++)QueueRect(&dev,&p,&pending,(RECT){0,y,5,y+1});
-    CopyRect(&dev,&p,pending);assert(copies==1 && !memcmp(dst,src,100));
+    FlushRects(&dev,&p,&pending);assert(copies==1 && !memcmp(dst,src,100));
+    // Interleaved bands collapse into one copy even with duplicates and a late bridge.
+    RECT bands[]={{0,0,5,1},{0,4,5,5},{0,1,5,2},{0,3,5,4},{0,1,5,2},{0,2,5,3}};
+    p.NumDirtyRects=6;p.pDirtyRect=bands;copies=0;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
+    assert(copies==1 && !memcmp(dst,src,100));
+    // Fill the batch and force eviction. Disjoint dirty pixels must leave all gaps intact.
+    RECT dots[]={{0,0,1,1},{2,0,3,1},{4,0,5,1},{0,2,1,3},{2,2,3,3},{4,2,5,3}};
+    p.pDirtyRect=dots;copies=0;memset(dst,0xcc,sizeof(dst));CopyUpdates(&dev,&p);
+    assert(copies==6);
+    for(int i=0;i<100;i++)assert(dst[i]==((i/20==0 || i/20==2) && (i/4%5)%2==0 ? src[i]:0xcc));
     RECT dirty[40]={{0,0,1,1},{2,2,3,3},{3,1,4,2},{-1,-1,6,6}};
     MOVE moves[4]={{{0,3,3,5}},{{0,1,2,3}},{{3,0,4,1}},{{4,4,5,5}}};
     p.pMoves=moves;p.NumMoves=4;p.pDirtyRect=dirty;p.NumDirtyRects=4;
@@ -104,7 +116,7 @@ int main(void){
     unsigned seed=42;
     for(int k=0;k<32768;k++){
         dev.Post.Pitch=(k&1)?28:20;p.Pitch=(k&2)?28:20;
-        memset(dst,0xdd,sizeof(dst));memset(expect,0xdd,sizeof(expect));pending=(RECT){0};
+        memset(dst,0xdd,sizeof(dst));memset(expect,0xdd,sizeof(expect));pending=(PS4_BATCH){0};
         p.NumMoves=k%5;p.NumDirtyRects=(k/5)%41;
         for(unsigned i=0;i<p.NumMoves+p.NumDirtyRects;i++){
             int xy[4];
@@ -116,14 +128,24 @@ int main(void){
         }
         CopyUpdates(&dev,&p);assert(!memcmp(dst,expect,sizeof(dst)));
     }
-    printf("PASS model, VRAM and scanout guards, %d rectangle cases, 32768 batches, full redraw in one copy, 65536 memory range pairs\n",ran);
+    printf("PASS model, VRAM and scanout guards, %d rectangle cases, 32768 batches, full redraw and interleaved bands in one copy, sparse gaps preserved, 65536 memory range pairs\n",ran);
     return 0;
 }
 '''
+# Exercise the exact stage sequence compiled for both kernel variants.
+sequence=(b/'family/source/liverpool_hw.c').read_text()
+assert sequence==(b/'pro3d/source/liverpool_hw.c').read_text()
+def extract(signature):
+    pos=sequence.index(signature)
+    return sequence[pos:sequence.index(chr(10)+'}',pos)+2]+chr(10)
+(b/'engine-sequence.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
+    extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
 (b/'model-tests.c').write_text(program)
 clang=b/'llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe'
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c','-o','model-tests.exe'],cwd=b,check=True)
 sp.run([b/'model-tests.exe'],check=True)
+sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-engine.exe'],cwd=b,check=True)
+sp.run([b/'test-engine.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
 sp.run([b/'test-start.exe'],cwd=b,check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-I../native','-Ibase/driver/kmd','../native/test-gladius.c','-o','test-gladius.exe'],cwd=b,check=True)

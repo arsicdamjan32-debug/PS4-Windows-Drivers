@@ -1,4 +1,4 @@
-"""Build the PS4 Pro-only distribution from the verified v0.4 driver binaries."""
+"""Build the PS4 Pro-only distribution from the verified v0.5 driver binaries."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.4.0-test.1.zip'
-output = root / 'Liverpool-PS4-Pro-ONLY-v0.4.0-pro.1.zip'
-expected = 'd8974a3a48901e5a1ebe7e3ea5651edfef3b8eff14e4d236a26d97c0a620f2cb'
+source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.5.0-test.1.zip'
+output = root / 'Liverpool-PS4-Pro-ONLY-v0.5.0-pro.1.zip'
+
 
 
 def pro_stage(script):
@@ -23,10 +23,14 @@ def pro_stage(script):
 
 
 def package():
-    if sha256(source.read_bytes()).hexdigest() != expected:
-        raise ValueError('Expected the published Liverpool-v0.4.0-test.1.zip')
     files = {}
     with ZipFile(source) as base:
+        manifest = (root/'src/payload.sha256').read_bytes()
+        if base.read('src/payload.sha256') != manifest:
+            raise ValueError('The ZIP does not match the local installation catalog')
+        for name in ('Panel/LiverpoolGpu.dll', 'ps4gpu/set-stage.cmd', 'ps4gpu/set-stage.ps1'):
+            if base.read(name) != (root/name).read_bytes():
+                raise ValueError('Rebuild the matching kit before packaging ' + name)
         for name in base.namelist():
             if name.startswith('ps4gpu/licenses/') or name in (
                 'Panel/LiverpoolGpu.dll', 'ps4gpu/set-stage.cmd', 'THIRD-PARTY.md',
@@ -34,7 +38,7 @@ def package():
                 files[name] = base.read(name)
         files['ps4gpu/set-stage.ps1'] = pro_stage(base.read('ps4gpu/set-stage.ps1'))
         lines = []
-        for line in base.read('src/payload.sha256').splitlines():
+        for line in manifest.splitlines():
             device, name, digest = line.decode('ascii').split()
             if device not in ('9924', '9924-render'):
                 continue

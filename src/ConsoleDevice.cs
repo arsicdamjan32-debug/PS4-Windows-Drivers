@@ -18,9 +18,9 @@ internal class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
-    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version=="1.1.0.0";}}
+    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1");}}
     public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
-    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.5";}}
+    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.6";}}
     public bool CanInstall3D {get{return Offer3D && Edk && TestMode && SupportedOS && Firmware && !PendingCopy && Hardware.Length!=0;}}
     public bool Select3D {get{return CanInstall3D || Pro3D;}}
     public string Payload {get{return Select3D?"9924-render":Id;}}
@@ -43,22 +43,39 @@ internal class Device {
         catch(ArgumentOutOfRangeException){return "";}
     }
     public string EngineReport="";
+    public bool Queued,EngineProblem,DesktopConfirmed,FullStart;
+    public string StageAdvice {
+        get {
+            if(!Wddm || !Current)return "";
+            if(EngineProblem || StartupProblem)return "Startup failed or incomplete. Save a report and return to Stage 0.";
+            if(Stage!="8")return "";
+            if(FullStart)return "WDDM Stage 8 started. Run Draw test to check 3D rendering.";
+            if(Queued && DesktopConfirmed)return "Stage 8 queued. If the desktop is stable, restart once more for full WDDM.";
+            if(Queued)return "Stage 8 queued. Wait for desktop confirmation and select Refresh before restarting.";
+            return "Stage 8 requested. Check startup and the last engine step in Save report.";
+        }
+    }
+    public bool StartupProblem;
     internal void ReadEngine(byte[] data){
-        EngineReport="";
+        EngineReport="";Queued=EngineProblem=false;
         if(!Wddm || data==null || data.Length!=24 || BitConverter.ToUInt32(data,0)!=0x50534701u ||
            BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
-        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging"};
+        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging","Full WDDM startup","Stage 8 request","BAR5 mapping","Display timing"};
         uint step=BitConverter.ToUInt32(data,8),code=BitConverter.ToUInt32(data,12);
         long time=BitConverter.ToInt64(data,16);
         if(step>=steps.Length || time<=0)return;
-        try{EngineReport=steps[step]+"    "+(code==0?(step==0?"":"passed"):code==259?"incomplete":"failed 0x"+code.ToString("X8"))+"    "+DateTime.FromFileTimeUtc(time).ToString("u");}
+        try{
+            DateTime utc=DateTime.FromFileTimeUtc(time);
+            Queued=step==9 && code==0;
+            EngineProblem=code!=0;
+            EngineReport=steps[step]+"    "+(code==0?(step==0?"":"passed"):code==259?"incomplete":"failed 0x"+code.ToString("X8"))+"    "+utc.ToString("u");}
         catch(ArgumentOutOfRangeException){}
     }
     public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
-    public bool Current {get{return Bound && Version==(Liverpool?"1.0.6.0":Pro3D?"1.1.0.0":"1.0.0.5");}}
+    public bool Current {get{return Bound && Version==(Liverpool?"1.0.7.0":Pro3D?"1.1.0.1":"1.0.0.6");}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
-        StartReport=LastStart=StartFrames=StartVolume="";
+        StartReport=LastStart=StartFrames=StartVolume="";DesktopConfirmed=FullStart=StartupProblem=false;
         if(!Found || data==null || data.Length!=72 || BitConverter.ToUInt32(data,0)!=0x50533401u ||
            BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
         uint state=BitConverter.ToUInt32(data,8), code=BitConverter.ToUInt32(data,12), level=BitConverter.ToUInt32(data,16);
@@ -69,6 +86,9 @@ internal class Device {
         DateTime utc;try{utc=DateTime.FromFileTimeUtc(stamp);}catch(ArgumentOutOfRangeException){return;}
         bool started=state==2 || state==3 || state==6;
         if(started && (width==0 || width>4096 || height==0 || height>4096 || pitch<width*4 || pitch>65536))return;
+        StartupProblem=state==4 || state==6;
+        DesktopConfirmed=state==3 && level==0 && code==0;
+        FullStart=(state==2 || state==3) && level==8 && code==0;
         string phase=new[]{"","starting","awaiting confirmation","desktop confirmed","start failed","stopped","confirmation failed"}[state];
         string mode=level==8?"WDDM stage 8":level==0?"display only":"display with stage "+level;
         LastStart="Last record    "+(started?mode+"    /    ":"")+phase;
@@ -101,9 +121,11 @@ internal class Device {
     }
     public bool Healthy;
     public string StoreStatus="PS4F missing";
-    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4")));}}
-    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
-    public bool Upgrade {get{return OldDisplay || (OldLiverpool && Stage=="0");}}
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4" || Version=="1.0.0.5")));}}
+    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.6.0" || Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
+    public bool OldWddm {get{return OldLiverpool || (Pro3D && Bound && Version=="1.1.0.0");}}
+    public bool Upgrade {get{return OldDisplay || (OldWddm && Stage=="0");}}
+    public bool CancelOldCopy {get{return Bound && Id=="9924" && OldDisplay && Version=="1.0.0.5" && PendingCopy;}}
     public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}
     public bool CanRender {get{return Wddm && Bound && Edk;}}
     public string Target {get{return Liverpool || Select3D?"ps4gpu":"ps4dod";}}
@@ -120,8 +142,11 @@ internal class Device {
                 if(!TestMode)return "Pro 3D requires Windows Test Mode.";
                 return CanInstall3D?"":"Missing hardware ID. Check Device Manager.";
             }
-            if(OldLiverpool && Stage!="0")return "Select Stage 0 and restart before updating this Liverpool driver.";
+            if(CancelOldCopy)return "Cancel the pending 2D test before updating the Pro display driver.";
+            if(OldWddm && Stage!="0")return "Select Stage 0 and restart before updating this Liverpool driver.";
+            if(Current && Wddm && (EngineProblem || StartupProblem))return StageAdvice;
             if(Bound && !Upgrade && Wddm && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
+            if(Bound && !Upgrade && StageAdvice!="")return StageAdvice;
             if(Bound && !Upgrade) return Wddm?"Use the draw test after Stage 8 and two restarts to check acceleration.":"Display driver version unrecognized. Check Device Manager.";
             if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";
             if(!Upgrade && Service.Length!=0 && !Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) return "Another driver or device error is present. Check Device Manager before installing.";

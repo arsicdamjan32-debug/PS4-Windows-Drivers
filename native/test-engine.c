@@ -1,0 +1,86 @@
+// Host-only tests of the generated stage sequence with simulated device and registry calls.
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "liverpool_pure.h"
+typedef unsigned long ULONG;
+typedef unsigned char BOOLEAN,UCHAR;
+typedef int NTSTATUS,HANDLE;
+typedef struct { long long QuadPart; } PHYSICAL_ADDRESS;
+typedef struct {
+    ULONG Level,Reached,WritesRefused,OutOfRange,InterruptIsMessage,MmioBytes;
+    PHYSICAL_ADDRESS MmioPhysical;
+    volatile UCHAR *Mmio;
+} LVP_HW;
+typedef struct { LVP_HW *LiverpoolHw; } BC250_DEVICE;
+static int failStep,failMap,flushStatus,writeStatus,code,calls,stops;
+static ULONG step,arm;
+static UCHAR page[4096];
+#define TRUE 1
+#define FALSE 0
+#define _Inout_
+#define NT_SUCCESS(s) ((s)>=0)
+#define STATUS_SUCCESS 0
+#define STATUS_PENDING 259
+#define STATUS_DEVICE_CONFIGURATION_ERROR -1
+#define STATUS_INSUFFICIENT_RESOURCES -2
+#define STATUS_ACCESS_VIOLATION -3
+#define LVP_MMIO_MIN_BYTES sizeof(page)
+#define GuardLog(...) ((void)0)
+#define GuardStartSubStep(x) ((void)0)
+#define LvpUvdProbe(x) ((void)0)
+#define Abandon(hw) ((hw)->Level=0)
+#define Teardown(hw,quiet) (++stops,(hw)->Reached=0,(hw)->Mmio=NULL)
+#define RTL_NUMBER_OF(x) (sizeof(x)/sizeof(x[0]))
+#define MmMapIoSpaceEx(bar,size,mode) (failMap?NULL:page)
+#define DriverStateOpenData(k) (*(k)=1,0)
+#define ReadValue(k,n,p) (*(p)=arm,arm?0:-1)
+#define WriteValue(k,n,v) (writeStatus?writeStatus:(arm=(v),0))
+#define DeleteValue(k,n) (arm=0)
+#define ZwFlushKey(k) flushStatus
+#define ZwClose(k) ((void)(k))
+void Ps4RecordEngine(BC250_DEVICE* d,ULONG s,NTSTATUS status){
+    assert(d);step=s;code=status;
+}
+static NTSTATUS simulate(LVP_HW* hw){
+    assert(hw->Mmio==page && code==STATUS_PENDING && step==hw->Reached+1);
+    ++calls;
+    if(failStep==8)hw->OutOfRange=1;
+    return (int)step==failStep?-8:0;
+}
+#define LvpGmcVerify simulate
+#define LvpGartEnable simulate
+#define LvpIhStart simulate
+#define LvpGfxStart simulate
+#define LvpSdmaStart simulate
+#define LvpVmStart simulate
+#define LvpPagingTest simulate
+#include "engine-sequence.inc"
+int main(void){
+    LVP_HW hw={0}; BC250_DEVICE dev={&hw}; PHYSICAL_ADDRESS bar={1};
+    for(int reason=0;reason<3;++reason){
+        arm=0;g_QueueAttempt=FALSE;writeStatus=reason==1?-1:0;flushStatus=reason==2?-2:0;
+        assert(FullTableFollow(8,123)==0);Ps4ReportQueue(&dev);
+        LiverpoolStageRun(&dev,bar,sizeof(page),TRUE);
+        assert(!calls && step==9 && code==-reason);
+    }
+    writeStatus=flushStatus=0;arm=123;g_QueueAttempt=FALSE;
+    assert(FullTableFollow(8,123)==0);Ps4ReportQueue(&dev);assert(step==0);
+    assert(FullTableFollow(0,123)==0 && !arm);
+    assert(LvpEntryFullTable(1,123,0,0) && !LvpEntryFullTable(1,123,1,123));
+    hw.Level=7;LiverpoolStageRun(&dev,bar,3,TRUE);assert(!hw.Level && step==10 && code==-1 && !calls);
+    hw.Level=7;failMap=1;LiverpoolStageRun(&dev,bar,sizeof(page),TRUE);
+    assert(!hw.Level && step==10 && code==-2 && !calls);failMap=0;
+    for(failStep=0;failStep<=8;++failStep){
+        memset(&hw,0,sizeof(hw));hw.Level=7;calls=stops=0;
+        LiverpoolStageRun(&dev,bar,sizeof(page),TRUE);
+        if(!failStep)assert(hw.Reached==7 && step==7 && code==0 && calls==7 && !stops);
+        else {
+            assert(stops==1 && !hw.Level && !hw.Reached && !hw.Mmio);
+            assert((int)step==calls && calls==(failStep==8?1:failStep));
+            assert(code==(failStep==8?-3:-8));
+        }
+    }
+    puts("PASS stage queue, failed write and flush, crash guard, BAR failures, seven stage failures and unwind");
+    return 0;
+}

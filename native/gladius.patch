@@ -391,41 +391,55 @@
      for (y = Rect.top; y < Rect.bottom; y++)
      {
          const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
-@@ -2231,21 +2248,82 @@
+@@ -2231,21 +2248,96 @@
      }
  }
  
-+static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
-+                      RECT* Pending, RECT Next)
++// Hold at most four rectangles on the stack. All reads use the final frame,
++// so unrelated updates may be reordered, but holes must never be filled.
++typedef struct { RECT Rects[4]; ULONG Count; } PS4_BATCH;
++static int MergeRect(RECT* a, RECT b)
 +{
++    if (b.left >= a->left && b.right <= a->right && b.top >= a->top && b.bottom <= a->bottom) return 1;
++    if (a->left >= b.left && a->right <= b.right && a->top >= b.top && a->bottom <= b.bottom) {
++        *a = b;
++        return 1;
++    }
++    if (a->left == b.left && a->right == b.right && b.top <= a->bottom && b.bottom >= a->top) {
++        if (b.top < a->top) a->top = b.top;
++        if (b.bottom > a->bottom) a->bottom = b.bottom;
++        return 1;
++    }
++    if (a->top == b.top && a->bottom == b.bottom && b.left <= a->right && b.right >= a->left) {
++        if (b.left < a->left) a->left = b.left;
++        if (b.right > a->right) a->right = b.right;
++        return 1;
++    }
++    return 0;
++}
++
++static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
++                      PS4_BATCH* Batch, RECT Next)
++{
++    ULONG i = 0;
 +    if (Next.left < 0) Next.left = 0;
 +    if (Next.top < 0) Next.top = 0;
 +    if (Next.right > (LONG)Device->Post.Width) Next.right = (LONG)Device->Post.Width;
 +    if (Next.bottom > (LONG)Device->Post.Height) Next.bottom = (LONG)Device->Post.Height;
 +    if (Next.left >= Next.right || Next.top >= Next.bottom) return;
-+    if (Pending->left < Pending->right) {
-+        if (Next.left >= Pending->left && Next.right <= Pending->right &&
-+            Next.top >= Pending->top && Next.bottom <= Pending->bottom) return;
-+        if (Next.left <= Pending->left && Next.right >= Pending->right &&
-+            Next.top <= Pending->top && Next.bottom >= Pending->bottom) {
-+            *Pending = Next;
-+            return;
-+        }
-+        if (Next.left == Pending->left && Next.right == Pending->right &&
-+            Next.top <= Pending->bottom && Next.bottom >= Pending->top) {
-+            if (Next.top < Pending->top) Pending->top = Next.top;
-+            if (Next.bottom > Pending->bottom) Pending->bottom = Next.bottom;
-+            return;
-+        }
-+        if (Next.top == Pending->top && Next.bottom == Pending->bottom &&
-+            Next.left <= Pending->right && Next.right >= Pending->left) {
-+            if (Next.left < Pending->left) Pending->left = Next.left;
-+            if (Next.right > Pending->right) Pending->right = Next.right;
-+            return;
-+        }
-+        CopyRect(Device, Present, *Pending);
++    while (i < Batch->Count) {
++        if (!MergeRect(&Next, Batch->Rects[i])) { ++i; continue; }
++        // A new strip can bridge two previously separate regions.
++        Batch->Rects[i] = Batch->Rects[--Batch->Count];
++        i = 0;
 +    }
-+    *Pending = Next;
++    if (Batch->Count == 4) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
++    Batch->Rects[Batch->Count++] = Next;
++}
++
++static void FlushRects(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present, PS4_BATCH* Batch)
++{
++    while (Batch->Count) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
 +}
 +
 +// The source is the complete new frame. A full-screen dirty rectangle
@@ -434,7 +448,7 @@
 +static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
 +{
 +    ULONG i, count = Present->NumDirtyRects;
-+    RECT pending = {0,0,0,0};
++    PS4_BATCH pending = {0};
 +    if (Ps4DisplayStats.Collect) {
 +        Ps4DisplayStats.Frames++;
 +        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
@@ -452,7 +466,7 @@
 +        for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
 +    }
 +    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
-+    CopyRect(device, Present, pending);
++    FlushRects(device, Present, &pending);
 +}
 +
  NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PRESENT_DISPLAYONLY* Present)

@@ -1,8 +1,8 @@
 # Local Windows build inputs
 
-## PS4 Pro only edition v0.4.0-pro.1
+## PS4 Pro only edition v0.5.0-pro.1
 
-Place the [original multi-model kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.4.0-test.1/Liverpool-v0.4.0-test.1.zip) at the repository root. On Windows with Python 3.12 and .NET Framework 4.8, run python native/pro-kit.py. This checks the original ZIP digest, copies only Pro driver payloads and builds the Pro-only panel. The stage script rejects other models even when run directly. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks. The kernel and renderer come from the build below.
+Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
 
 ## Multi-model inputs
 
@@ -60,6 +60,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.4.0-test.1.zip.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.5.0-test.1.zip.
 
-The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.
+The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks both WDDM variants for identical stage sequencing, exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.

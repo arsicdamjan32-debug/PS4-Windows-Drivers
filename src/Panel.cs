@@ -30,7 +30,15 @@ class Dashboard:Form {
     static Color bg=Color.FromArgb(15,18,25),panel=Color.FromArgb(26,31,42), muted=Color.FromArgb(174,186,208),
         hot=Color.FromArgb(216,48,73),mint=Color.FromArgb(84,226,193),white=Color.FromArgb(245,247,254),control=Color.FromArgb(47,56,74);
     static string db=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Liverpool","profiles.json");
-    Device dev; IntPtr monitor; long idle,total;
+    Device dev; IntPtr monitor;
+    string lastDraw="";
+    bool drawing;
+    internal string DrawRecord {get{return lastDraw;}}
+    internal void RememberDraw(Device source,string detail){
+        if(dev.Instance==source.Instance && dev.Version==source.Version && dev.Service==source.Service)
+            lastDraw=DateTime.UtcNow.ToString("u")+"    "+detail;
+    }
+    long idle,total;
     readonly Timer timer=new Timer{Interval=1000};
     readonly ComboBox games=new ComboBox(); readonly ComboBox[] inputs=new ComboBox[6];
     readonly Label[] values=new Label[3]; readonly Chart[] charts=new Chart[3];
@@ -114,11 +122,13 @@ class Dashboard:Form {
         DisplayDevice(Device.Scan());
     }
     internal void DisplayDevice(Device detected){
+        if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service)
+            lastDraw="";
         dev=detected;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
         run.Visible=!dev.Found || dev.Wddm;
         bool pro=dev.Id=="9924" && !dev.Pro3D;
-        copyTest.Visible=pro && dev.Current;copyTest.Enabled=!installing && (dev.CanCopy || dev.PendingCopy);
+        copyTest.Visible=pro && (dev.Current || dev.CancelOldCopy);copyTest.Enabled=!installing && (dev.CanCopy || dev.PendingCopy);
         copyTest.Text=dev.PendingCopy?"Cancel 2D test":"Test 2D once";
         library.Visible=!pro;diagnostics.Visible=pro;
         metricTitles[0].Text=pro?"STARTUP   /   PRESENTS":"GPU   /   3D ENGINE";
@@ -129,10 +139,10 @@ class Dashboard:Form {
         install.Enabled=!installing && dev.Reason=="";
         install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":installing?"Installing…":"Install driver";
         if(dev.CanRender)monitor=Gpu.OpenMonitor(0);
-        arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;
+        arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=!drawing && dev.CanRender && monitor!=IntPtr.Zero;
         run.Enabled=test.Enabled && Selected!=null;
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
-        else if(dev.Wddm)notice.Text=dev.EngineReport.Contains("failed") || dev.EngineReport.Contains("incomplete")?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
+        else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
         Poll();
     }
@@ -174,7 +184,7 @@ class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Text files (*.txt)|*.txt",FileName="Liverpool-report.txt"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.4.0-pro.1 PS4 Pro only    ":"Liverpool v0.4.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.5.0-pro.1 PS4 Pro only    ":"Liverpool v0.5.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
@@ -186,6 +196,7 @@ class Dashboard:Form {
             report.AppendLine("Published INF   "+dev.Inf);
             if(dev.Wddm)report.AppendLine("DXGI 1002:"+dev.Id+"   "+(monitor!=IntPtr.Zero?"available":"unavailable"));
             report.AppendLine(result.Text);
+            if(lastDraw!="")report.AppendLine("Last draw test this session    "+lastDraw);
             if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
             report.AppendLine("CPU   "+values[2].Text);
             using(var search=new System.Management.ManagementObjectSearcher("SELECT Name,DeviceID,DriverVersion FROM Win32_VideoController"))
@@ -195,7 +206,7 @@ class Dashboard:Form {
                 string id=Convert.ToString(row["DeviceID"]);var parts=id.Split((char)92);
                 if(parts.Length>1 && parts[0]=="PCI")report.AppendLine("PCI   "+parts[1]);
             }
-            try{if(dev.Found)report.AppendLine("Package SYS SHA256   "+Gpu.Digest(Path.Combine(dev.PackageDirectory(),dev.Target+".sys")));}
+            try{if(dev.Found && !dev.Excluded)report.AppendLine("Package SYS SHA256   "+Gpu.Digest(Path.Combine(dev.PackageDirectory(),dev.Target+".sys")));}
             catch(IOException){report.AppendLine("Package unavailable");}
             File.WriteAllText(dialog.FileName,report.ToString());notice.Text="Report saved. It excludes game paths and device instance serials.";
         }
@@ -258,12 +269,15 @@ class Dashboard:Form {
         result.Text="Check the stage command window for errors before restarting. Nothing restarts automatically.";
     }
     async void Draw(){
+        if(drawing || !dev.CanRender)return;
+        var source=dev;drawing=true;
         test.Enabled=false;result.Text="Testing shader output…";
         try{
             var msg=new StringBuilder(512);
             int ok=await Task.Run(()=>Gpu.DrawTest(0,msg));
-            result.Text=msg.ToString();result.ForeColor=ok==1?mint:Color.Salmon;
-        }catch(Exception e){Error(e);}finally{test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;}
+            RememberDraw(source,msg.ToString());
+            if(lastDraw!=""){result.Text=msg.ToString();result.ForeColor=ok==1?mint:Color.Salmon;}
+        }catch(Exception e){Error(e);}finally{drawing=false;test.Enabled= dev.CanRender && monitor!=IntPtr.Zero;}
     }
     protected override void Dispose(bool disposing){
         if(disposing){timer.Dispose();if(monitor!=IntPtr.Zero){Gpu.CloseMonitor(monitor);monitor=IntPtr.Zero;}}

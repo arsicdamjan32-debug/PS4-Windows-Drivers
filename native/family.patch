@@ -1,6 +1,6 @@
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -26,8 +26,25 @@
+@@ -26,8 +26,26 @@
  // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
  // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
  #include "bc250kmd.h"
@@ -9,6 +9,7 @@
  #include "liverpool_hw.h"
 +#define PS4_START_IMPLEMENTATION
 +#include "ps4_start.h"
++extern void Ps4ReportQueue(BC250_DEVICE*);
 +void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
 +{
 +    HANDLE key;
@@ -26,7 +27,7 @@
  
  // ---- the console log -----------------------------------------------------------------------------------------
  
-@@ -217,6 +234,7 @@
+@@ -217,6 +235,7 @@
      PHYSICAL_ADDRESS bar;
      const UCHAR* mmio;
      ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
@@ -34,7 +35,7 @@
      ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
      ULONGLONG surface, vramMc, vramCpu, expected;
      BOOLEAN message = FALSE, interrupt;
-@@ -254,6 +272,9 @@
+@@ -254,6 +273,9 @@
      viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
      location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
      offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
@@ -44,7 +45,7 @@
      ihRing = ProbeRead(mmio, LVP_IH_RB_CNTL);
      ihControl = ProbeRead(mmio, LVP_IH_CNTL);
      ihRptr = ProbeRead(mmio, LVP_IH_RB_RPTR);
-@@ -278,7 +299,9 @@
+@@ -278,7 +300,9 @@
      GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
      // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
      // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
@@ -55,7 +56,7 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -354,8 +377,11 @@
+@@ -354,8 +378,11 @@
          now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
@@ -69,7 +70,16 @@
      LiverpoolStageConfirm(Device);
      InteropStartConfirmed(Device);
  }
-@@ -514,12 +540,13 @@
+@@ -393,7 +420,7 @@
+     // The full table must name the real timing of the mode it keeps (dxgkrnl refuses unspecified frequencies there:
+     // EnumVidPnCofuncModality failed with STATUS_GRAPHICS_INVALID_FREQUENCY on the console). The firmware (Ps4Pkg's
+     // GOP) sets CEA-861 VIC 16, 1920x1080 in 2200x1125 at 148.5 MHz; the CRTC totals read above confirm it.
+-    if (Device->Post.Width == 1920 && Device->Post.Height == 1080 && g_CrtcHTotal == 2200 && g_CrtcVTotal == 1125) {
++    if (Ps4FullTiming(Device->Post.Width, Device->Post.Height, g_CrtcHTotal, g_CrtcVTotal)) {
+         D3DKMDT_VIDEO_SIGNAL_INFO* signal = &Device->InheritedSignal;
+         RtlZeroMemory(signal, sizeof(*signal));
+         signal->VideoStandard = D3DKMDT_VSS_OTHER;
+@@ -514,12 +541,14 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -82,10 +92,11 @@
      }
  
 +    Ps4RecordStart(Device, Ps4Starting, STATUS_SUCCESS);
++    Ps4ReportQueue(Device);
      GuardStartStep(L"AcquirePostDisplayOwnership");
      status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
      GuardStartStep(L"PostDisplayGeometry");
-@@ -530,8 +557,9 @@
+@@ -530,8 +559,9 @@
      // display to hand over (after a full-table run, or any owner that did not hand it back).
      GuardStartStep(L"LiverpoolProbe");
      probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
@@ -97,7 +108,7 @@
              Device->Post = scanout;
              status = STATUS_SUCCESS;
              GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
-@@ -552,6 +580,8 @@
+@@ -552,6 +582,8 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -106,7 +117,30 @@
      status = DisplayMapFramebuffer(Device);
      if (!NT_SUCCESS(status)) goto failed;
      GuardLog("liverpool: framebuffer mapped %s, %llu bytes",
-@@ -584,6 +614,7 @@
+@@ -571,10 +603,22 @@
+     // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
+     // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
+     GuardStartStep(L"LiverpoolStage");
++    // Fail before touching the engines if the full table would reject this scanout.
++    if (LiverpoolFullTable() && !Ps4FullTiming(Device->Post.Width, Device->Post.Height,
++                                              g_CrtcHTotal, g_CrtcVTotal)) {
++        status = STATUS_GRAPHICS_INVALID_FREQUENCY;
++        Ps4RecordEngine(Device,11,status);
++        goto failed;
++    }
+     LiverpoolStageRun(Device, bar, barBytes, message);
+     GuardStage(StageStartMmioDone);
+     if (LiverpoolFullTable()) {
++        const LVP_HW* ready = (const LVP_HW*)Device->LiverpoolHw;
++        // Preserve the failed engine step when the level sequence already unwound.
++        BOOLEAN reached = ready && ready->Level && ready->Reached == 7;
++        if (reached) Ps4RecordEngine(Device,8,STATUS_PENDING);
+         status = LiverpoolStartFull(Device, message);
++        if (reached) Ps4RecordEngine(Device,8,status);
+         if (!NT_SUCCESS(status)) goto failed;
+     }
+ 
+@@ -584,6 +628,7 @@
      *Children = 1;
      GuardStage(StageStartDone);
      GuardRecordStartStarted();
@@ -114,7 +148,7 @@
      if (Device->FullWddm) {
          GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
          // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
-@@ -602,6 +633,7 @@
+@@ -602,6 +647,7 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -122,7 +156,7 @@
      return status;
  }
  
-@@ -611,6 +643,7 @@
+@@ -611,6 +657,7 @@
  
      if (Device->StopDone) return STATUS_SUCCESS;
      wasStarted = Device->Started;
@@ -132,24 +166,58 @@
      GuardLogKeepEpisode(L"stop");
 --- a/driver/kmd/liverpool_hw.c
 +++ b/driver/kmd/liverpool_hw.c
-@@ -514,6 +514,8 @@
-     }
- }
- 
-+// Persist the last step and NTSTATUS even when teardown resets Reached to zero.
+@@ -308,6 +308,13 @@
+ // of the levels: a full-table start writes it before it touches anything, and a DriverEntry that finds it under the
+ // armed arm value stays on the display-only table, at every load, until set-stage.cmd arms a new attempt.
+ static BOOLEAN g_EntryFullTable;
++static NTSTATUS g_QueueStatus;
++static BOOLEAN g_QueueAttempt;
 +extern void Ps4RecordEngine(BC250_DEVICE*,ULONG,NTSTATUS);
- void LiverpoolStageRun(_Inout_ BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG BarBytes, BOOLEAN InterruptIsMessage)
- {
-     static const struct { ULONG Level; const char* Name; NTSTATUS (*Run)(LVP_HW*); } steps[] = {
-@@ -529,6 +531,7 @@
-     NTSTATUS status = STATUS_SUCCESS;
-     ULONG i;
++void Ps4ReportQueue(BC250_DEVICE* Device)
++{
++    Ps4RecordEngine(Device,g_QueueAttempt ? 9u : 0u,g_QueueAttempt ? g_QueueStatus : STATUS_SUCCESS);
++}
  
-+    Ps4RecordEngine(Device,0,STATUS_SUCCESS);
-     if (hw == NULL || hw->Level == 0) return;
-     hw->Reached = 0;
-     hw->WritesRefused = hw->OutOfRange = 0;
-@@ -552,11 +555,13 @@
+ // A full-table start that failed: the next driver load takes the display-only table, whatever is armed.
+ void LiverpoolFullTableDisarm(void)
+@@ -356,8 +363,10 @@
+     if (!NT_SUCCESS(DriverStateOpenData(&key))) return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
+     status = ReadValue(key, LVP_VALUE_FULL_ARM, &armed);
+     if (Requested == LVP_STAGE_FULL_TABLE && (!NT_SUCCESS(status) || armed != Arm)) {
++        g_QueueAttempt = TRUE;
+         status = WriteValue(key, LVP_VALUE_FULL_ARM, Arm);
+         if (NT_SUCCESS(status)) status = ZwFlushKey(key);
++        g_QueueStatus = status;
+         GuardLog("liverpool: stage: level 8 requested: full table armed for the next driver load (arm 0x%08X, 0x%08X)", Arm,
+                  (ULONG)status);
+     } else if (Requested != LVP_STAGE_FULL_TABLE && NT_SUCCESS(status)) {
+@@ -408,6 +417,7 @@
+     NTSTATUS status;
+ 
+     if (hw != NULL) hw->Level = 0;
++    g_QueueAttempt = FALSE;
+     ReadRequest(Device, &requested, &arm);
+     // A full-table load must bring the engines up whatever is requested now (the table cannot fall back to stage 0),
+     // and the request is followed for the next load: a level below 8 disarms the table there.
+@@ -535,7 +545,9 @@
+     hw->InterruptIsMessage = InterruptIsMessage;
+     hw->MmioPhysical = Bar;
+     hw->MmioBytes = BarBytes;
++    Ps4RecordEngine(Device,10,STATUS_PENDING);
+     if (Bar.QuadPart == 0 || BarBytes < LVP_MMIO_MIN_BYTES) {
++        Ps4RecordEngine(Device,10,STATUS_DEVICE_CONFIGURATION_ERROR);
+         GuardLog("liverpool: stage: FAIL BAR5 0x%llX is %lu bytes, %lu needed", (ULONGLONG)Bar.QuadPart, BarBytes,
+                  LVP_MMIO_MIN_BYTES);
+         Abandon(hw);
+@@ -543,6 +555,7 @@
+     }
+     hw->Mmio = (volatile UCHAR*)MmMapIoSpaceEx(Bar, BarBytes, PAGE_READWRITE | PAGE_NOCACHE);
+     if (hw->Mmio == NULL) {
++        Ps4RecordEngine(Device,10,STATUS_INSUFFICIENT_RESOURCES);
+         GuardLog("liverpool: stage: FAIL BAR5 not mapped");
+         Abandon(hw);
+         return;
+@@ -552,11 +565,13 @@
      LvpUvdProbe(hw);
      for (i = 0; i < RTL_NUMBER_OF(steps) && steps[i].Level <= hw->Level; i++) {
          GuardStartSubStep(NULL);
@@ -300,41 +368,55 @@
      for (y = Rect.top; y < Rect.bottom; y++)
      {
          const UCHAR* from = (const UCHAR*)Present->pSource + (SIZE_T)y * Present->Pitch + (SIZE_T)Rect.left * 4;
-@@ -2231,21 +2245,79 @@
+@@ -2231,21 +2245,93 @@
      }
  }
  
-+static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
-+                      RECT* Pending, RECT Next)
++// Hold at most four rectangles on the stack. All reads use the final frame,
++// so unrelated updates may be reordered, but holes must never be filled.
++typedef struct { RECT Rects[4]; ULONG Count; } PS4_BATCH;
++static int MergeRect(RECT* a, RECT b)
 +{
++    if (b.left >= a->left && b.right <= a->right && b.top >= a->top && b.bottom <= a->bottom) return 1;
++    if (a->left >= b.left && a->right <= b.right && a->top >= b.top && a->bottom <= b.bottom) {
++        *a = b;
++        return 1;
++    }
++    if (a->left == b.left && a->right == b.right && b.top <= a->bottom && b.bottom >= a->top) {
++        if (b.top < a->top) a->top = b.top;
++        if (b.bottom > a->bottom) a->bottom = b.bottom;
++        return 1;
++    }
++    if (a->top == b.top && a->bottom == b.bottom && b.left <= a->right && b.right >= a->left) {
++        if (b.left < a->left) a->left = b.left;
++        if (b.right > a->right) a->right = b.right;
++        return 1;
++    }
++    return 0;
++}
++
++static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
++                      PS4_BATCH* Batch, RECT Next)
++{
++    ULONG i = 0;
 +    if (Next.left < 0) Next.left = 0;
 +    if (Next.top < 0) Next.top = 0;
 +    if (Next.right > (LONG)Device->Post.Width) Next.right = (LONG)Device->Post.Width;
 +    if (Next.bottom > (LONG)Device->Post.Height) Next.bottom = (LONG)Device->Post.Height;
 +    if (Next.left >= Next.right || Next.top >= Next.bottom) return;
-+    if (Pending->left < Pending->right) {
-+        if (Next.left >= Pending->left && Next.right <= Pending->right &&
-+            Next.top >= Pending->top && Next.bottom <= Pending->bottom) return;
-+        if (Next.left <= Pending->left && Next.right >= Pending->right &&
-+            Next.top <= Pending->top && Next.bottom >= Pending->bottom) {
-+            *Pending = Next;
-+            return;
-+        }
-+        if (Next.left == Pending->left && Next.right == Pending->right &&
-+            Next.top <= Pending->bottom && Next.bottom >= Pending->top) {
-+            if (Next.top < Pending->top) Pending->top = Next.top;
-+            if (Next.bottom > Pending->bottom) Pending->bottom = Next.bottom;
-+            return;
-+        }
-+        if (Next.top == Pending->top && Next.bottom == Pending->bottom &&
-+            Next.left <= Pending->right && Next.right >= Pending->left) {
-+            if (Next.left < Pending->left) Pending->left = Next.left;
-+            if (Next.right > Pending->right) Pending->right = Next.right;
-+            return;
-+        }
-+        CopyRect(Device, Present, *Pending);
++    while (i < Batch->Count) {
++        if (!MergeRect(&Next, Batch->Rects[i])) { ++i; continue; }
++        // A new strip can bridge two previously separate regions.
++        Batch->Rects[i] = Batch->Rects[--Batch->Count];
++        i = 0;
 +    }
-+    *Pending = Next;
++    if (Batch->Count == 4) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
++    Batch->Rects[Batch->Count++] = Next;
++}
++
++static void FlushRects(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present, PS4_BATCH* Batch)
++{
++    while (Batch->Count) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
 +}
 +
 +// The source is the complete new frame. A full-screen dirty rectangle
@@ -343,7 +425,7 @@
 +static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
 +{
 +    ULONG i, count = Present->NumDirtyRects;
-+    RECT pending = {0,0,0,0};
++    PS4_BATCH pending = {0};
 +    if (Ps4DisplayStats.Collect) {
 +        Ps4DisplayStats.Frames++;
 +        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
@@ -358,7 +440,7 @@
 +    }
 +    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
 +    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
-+    CopyRect(device, Present, pending);
++    FlushRects(device, Present, &pending);
 +}
 +
  NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PRESENT_DISPLAYONLY* Present)

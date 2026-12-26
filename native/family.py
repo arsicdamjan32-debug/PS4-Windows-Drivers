@@ -45,37 +45,51 @@ def generate(root,src,obj,pro):
             # Combine consecutive bands only when their union is exactly rectangular.
             first=code.index('    for (i = 0; i < Present->NumMoves; i++) CopyRect')
             last=code.index('    g_Presents++;',first)
-            helper='''static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
-                      RECT* Pending, RECT Next)
+            helper='''// Hold at most four rectangles on the stack. All reads use the final frame,
+// so unrelated updates may be reordered, but holes must never be filled.
+typedef struct { RECT Rects[4]; ULONG Count; } PS4_BATCH;
+static int MergeRect(RECT* a, RECT b)
 {
+    if (b.left >= a->left && b.right <= a->right && b.top >= a->top && b.bottom <= a->bottom) return 1;
+    if (a->left >= b.left && a->right <= b.right && a->top >= b.top && a->bottom <= b.bottom) {
+        *a = b;
+        return 1;
+    }
+    if (a->left == b.left && a->right == b.right && b.top <= a->bottom && b.bottom >= a->top) {
+        if (b.top < a->top) a->top = b.top;
+        if (b.bottom > a->bottom) a->bottom = b.bottom;
+        return 1;
+    }
+    if (a->top == b.top && a->bottom == b.bottom && b.left <= a->right && b.right >= a->left) {
+        if (b.left < a->left) a->left = b.left;
+        if (b.right > a->right) a->right = b.right;
+        return 1;
+    }
+    return 0;
+}
+
+static void QueueRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present,
+                      PS4_BATCH* Batch, RECT Next)
+{
+    ULONG i = 0;
     if (Next.left < 0) Next.left = 0;
     if (Next.top < 0) Next.top = 0;
     if (Next.right > (LONG)Device->Post.Width) Next.right = (LONG)Device->Post.Width;
     if (Next.bottom > (LONG)Device->Post.Height) Next.bottom = (LONG)Device->Post.Height;
     if (Next.left >= Next.right || Next.top >= Next.bottom) return;
-    if (Pending->left < Pending->right) {
-        if (Next.left >= Pending->left && Next.right <= Pending->right &&
-            Next.top >= Pending->top && Next.bottom <= Pending->bottom) return;
-        if (Next.left <= Pending->left && Next.right >= Pending->right &&
-            Next.top <= Pending->top && Next.bottom >= Pending->bottom) {
-            *Pending = Next;
-            return;
-        }
-        if (Next.left == Pending->left && Next.right == Pending->right &&
-            Next.top <= Pending->bottom && Next.bottom >= Pending->top) {
-            if (Next.top < Pending->top) Pending->top = Next.top;
-            if (Next.bottom > Pending->bottom) Pending->bottom = Next.bottom;
-            return;
-        }
-        if (Next.top == Pending->top && Next.bottom == Pending->bottom &&
-            Next.left <= Pending->right && Next.right >= Pending->left) {
-            if (Next.left < Pending->left) Pending->left = Next.left;
-            if (Next.right > Pending->right) Pending->right = Next.right;
-            return;
-        }
-        CopyRect(Device, Present, *Pending);
+    while (i < Batch->Count) {
+        if (!MergeRect(&Next, Batch->Rects[i])) { ++i; continue; }
+        // A new strip can bridge two previously separate regions.
+        Batch->Rects[i] = Batch->Rects[--Batch->Count];
+        i = 0;
     }
-    *Pending = Next;
+    if (Batch->Count == 4) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
+    Batch->Rects[Batch->Count++] = Next;
+}
+
+static void FlushRects(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present, PS4_BATCH* Batch)
+{
+    while (Batch->Count) CopyRect(Device, Present, Batch->Rects[--Batch->Count]);
 }
 
 '''
@@ -85,7 +99,7 @@ def generate(root,src,obj,pro):
 static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
 {
     ULONG i, count = Present->NumDirtyRects;
-    RECT pending = {0,0,0,0};
+    PS4_BATCH pending = {0};
     if (Ps4DisplayStats.Collect) {
         Ps4DisplayStats.Frames++;
         Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
@@ -100,7 +114,7 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
     }
     for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
     for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
-    CopyRect(device, Present, pending);
+    FlushRects(device, Present, &pending);
 }
 
 '''
@@ -108,11 +122,26 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
             code=replace(code,'    ULONG i;\n\n    if (Present->VidPnSourceId', '\n    if (Present->VidPnSourceId')
             code=replace(code,'NTSTATUS Bc250PresentDisplayOnly(',helper+'NTSTATUS Bc250PresentDisplayOnly(')
         if not pro and name=='liverpool_hw.c':
-            code=replace(code,'void LiverpoolStageRun(','''// Persist the last step and NTSTATUS even when teardown resets Reached to zero.
+            # Single-adapter, diagnostic only. Report a queued start only after flushing a new arm.
+            code=replace(code,'static BOOLEAN g_EntryFullTable;', '''static BOOLEAN g_EntryFullTable;
+static NTSTATUS g_QueueStatus;
+static BOOLEAN g_QueueAttempt;
 extern void Ps4RecordEngine(BC250_DEVICE*,ULONG,NTSTATUS);
-void LiverpoolStageRun(''')
-            code=replace(code,'    if (hw == NULL || hw->Level == 0) return;','''    Ps4RecordEngine(Device,0,STATUS_SUCCESS);
-    if (hw == NULL || hw->Level == 0) return;''')
+void Ps4ReportQueue(BC250_DEVICE* Device)
+{
+    Ps4RecordEngine(Device,g_QueueAttempt ? 9u : 0u,g_QueueAttempt ? g_QueueStatus : STATUS_SUCCESS);
+}''')
+            code=replace(code,'    ReadRequest(Device, &requested, &arm);','''    g_QueueAttempt = FALSE;
+    ReadRequest(Device, &requested, &arm);''')
+            code=replace(code,'        status = WriteValue(key, LVP_VALUE_FULL_ARM, Arm);','''        g_QueueAttempt = TRUE;
+        status = WriteValue(key, LVP_VALUE_FULL_ARM, Arm);''')
+            code=replace(code,'        GuardLog("liverpool: stage: level 8 requested:', '''        g_QueueStatus = status;
+        GuardLog("liverpool: stage: level 8 requested:''')
+            code=replace(code,'    if (Bar.QuadPart == 0 || BarBytes < LVP_MMIO_MIN_BYTES) {','''    Ps4RecordEngine(Device,10,STATUS_PENDING);
+    if (Bar.QuadPart == 0 || BarBytes < LVP_MMIO_MIN_BYTES) {
+        Ps4RecordEngine(Device,10,STATUS_DEVICE_CONFIGURATION_ERROR);''')
+            code=replace(code,'        GuardLog("liverpool: stage: FAIL BAR5 not mapped");','''        Ps4RecordEngine(Device,10,STATUS_INSUFFICIENT_RESOURCES);
+        GuardLog("liverpool: stage: FAIL BAR5 not mapped");''')
             code=replace(code,'        status = steps[i].Run(hw);','''        Ps4RecordEngine(Device,steps[i].Level,STATUS_PENDING);
         status = steps[i].Run(hw);''')
             code=replace(code,'        if (!NT_SUCCESS(status)) break;\n        hw->Reached', '''        Ps4RecordEngine(Device,steps[i].Level,status);
@@ -220,6 +249,7 @@ void LiverpoolStageRun(''')
                 code=replace(code,'this image starts 1002:9923 only','unexpected device, expected Fat or Slim')
         if not pro and name=='liverpool.c':
             code=replace(code,'#include "ps4_start.h"','''#include "ps4_start.h"
+extern void Ps4ReportQueue(BC250_DEVICE*);
 void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
 {
     HANDLE key;
@@ -234,6 +264,24 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
     (void)ZwSetValueKey(key,&name,0,REG_BINARY,data,sizeof(data));
     ZwClose(key);
 }''')
+            code=replace(code,'    Ps4RecordStart(Device, Ps4Starting, STATUS_SUCCESS);','''    Ps4RecordStart(Device, Ps4Starting, STATUS_SUCCESS);
+    Ps4ReportQueue(Device);''')
+            code=replace(code,'    GuardStartStep(L"LiverpoolStage");','''    GuardStartStep(L"LiverpoolStage");
+    // Fail before touching the engines if the full table would reject this scanout.
+    if (LiverpoolFullTable() && !Ps4FullTiming(Device->Post.Width, Device->Post.Height,
+                                              g_CrtcHTotal, g_CrtcVTotal)) {
+        status = STATUS_GRAPHICS_INVALID_FREQUENCY;
+        Ps4RecordEngine(Device,11,status);
+        goto failed;
+    }''')
+            code=replace(code,'Device->Post.Width == 1920 && Device->Post.Height == 1080 && g_CrtcHTotal == 2200 && g_CrtcVTotal == 1125',
+                         'Ps4FullTiming(Device->Post.Width, Device->Post.Height, g_CrtcHTotal, g_CrtcVTotal)')
+            code=replace(code,'        status = LiverpoolStartFull(Device, message);','''        const LVP_HW* ready = (const LVP_HW*)Device->LiverpoolHw;
+        // Preserve the failed engine step when the level sequence already unwound.
+        BOOLEAN reached = ready && ready->Level && ready->Reached == 7;
+        if (reached) Ps4RecordEngine(Device,8,STATUS_PENDING);
+        status = LiverpoolStartFull(Device, message);
+        if (reached) Ps4RecordEngine(Device,8,status);''')
         if name=='liverpool_caps.c':
             code=replace(code,'    if ((config[0] & 0xFFFFu) != 0x1002u) config[0] = LIVERPOOL_PCI_ID;', '''    // Use the verified enumeration identity, even on a failed subsequent read.
     if (!Ps4Liverpool(Device->PciId)) return STATUS_NOT_SUPPORTED;
@@ -288,11 +336,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.5'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.6'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.6.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.7.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -308,7 +356,7 @@ def package(root,out,pro):
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.0' } else { '1.0.6.0' }
+    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.1' } else { '1.0.7.0' }
     if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))

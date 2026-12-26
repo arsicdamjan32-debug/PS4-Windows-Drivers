@@ -7,6 +7,12 @@ static __inline int Ps4Liverpool(LVP_U32 pci)
     return pci == 0x99201002u || pci == 0x99221002u || pci == 0x99231002u;
 }
 
+// The full WDDM path currently supplies only the firmware 1080p timing.
+static __inline int Ps4FullTiming(unsigned width, unsigned height, unsigned hTotal, unsigned vTotal)
+{
+    return width == 1920 && height == 1080 && hTotal == 2200 && vTotal == 1125;
+}
+
 // Eight RBs and nine active CUs per shader engine. Each fuse mask spans ten slots.
 static __inline int Ps4ProTopology(unsigned long rb, const unsigned long *masks)
 {
