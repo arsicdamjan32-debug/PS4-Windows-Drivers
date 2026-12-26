@@ -71,6 +71,17 @@ internal static class Checks {
             check(unit.Reason!="","Block unsigned configuration "+did);
             unit.TestMode=true;check(unit.Reason!="","Reject missing hardware ID "+did);
             unit.Hardware=Device.HardwareId(did,new[]{@"PCI\VEN_1002&DEV_9921",@"PCI\VEN_1002&DEV_"+did+"&SUBSYS_00111002&REV_21"});
+            if(Device.ProOnly && did!="9924"){
+                bool blocked=false;
+                try{Install.RequireMatch(unit,did);}catch(InvalidOperationException){blocked=true;}
+                check(blocked && unit.Reason.Contains("PS4 Pro only"),"Pro-only installation guard "+did);
+                unit.Bound=unit.Healthy=unit.Firmware=true;unit.Version="1.0.6.0";unit.Service="ps4gpu";
+                check(!unit.Wddm && !unit.CanRender && !unit.CanArm,"Pro-only stage guard "+did);
+                blocked=false;
+                try{Install.Verify(unit);}catch(InvalidOperationException){blocked=true;}
+                check(blocked,"Pro-only package guard "+did);
+                continue;
+            }
             Install.RequireMatch(unit,did);
             bool mismatch=false;try{Install.RequireMatch(unit,did=="9923"?"9924":"9923");}catch(InvalidOperationException){mismatch=true;}
             check(mismatch,"Re-check selection "+did);

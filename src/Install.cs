@@ -21,7 +21,7 @@ internal static class Install {
             var part=line.Trim().Split(' ');if(part[0]!=d.Payload)continue;
             string file=Path.Combine(dir,part[1]);
             if(dest!=null){string copy=Path.Combine(dest,part[1]);File.Copy(file,copy,false);file=copy;}
-            if(!Gpu.Digest(file).Equals(part[2],StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Wrong or changed package file: "+part[1]+". Extract the complete multi-model ZIP again.");
+            if(!Gpu.Digest(file).Equals(part[2],StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Wrong or changed package file: "+part[1]+". Extract the complete driver ZIP again.");
             if(part[1]==d.Target+".sys")sys=true;
             if(part[1]==d.Target+".inf")inf=true;
         }

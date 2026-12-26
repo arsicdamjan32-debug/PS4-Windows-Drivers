@@ -61,12 +61,12 @@ class Dashboard:Form {
         };p.Controls.Add(m);
     }
     public Dashboard(bool preview=false){
-        Text="Liverpool   /   PS4 Graphics";BackColor=bg;ForeColor=white;ClientSize=new Size(920,672);
+        Text=Device.ProOnly?"Liverpool   /   PS4 Pro only":"Liverpool   /   PS4 Graphics";BackColor=bg;ForeColor=white;ClientSize=new Size(920,672);
         StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
         AutoScaleMode=AutoScaleMode.None;Font=new Font("Segoe UI",9);
         entries=preview?new List<Game>():Game.Load(db);
         Caption(this,"//",24,8,44,48,21,hot,true);Caption(this,"Liverpool",68,8,175,48,21,white,true);
-        Caption(this,"PS4    /    GRAPHICS CONTROL",248,17,296,34,9,muted,true);
+        Caption(this,Device.ProOnly?"PS4 PRO ONLY    /    CUH-7xxx":"PS4    /    GRAPHICS CONTROL",248,17,296,34,9,muted,true);
         ActionButton(this,"Save report",653,16,124,Report);ActionButton(this,"Refresh",788,16,108,RefreshDevice);
         var driver=Box(24,68,872,122);
         headline=Caption(driver,"Reading display devices…",18,10,487,28,13,white,true);
@@ -174,7 +174,7 @@ class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Text files (*.txt)|*.txt",FileName="Liverpool-report.txt"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine("Liverpool v0.4.0-test.1 graphics    "+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.4.0-pro.1 PS4 Pro only    ":"Liverpool v0.4.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);

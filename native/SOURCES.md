@@ -1,5 +1,11 @@
 # Local Windows build inputs
 
+## PS4 Pro only edition v0.4.0-pro.1
+
+Place the [original multi-model kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.4.0-test.1/Liverpool-v0.4.0-test.1.zip) at the repository root. On Windows with Python 3.12 and .NET Framework 4.8, run python native/pro-kit.py. This checks the original ZIP digest, copies only Pro driver payloads and builds the Pro-only panel. The stage script rejects other models even when run directly. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks. The kernel and renderer come from the build below.
+
+## Multi-model inputs
+
 Clone this repository into a directory named Liverpool. Place the extracted standard PS4-Windows-Drivers folder from [42EDK II v1.0.4](https://github.com/NarYuki/PS4-EDK2/releases/tag/v1.0.4) next to Liverpool. Use the Test Mode distribution. Verify that the sibling directory contains ps4gpu/ps4gpu.inf and THIRD-PARTY.md. The scripts expect that directory structure.
 
 Create a build directory under Liverpool. These are the external inputs and SHA-256 digests used for the published test kit.

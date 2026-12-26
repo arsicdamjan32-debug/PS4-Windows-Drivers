@@ -7,13 +7,19 @@ using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 internal class Device {
+#if PRO_ONLY
+    internal static readonly bool ProOnly=true;
+#else
+    internal static readonly bool ProOnly=false;
+#endif
+    public bool Excluded {get{return ProOnly && Found && Id!="9924";}}
     public string Name="No PS4 graphics device detected", Service="", Version="", Stage="unknown", Id="", Instance="", Marker="", Inf="", Hardware="";
     public bool Bound,Firmware,Ambiguous,TestMode,SupportedOS;
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
     public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version=="1.1.0.0";}}
-    public bool Wddm {get{return Liverpool || Pro3D;}}
+    public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
     public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.5";}}
     public bool CanInstall3D {get{return Offer3D && Edk && TestMode && SupportedOS && Firmware && !PendingCopy && Hardware.Length!=0;}}
     public bool Select3D {get{return CanInstall3D || Pro3D;}}
@@ -105,6 +111,7 @@ internal class Device {
         get {
             if(Ambiguous) return "Multiple PS4 display devices found. Installation is blocked.";
             if(!Found) return "Offline mode. Open this panel in Windows on your PS4 to detect the model.";
+            if(Excluded) return "PS4 Pro only (CUH-7xxx). This kit cannot install drivers on Fat or Slim consoles.";
             if(!Edk) return "No matching 42EDK II ACPI table. Installation is blocked.";
             if(!SupportedOS) return "Requires Windows x64 build 19041 or newer.";
             if(Offer3D){
@@ -213,11 +220,12 @@ internal class Device {
         return d;
     }
     public string Summary(){
+        if(ProOnly && (!Found || Excluded))return "Requires PS4 Pro    /    CUH-7xxx    /    1002:9924";
         if(!Found)return "Supported families    /    PS4 Fat, Slim and Pro";
         return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Wddm?"   Requested "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
     }
     public string PackageDirectory(){
-        if(!Found || Ambiguous)throw new InvalidOperationException("No unique PS4 display adapter.");
+        if(!Found || Ambiguous || Excluded)throw new InvalidOperationException("No unique PS4 display adapter.");
         if(Liverpool)return Gpu.Package();
         return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","Gladius",Id,Select3D?"Render":""));
     }

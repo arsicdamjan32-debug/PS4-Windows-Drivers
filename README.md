@@ -1,8 +1,10 @@
 # PS4 Windows Drivers
 
+**[PS4 Pro ONLY | Download v0.4.0-pro.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.4.0-pro.1/Liverpool-PS4-Pro-ONLY-v0.4.0-pro.1.zip)** for CUH-7xxx (1002:9924). [Pro setup and recovery](PS4-PRO.md). This edition excludes Fat and Slim. The Pro drivers are unchanged from v0.4.0-test.1.
+
 Liverpool is an experimental Windows graphics driver and control panel for PlayStation 4 consoles running [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects your GPU, selects the matching driver, and saves a hardware report. With the WDDM driver, it also offers per-game profiles, performance charts, and a Direct3D 11 draw test.
 
-**[Download the test kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.4.0-test.1/Liverpool-v0.4.0-test.1.zip)** · [Setup and recovery](ACCELERATION.md) · [Release notes](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.4.0-test.1) · [Build from source](native/SOURCES.md)
+**[Download the multi-model test kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.4.0-test.1/Liverpool-v0.4.0-test.1.zip)** · [Setup and recovery](ACCELERATION.md) · [Release notes](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.4.0-test.1) · [Build from source](native/SOURCES.md)
 
 > [!WARNING]
 > No physical PS4 has been tested with this build. A display driver failure can leave Windows without video. Back up your system first and make sure you can reach Safe Mode.

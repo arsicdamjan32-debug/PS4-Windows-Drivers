@@ -23,15 +23,17 @@ internal static class Gpu {
         string dir=AppDomain.CurrentDomain.BaseDirectory;
         foreach(string rel in new[]{@"ps4gpu",@"..\ps4gpu"}) {
             string pkg=Path.GetFullPath(Path.Combine(dir,rel));
-            if(File.Exists(Path.Combine(pkg,"ps4gpu.inf"))) return pkg;
+            if(File.Exists(Path.Combine(pkg,Device.ProOnly?"set-stage.ps1":"ps4gpu.inf"))) return pkg;
         }
         throw new IOException("Keep the Panel folder beside the matching ps4gpu folder.");
     }
     internal static string StageScript() {
         string pkg=Package();
         string cmd=Path.Combine(pkg,"set-stage.cmd");
+        string scriptHash=Device.ProOnly?"D6ABDD6FD3097F23C15E2B66D3E15F281BDEFFC2163A62669508023FA279CB22":
+            "75FE35615F94F6BF499831D33687F84DF81491ADDE42442931E11A2BCC156863";
         if(Digest(cmd)!="6A33128DAA904EB88D4C642BA31C5DC78E04115D868E6742D3204DA7F96B6B3B" ||
-           Digest(Path.Combine(pkg,"set-stage.ps1"))!="75FE35615F94F6BF499831D33687F84DF81491ADDE42442931E11A2BCC156863")
+           Digest(Path.Combine(pkg,"set-stage.ps1"))!=scriptHash)
             throw new IOException("The stage scripts differ from the matching driver kit. Check the source before running them.");
         return cmd;
     }
