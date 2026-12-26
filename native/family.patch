@@ -41,11 +41,12 @@
  #include "asic_ip.h"
  #include "bc250_oc.h"
  #include "perf_data.h"
-@@ -109,6 +112,7 @@
+@@ -109,6 +112,8 @@
              S->TemperatureValid = 1;
              S->TemperatureMc = c * 1000u;
          }
-+        if (ReadTemperature) InterlockedExchange(&Ps4Temp,S->TemperatureValid ? S->TemperatureMc/100 : 0);
++        if (ReadTemperature) InterlockedExchange64(&Ps4Temp,S->TemperatureValid ?
++            ((KeQueryInterruptTime()/10000u)<<16) | (ULONG)(S->TemperatureMc/100) : 0);
          S->LiverpoolThermalLimits = 1;
          S->TemperatureWarningMc = 85000u;       // the fan curve's top point is 80 C
          S->TemperatureMaxMc = 95000u;
@@ -232,7 +233,7 @@
 +    if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
 +        if (State < PowerDeviceD0 || State > PowerDeviceD3) return STATUS_INVALID_PARAMETER;
 +        InterlockedExchange(&Ps4Power,State);
-+        InterlockedExchange(&Ps4Temp,0);
++        InterlockedExchange64(&Ps4Temp,0);
 +    }
      // Stage 2: the table's own state lives on the engines; they stay up (the chip keeps its power on this console,
      // nothing here would bring them back). Said, so that a later fault can be laid next to it.

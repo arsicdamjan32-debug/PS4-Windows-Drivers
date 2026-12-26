@@ -365,7 +365,7 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
             code=replace(code,'    // Stage 2: the table', """    if (DeviceUid == DISPLAY_ADAPTER_HW_ID) {
         if (State < PowerDeviceD0 || State > PowerDeviceD3) return STATUS_INVALID_PARAMETER;
         InterlockedExchange(&Ps4Power,State);
-        InterlockedExchange(&Ps4Temp,0);
+        InterlockedExchange64(&Ps4Temp,0);
     }
     // Stage 2: the table""")
         if name=='display.c':
@@ -383,7 +383,8 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
     if (status == STATUS_SUCCESS) InterlockedIncrement64(&Ps4Presents);
 """+code[end:]
         if name=='perf_data.c':
-            code=replace(code,'        S->LiverpoolThermalLimits = 1;',"""        if (ReadTemperature) InterlockedExchange(&Ps4Temp,S->TemperatureValid ? S->TemperatureMc/100 : 0);
+            code=replace(code,'        S->LiverpoolThermalLimits = 1;',"""        if (ReadTemperature) InterlockedExchange64(&Ps4Temp,S->TemperatureValid ?
+            ((KeQueryInterruptTime()/10000u)<<16) | (ULONG)(S->TemperatureMc/100) : 0);
         S->LiverpoolThermalLimits = 1;""")
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))

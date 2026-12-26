@@ -20,9 +20,12 @@ typedef int LONG, NTSTATUS;
 typedef long long LONG64;
 typedef struct {void* pPrivateDriverData; unsigned PrivateDriverDataSize; struct { unsigned Value; } Flags; int hContext,hDevice;} DXGKARG_ESCAPE;
 typedef struct {unsigned Started,StopDone,PciId,FullWddm,FramebufferCacheProtect,VramEnabled; unsigned long long VramLength; struct {unsigned Width,Height,Pitch;} Post;} BC250_DEVICE;
+static unsigned long long now;
+#define KeQueryInterruptTime() now
 #include "ps4_metrics.h"
 volatile LONG64 Ps4Presents=0x100000003LL;
-volatile LONG Ps4Power=1,Ps4Temp=680,Ps4Irq=2;
+volatile LONG Ps4Power=1,Ps4Irq=2;
+volatile LONG64 Ps4Temp=680;
 int main(void){
     PS4GPU_QUERY valid={IOCTL_PS4GPU_QUERY,1,64}, q;
     BC250_DEVICE d={1,0,0x99241002,1,1,1,0x180000000ULL,{1920,1080,7680}};
@@ -37,6 +40,7 @@ int main(void){
     e.PrivateDriverDataSize=64;e.Flags.Value=1;assert(Ps4Query(&d,&e)==-2);e.Flags.Value=0;
     d.StopDone=1;assert(Ps4Query(&d,&e)==-5);d.StopDone=0;
     assert(!Ps4Query(&d,&e) && q.Caps==127 && q.Temperature==680 && q.Presents==0x100000003LL && q.VramBytes==d.VramLength);
+    now=50010000; q=valid;assert(!Ps4Query(&d,&e) && !q.Temperature);now=0;
     Ps4Power=4; q=valid;assert(!Ps4Query(&d,&e) && !(q.Caps&PS4GPU_TEMPERATURE) && !q.Temperature);
     puts("PASS ABI v1, 512 bit mutations, 255 invalid lengths, flags, stop, 64-bit fields, D3");
 }

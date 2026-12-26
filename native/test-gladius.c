@@ -145,10 +145,19 @@ int main(void){
         }
         GlConfirmed();assert(record[2]==64);
         GlInvalidate();CopyUpdates(&d,&p);assert(Gl.Moves==64);GlFullFrame();
+        MOVE overlap=move;
+        for(int j=0;j<4;j++){
+            int sx=j==0?512:0,sy=j==1?512:0,dx=j==2?512:0,dy=j==3?512:0;
+            move=(MOVE){{sx,sy},{dx,dy,dx+512,dy+512}};
+            for(int y=0;y<512;y++)memcpy(source+(dy+y)*pitch+dx,screen+(sy+y)*pitch+sx,512*4);
+            ULONG count=submitted;CopyUpdates(&d,&p);
+            assert(submitted==count+1 && Gl.Moves==65u+j && !memcmp(screen,source,sizeof(screen)));
+        }
+        move=overlap;
         timeout=t+1;source[move.DestRect.top*pitch+move.DestRect.left]=123;
         CopyUpdates(&d,&p);assert(!Gl.Running && record[1]==8 && !memcmp(screen,source,sizeof(screen)));
         GlStop(&d);assert(!mapped);GlBegin(&d,bar,0xe000,1);assert(!Gl.Running && !request);GlStop(&d);
     }
-    puts("PASS simulated Gladius SDMA, 128 overlapping moves, padded and packed fills, startup guards, failed readback, both timeout legs, no retry");
+    puts("PASS simulated Gladius SDMA, 8 single-fence disjoint moves, 128 overlapping moves, padded and packed fills, startup guards, failed readback, both timeout legs, no retry");
     return 0;
 }

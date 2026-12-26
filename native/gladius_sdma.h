@@ -228,9 +228,16 @@ BOOLEAN GlMove(BC250_DEVICE* d,const DXGKARG_PRESENT_DISPLAYONLY* present)
                 r.left,r.top,r.right,r.bottom,d->Post.Pitch/4)) return FALSE;
     GlEnter();
     if (Gl.Owner==d && Gl.Running && Gl.Valid) {
-        // Stage before restoring, including for overlapping scrolls. Wait for each leg.
-        n=GlMovePacket(p,&plan,Gl.Mc+GL_SCRATCH,0);ok=GlSubmit(p,n);
-        if (ok) { n=GlMovePacket(p,&plan,Gl.Mc+GL_SCRATCH,1);ok=GlSubmit(p,n); }
+        // GlPlan has already bounded both boxes to this 1920x1080 surface.
+        // Only disjoint boxes can use one existing SDMA copy and one fence.
+        LONG x=present->pMoves[0].SourcePoint.x, y=present->pMoves[0].SourcePoint.y;
+        if (x>=r.right || y>=r.bottom || x+(LONG)plan.Width<=r.left || y+(LONG)plan.Height<=r.top) {
+            n=LvpEmitSdmaCopyRect32(p,plan.Src,plan.Pitch,plan.Dst,plan.Pitch,plan.Width,plan.Height);
+            ok=GlSubmit(p,n);
+        } else {
+            n=GlMovePacket(p,&plan,Gl.Mc+GL_SCRATCH,0);ok=GlSubmit(p,n);
+            if (ok) { n=GlMovePacket(p,&plan,Gl.Mc+GL_SCRATCH,1);ok=GlSubmit(p,n); }
+        }
         GlComplete(ok,TRUE);
     }
     GlLeave();return ok;
