@@ -18,7 +18,7 @@ internal class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
-    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3");}}
+    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4");}}
     public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
     public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.8";}}
     public bool CanInstall3D {get{return Offer3D && Edk && TestMode && SupportedOS && Firmware && !PendingCopy && Hardware.Length!=0;}}
@@ -72,7 +72,7 @@ internal class Device {
         catch(ArgumentOutOfRangeException){}
     }
     public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
-    public bool Current {get{return Bound && Version==(Liverpool?"1.0.9.0":Pro3D?"1.1.0.3":"1.0.0.8");}}
+    public bool Current {get{return Bound && Version==(Liverpool?"1.0.10.0":Pro3D?"1.1.0.4":"1.0.0.8");}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
         StartReport=LastStart=StartFrames=StartVolume="";DesktopConfirmed=FullStart=StartupProblem=false;
@@ -122,8 +122,8 @@ internal class Device {
     public bool Healthy;
     public string StoreStatus="PS4F missing";
     public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4" || Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7")));}}
-    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.7.0" || Version=="1.0.8.0" || Version=="1.0.6.0" || Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
-    public bool OldWddm {get{return OldLiverpool || (Pro3D && Bound && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2"));}}
+    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.9.0" || Version=="1.0.7.0" || Version=="1.0.8.0" || Version=="1.0.6.0" || Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
+    public bool OldWddm {get{return OldLiverpool || (Pro3D && Bound && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3"));}}
     public bool Upgrade {get{return OldDisplay || (OldWddm && Stage=="0");}}
     public bool CancelOldCopy {get{return Bound && Id=="9924" && OldDisplay && (Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7") && PendingCopy;}}
     public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}

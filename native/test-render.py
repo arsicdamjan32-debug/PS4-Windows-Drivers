@@ -6,7 +6,7 @@ pro=root/'Gladius/9924/Render'
 base=root/'ps4gpu'
 text=(pro/'ps4gpu.inf').read_text()
 assert set(re.findall(r'VEN_1002&DEV_(\w{4})',text))=={'9924'}
-assert '1.1.0.3' in text and 'Ps4GpuStage, 0x00010001, 0' in text
+assert '1.1.0.4' in text and 'Ps4GpuStage, 0x00010001, 0' in text
 assert not any(x in text for x in ('d3d12','Wow,','gl32.dll'))
 assert 'DwmForceCpu, 0x00010001, 1' in text
 files=text.split('[Ps4Gpu_Files]')[1].split('[')[0].strip().splitlines()
