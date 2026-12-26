@@ -30,12 +30,12 @@ for f in (family/'licenses').rglob('*'):
     if f.is_file():files['ps4gpu/'+f.relative_to(family).as_posix()]=f
 for f in ['NOTICE','LICENSE.md','THIRD-PARTY.md','telemetry.patch']:
     files['ps4gpu/'+f]=family/f
-for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','render.py','radv.cmd','test-render.py','test-radv.py','test-radv.c','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','ps4gpu_ioctl.h','ps4_metrics.h','test-models.py','test-start.c','test-query.c','test-engine.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
+for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','render.py','radv.cmd','test-render.py','test-radv.py','test-radv.c','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','ps4gpu_ioctl.h','ps4_metrics.h','test-models.py','test-start.c','test-query.c','test-frames.cpp','verify.ps1','test-engine.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
     files['native/'+f]=root/'native'/f
-for f in ['Liverpool.exe','LiverpoolGpu.dll']:files['Panel/'+f]=root/'Panel'/f
+for f in ['Liverpool.exe','LiverpoolGpu.dll','Compact.exe']:files['Panel/'+f]=root/'Panel'/f
 for f in (root/'src').iterdir():
     if f.is_file(): files['src/'+f.name]=f
-files['Build.cmd']=root/'Build.cmd'
+for name in ('Build.cmd','Liverpool.proj','CMakeLists.txt','ENGINEERING.md'): files[name]=root/name
 files['README.md']=root/'ACCELERATION.md'
 files['ACCELERATION.md']=root/'ACCELERATION.md'
 files['PS4-PRO.md']=root/'PS4-PRO.md'

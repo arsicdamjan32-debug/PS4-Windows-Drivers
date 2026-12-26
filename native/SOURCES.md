@@ -1,6 +1,6 @@
 # Local Windows build inputs
 
-## PS4 Pro only edition v0.5.0-pro.1
+## PS4 Pro only edition v0.6.0-pro.1
 
 Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
 
@@ -44,6 +44,28 @@ build/git/cmd/git.exe -C build/mesa-pro/mesa apply ../retail.patch ../../../nati
 - In the LLVM bin directory provide copies of clang-23.exe as clang-cl.exe and ld.lld.exe as lld-link.exe if needed. In mesa/subprojects/packagecache place zlib-1.3.1.tar.gz and zlib_1.3.1-1_patch.zip using the URLs and digests in mesa/subprojects/zlib.wrap. Extract DirectX-Headers v1.619.1 to mesa/subprojects/DirectX-Headers-1.0.
 - The RADV build runs a simulated device test. The same x64 output supplies vulkan_radeon.dll and amdgpu_wddm_radv_d3d11.dll in Gladius/9924/Render. The Pro kernel build uses native/render.py to generate a separate tree in build/pro3d. The changes in gladius3d.patch are incremental to family.patch.
 
+## Build and signing on an x64 development machine
+
+Use the pinned inputs above. Prepare the sibling release, original Fat and Slim user-mode files and the Pro RADV build first. Run these commands in a VS 2022 x64 developer prompt from the source root. Liverpool.proj drives the same Python overlays and WDK/LLVM compiler flags as the manual build below.
+
+~~~bat
+msbuild Liverpool.proj /t:Build
+msbuild Liverpool.proj /t:Check
+cmake -S . -B build/cmake-panel -G "Visual Studio 17 2022" -A x64
+cmake --build build/cmake-panel --config Release --target Panel FrameTest
+build\cmake-panel\Release\FrameTest.exe
+start /wait "" Panel\Liverpool.exe --self-test build\checks.log
+start /wait "" Panel\Compact.exe --self-test
+build\python\python.exe native\kit.py
+build\python\python.exe native\pro-kit.py
+~~~
+
+The CMake step is an alternate panel build and a frame-capture test. For distribution use Build.cmd or the MSBuild Build target. These also compile the Pro-only compact binary. FrameTest opens an off-screen D3D swap chain on the development PC and attempts a temporary ETW session. The panel self-tests are for a development PC without a PS4 GPU. Copy both CMake application files beside the matching kit before testing the full panel there. Catalog payloads only after completing all three kernel builds. Keep the stage-script hashes in Driver.cs synchronized when editing those scripts.
+
+The Check target invokes native/verify.ps1. This stages hash-verified files in fresh build/wdk-* subdirectories, runs InfVerif and builds unsigned catalogs using Inf2Cat /os:10_X64,10_CO_X64,10_NI_X64 /uselocaltime. Default WDK tools version is 10.0.22621.0. Inf2Cat signability is separate from production signing. The installer uses its existing local test certificate and PowerShell catalog workflow. No private keys are in either ZIP.
+
+On a dedicated console test installation only, keep a recovery boot route and any BitLocker recovery key available. In an elevated command prompt inspect bcdedit /enum {current}. If permitted by your boot policy, run bcdedit /set {current} testsigning on and restart. Verify Test Mode in the panel. If boot policy blocks the change, stop. After reverting to a signed working display driver, run bcdedit /set {current} testsigning off and restart. These commands change system trust on that boot entry. The panel never changes boot policy. The test certificate can remain trusted after removal.
+
 ## Acceleration test kit
 
 Use the original supplied release directory as the sibling PS4-Windows-Drivers folder. Keep its original graphics DLLs, manifests, INF, licenses and scripts intact. The new source overlays are generated from the local patched base in build/family/source and build/pro/source. Neither overlay is applied to the shared base. The two .patch files document the resulting changes alongside ps4_model.h, ps4_start.h and gladius_probe.h. Gladius also uses gladius_packets.h for SDMA packet construction and gladius_sdma.h for the optional SDMA0 engine, transfer checks and CPU fallback. The panel requires MSVC Build Tools 2022, Windows SDK and .NET Framework 4.8.
@@ -60,6 +82,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.5.0-test.1.zip.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.6.0-test.1.zip.
 
 The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks both WDDM variants for identical stage sequencing, exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.

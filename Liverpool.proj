@@ -1,0 +1,21 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Keep the pinned upstream compiler flags, imports and firmware policy. -->
+  <Target Name="Drivers">
+    <Exec Command="build\python\python.exe native\build.py --family" />
+    <Exec Command="build\python\python.exe native\build.py --gladius" />
+    <Exec Command="build\python\python.exe native\build.py --pro3d" />
+    <Exec Command="build\python\python.exe native\catalog.py" />
+  </Target>
+  <Target Name="Panel">
+    <Exec Command="Build.cmd" />
+  </Target>
+  <Target Name="Build" DependsOnTargets="Drivers;Panel" />
+  <Target Name="Check">
+    <Exec Command="build\python\python.exe native\test-models.py" />
+    <Exec Command="build\python\python.exe native\test-render.py" />
+    <Exec Command="native\test.cmd" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-stage-plan.ps1" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-signing-plan.ps1" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\verify.ps1" />
+  </Target>
+</Project>
