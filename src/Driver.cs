@@ -14,6 +14,8 @@ internal static class Gpu {
     [DllImport("LiverpoolGpu.dll")] internal static extern void CloseMonitor(IntPtr handle);
     [DllImport("LiverpoolGpu.dll")] internal static extern void Sample(IntPtr handle, out int temp, out int load);
     [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int DrawTest(int host, StringBuilder text);
+    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int PresentTest(int host, StringBuilder text);
+    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int VulkanTest(int host, StringBuilder text);
     [DllImport("kernel32.dll")] internal static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
     internal static string Digest(string path) {
         using(var f=File.OpenRead(path)) using(var hash=SHA256.Create())
@@ -30,8 +32,8 @@ internal static class Gpu {
     internal static string StageScript() {
         string pkg=Package();
         string cmd=Path.Combine(pkg,"set-stage.cmd");
-        string scriptHash=Device.ProOnly?"736A49F401223249D564DE0E2F5A68E3A7E06A45D250C9D70D6C5D94969C24D6":
-            "C00C0FFDCC7ADE07E05748E5A588FA8D38A9B59DC5A6AB9A7CCC5C898299ABC4";
+        string scriptHash=Device.ProOnly?"F0CAADD59D1806004E5A956B696A779CC984733EBA195719564407F81A37D324":
+            "390471765025647E99A04D3FF05CC084ED948C4F4EA210CDC8EF0619180913A0";
         if(Digest(cmd)!="6A33128DAA904EB88D4C642BA31C5DC78E04115D868E6742D3204DA7F96B6B3B" ||
            Digest(Path.Combine(pkg,"set-stage.ps1"))!=scriptHash)
             throw new IOException("The stage scripts differ from the matching driver kit. Check the source before running them.");
@@ -57,6 +59,15 @@ public class Game {
         if(Priority<0 || Priority>2 || (Arguments??"").Length>2048 || (Arguments??"").Contains("\0"))throw new InvalidDataException("Invalid game launch options.");
         if(String.IsNullOrEmpty(Exe) || !Path.IsPathRooted(Exe) || !String.Equals(Path.GetExtension(Exe),".exe",StringComparison.OrdinalIgnoreCase) || Options==null || Options.Length!=Names.Length) throw new InvalidDataException("Invalid game profile.");
         for(int i=0;i<Options.Length;i++) if(Options[i]<0 || Options[i]>=Values[i].Length)throw new InvalidDataException("Invalid profile value.");
+    }
+    // One-shot comparison. Ignore saved arguments and per-process driver
+    // overrides without modifying the game, profile or parent environment.
+    public ProcessStartInfo CleanLaunch(){
+        var info=new Game{Exe=Exe}.LaunchInfo();
+        foreach(string name in Names)info.EnvironmentVariables.Remove("AMDGPU_WDDM_"+name);
+        info.EnvironmentVariables.Remove("LIBGL_ALWAYS_SOFTWARE");
+        info.EnvironmentVariables.Remove("PS4_GL_GDI");
+        return info;
     }
     public ProcessStartInfo LaunchInfo(int[] defaults=null){
         Validate();
