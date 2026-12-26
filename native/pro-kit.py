@@ -34,6 +34,7 @@ def package():
         for name in base.namelist():
             if name.startswith('ps4gpu/licenses/') or name in (
                 'Panel/LiverpoolGpu.dll', 'ps4gpu/set-stage.cmd', 'THIRD-PARTY.md',
+                'native/SOURCES.md', 'native/gladius-gl.patch', 'native/gladius-radv.patch',
                 'ps4gpu/NOTICE.txt', 'ps4gpu/NOTICE', 'ps4gpu/LICENSE.md', 'ps4gpu/THIRD-PARTY.md'):
                 files[name] = base.read(name)
         files['ps4gpu/set-stage.ps1'] = pro_stage(base.read('ps4gpu/set-stage.ps1'))

@@ -1,0 +1,8 @@
+Liverpool v0.8 Pro graphics and optional software OpenGL
+
+Mesa OpenGL (RadeonSI and softpipe) uses 111d2238eb769932759cdaa30bd2829f10f076d5.
+Mesa RADV for Pro uses d965c98c4d81e6a31d9b2aa25e5322b278637e85.
+Both are based on https://github.com/NarYuki/mesa-amdgpu-wddm
+See licenses/, DirectX-Headers.txt and zlib-1.3.1.txt for license texts.
+For exact patches, pinned inputs and build instructions see the matching source tree
+https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/tree/v0.8.0-test.1/native

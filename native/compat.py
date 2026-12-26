@@ -22,6 +22,11 @@ files = {
 for name in ('NOTICE', 'NOTICE.txt', 'LICENSE.md', 'THIRD-PARTY.md', 'licenses/Mesa-license.rst',
              'licenses/SOURCES.txt', 'licenses/amdgpu-wddm-THIRD-PARTY.md'):
     files[name] = root/'ps4gpu'/name
+for name in ('test-gl.py', 'test-radv.py', 'test-radv.c', 'test-radv.cpp'):
+    files['sources/'+name] = root/'native'/name
+for path in (root/'ps4gpu/licenses/mesa').rglob('*'):
+    if path.is_file():
+        files[path.relative_to(root/'ps4gpu').as_posix()] = path
 if files['ps4gpu_gl.dll'].read_bytes() != (root/'Gladius/9924/Render/ps4gpu_gl.dll').read_bytes():
     raise ValueError('Rebuild the matching Pro package first')
 
