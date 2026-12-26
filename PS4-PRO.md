@@ -17,7 +17,7 @@ The experimental driver targets 64-bit Direct3D 11 via DXVK and RADV, and Vulkan
 
 1. Cancel any pending 2D test. Check that the panel reports valid Gladius PS4F headers for all eight images. If **Install 3D test** is unavailable, check the panel message and keep your working driver.
 2. **Install 3D test** replaces the active display driver. After installation, restart and confirm a stable **Stage 0** desktop on ps4gpu 1.1.0.0 for two minutes. Save a report before proceeding.
-3. Save work, choose **Stage 8** and check the command succeeded. Restart once, wait at least one minute, then **Refresh** and **Save report**. Check the current startup time and look for **Paging passed**. If the step failed, is incomplete or the driver fell back, stop, choose **Stage 0** and restart.
+3. Save work, choose **Stage 8** and check the command succeeded. Restart once, wait at least one minute, then **Refresh** and **Save report**. On the first restart, display-only mode is expected. This queues full WDDM for the next driver load. Wait for a stable desktop and a current desktop confirmation. The paging test runs during the second start. If startup fails or the display is unstable, stop, choose **Stage 0** and restart. Use recovery if needed.
 4. After a successful first start, restart again and wait another minute. Select **Draw test**. Look for successful 720p shader readback via DXVK and RADV. **Save report** before refreshing. Remove personal information before sharing reports.
 
 ## Recovery
