@@ -54,6 +54,11 @@ internal static class Checks {
         string detail=Dashboard.FaultDetail(fault,"geometrydash.exe");
         check(detail.Contains("ps4gpu_gl.dll") && detail.Contains("0xC0000005") && !detail.Contains("private"),"Selected game event and redaction");
         check(Dashboard.FaultDetail(fault,"other.exe")=="" && !Dashboard.FaultDetail(fault.Replace("ps4gpu_gl.dll","private/module.dll"),"GeometryDash.exe").Contains("private"),"Reject unrelated events and paths");
+        string filtered=fault.Replace("<Event>","<Event><System><Provider Name='Application Error'/><EventID>1000</EventID><TimeCreated SystemTime='2026-12-26T12:00:05Z'/></System>").Replace("</EventData>","<Data Name='ModuleVersion'>1.2.3.4</Data><Data Name='FaultingOffset'>000000000000babe</Data><Data Name='ProcessId'>0x2a</Data></EventData>");
+        DateTime started=new DateTime(2026,12,26,12,0,0,DateTimeKind.Utc);
+        check(Dashboard.FaultDetail(filtered,"GeometryDash.exe",42,started).Contains("0xBABE"),"Crash offset for this launch");
+        check(Dashboard.FaultDetail(filtered,"GeometryDash.exe",41,started)=="" && Dashboard.FaultDetail(filtered,"GeometryDash.exe",42,started.AddSeconds(8))=="","Reject wrong process and earlier event");
+        check(Device.Registration(null,"ps4gpu_gl.dll")=="no registration" && Device.Registration(new[]{@"D:\other\ps4gpu_gl.dll"},"ps4gpu_gl.dll")=="unexpected location","Check registration without loading files");
         string recordPath=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(output)),"ps4-start.bin");
         if(File.Exists(recordPath)){
             var proDevice=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");
@@ -181,6 +186,13 @@ internal static class Checks {
                 Word(step,8,11);Word(step,12,-1);unit.ReadEngine(step);check(unit.EngineReport.Contains("Display timing") && unit.StageAdvice.Contains("Stage 0"),"Timing rejection "+did);
                 Word(step,8,9);Word(step,12,0);unit.ReadEngine(step);unit.ReadStart(StartRecord(did,0));
                 check(unit.Queued && unit.StageAdvice.Contains("restart once more"),"First boot queued "+did);
+                unit.ObserveArm(42,42,null,null,0);
+                check(unit.MayQueue && !unit.CanRequest8,"Confirmed and matched request "+did);
+                unit.ObserveArm(42,43,null,null,0);check(!unit.MayQueue && !unit.StageAdvice.Contains("restart once more"),"Reject stale request "+did);
+                unit.ObserveArm(42,42,263,42,0);check(!unit.MayQueue && unit.StageAdvice.Contains("Stage 0"),"Respect crash guard "+did);
+                unit.ObserveArm(42,42,null,null,1);check(!unit.MayQueue,"Require durable start confirmation "+did);
+                unit.ObserveArm(42,42,null,null,0);
+                unit.StartUtc=DateTime.MinValue;check(!unit.MayQueue && !unit.StageAdvice.Contains("restart once more"),"Ignore stale stored records "+did);
                 var early=StartRecord(did,0);Word(early,8,2);unit.ReadStart(early);
                 check(unit.StageAdvice.Contains("Wait for desktop"),"Require desktop confirmation "+did);
                 Word(step,8,8);unit.ReadEngine(step);unit.ReadStart(StartRecord(did,8));
@@ -264,10 +276,12 @@ internal static class Checks {
             check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
             pro.Service="ps4gpu";pro.Version="1.1.0.4";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
             form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
-            check(Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Pro WDDM stage selection");
+            check(Has(form,"Stage 8") && !Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Avoid replacing an active Stage 8 request");
+            check(pro.BootStatus(1,0).StartsWith("Live display only") && pro.BootStatus(7,1).StartsWith("Live WDDM Stage 8"),"Prefer live driver state to the requested stage");
             string[] pages={"","Game profiles","Global Gaming Experience","Performance","Fan response","Driver health","Display","Graphics tests"};
             for(int n=1;n<pages.Length;n++){
                 form.SelectPage(n);Capture(form,bmp,output+"."+n+".png");check(Has(form,pages[n]),"Dashboard "+pages[n]);
+                if(n==2)form.CheckProfileControls(check);
                 if(n==4)check(Has(form,"Apply tuning") && !Has(form,"Apply tuning",true),"No unverified writes");
             }
             form.ExportReport(output+".zip","fixture");
@@ -280,7 +294,14 @@ internal static class Checks {
             form.RememberDraw(pro,"late result");check(form.DrawRecord=="","Discard late result for removed device");
             form.Hide();
         }
+        using(var compact=new Dashboard(true,true))using(var image=new Bitmap(compact.ClientSize.Width,compact.ClientSize.Height)){
+            compact.StartPosition=FormStartPosition.Manual;compact.Location=new Point(-10000,-10000);compact.ShowInTaskbar=false;compact.Opacity=0;compact.Show();
+            compact.SelectPage(2);Capture(compact,image,output+".compact.png");compact.CheckProfileControls(check);
+            compact.SelectPage(7);check(Has(compact,"CPU OpenGL") && Has(compact,"Startup details"),"Small-screen diagnostic actions");compact.Hide();
+        }
         check(true,"Pro UI fixture render");
+        string cpuGl=GlProbe.RunChild("gl-soft");check(cpuGl.StartsWith("Passed") && cpuGl.Contains("softpipe"),cpuGl);
+        string adapters=GlProbe.RunChild("inventory");check(adapters.StartsWith("Failed") && adapters.Contains("DXGI"),adapters);
         string gl=GlProbe.RunChild();check(gl.Contains("Pixel readback and swap calls passed") && gl.Contains("OpenGL x64"),gl);
         foreach(var probe in new[]{"vk-host","dx-host","warp"}){
             string value=GlProbe.RunChild(probe);check(value.StartsWith("Passed"),probe+"   "+value);

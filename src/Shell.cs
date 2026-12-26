@@ -20,9 +20,9 @@ partial class Dashboard {
         var p=new Panel{BackColor=panel,Bounds=new Rectangle(x,y,w,h)};parent.Controls.Add(p);return p;
     }
     void Art(object sender,PaintEventArgs e){
-        var p=(Panel)sender;var g=e.Graphics;int w=p.Width,h=p.Height;
+        var p=(Panel)sender;var g=e.Graphics;int w=960,h=178;g.ScaleTransform(contentScale,contentScale);
         g.SmoothingMode=SmoothingMode.AntiAlias;
-        using(var f=new LinearGradientBrush(p.ClientRectangle,Color.FromArgb(33,33,38),Color.FromArgb(80,13,26),0f))g.FillRectangle(f,p.ClientRectangle);
+        using(var f=new LinearGradientBrush(new Rectangle(0,0,w,h),Color.FromArgb(33,33,38),Color.FromArgb(80,13,26),0f))g.FillRectangle(f,0,0,w,h);
         for(int n=0;n<28;n++){
             int x=w-407+n*13;
             using(var pen=new Pen(Color.FromArgb(28+n*7,255,35,63),n%6==0?6:1))g.DrawBezier(pen,x,h+12,x+76,h-95,x+130,h-22,x+224,-12);
@@ -34,13 +34,13 @@ partial class Dashboard {
         }
     }
     void BuildShell(){
-        AutoScroll=true;DoubleBuffered=true;
+        AutoScroll=false;DoubleBuffered=true;
         Navigation();
         var home=pages[0];var hero=Card(home,0,0,960,178);hero.Paint+=Art;
         headlineTag=Caption(hero,"",22,14,295,20,9,red,true);
         homeMode=Caption(hero,"",325,14,380,20,9,white,true);homeMode.BackColor=Color.Transparent;
         headline=Caption(hero,"",19,34,610,44,21,white,true);
-        status=Caption(hero,"",22,78,603,31,10,white);
+        status=Caption(hero,"",22,78,703,31,10,white);
         foreach(var label in new[]{headlineTag,headline,status})label.BackColor=Color.Transparent;
         install=ActionButton(hero,"Install driver",22,121,148,InstallDriver,true);
         test=ActionButton(hero,"Draw test",181,121,110,Draw);
@@ -73,11 +73,11 @@ partial class Dashboard {
             int j=i;recent[i]=Caption(quick,"",17,49+54*i,455,46,10,white);
             play[i]=ActionButton(quick,"Launch",500,55+54*i,119,delegate{StartGame(shortcuts[j]);});
         }
-        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();
+        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();SizePages();
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.0    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.1    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
         adapterName.Text=dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
         modeLabel.Text=DisplayMode();homeMode.Text=modeLabel.Text.Replace("Primary     /     ","");health.Text=HealthText();UpdateRecent();
     }
@@ -96,7 +96,7 @@ partial class Dashboard {
         Caption(p,"42EDK II   /   REFERENCE CURVE",23,63,450,22,9,red,true);
         var plot=Card(p,22,102,572,292);
         plot.Paint+=delegate(object sender,PaintEventArgs e){
-            var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+            var g=e.Graphics;g.ScaleTransform(contentScale,contentScale);g.SmoothingMode=SmoothingMode.AntiAlias;
             int[] temps={50,60,70,75,80},levels={0,15,40,70,100};var pts=new Point[5];
             using(var grid=new Pen(control))using(var line=new Pen(red,3))using(var fill=new LinearGradientBrush(plot.ClientRectangle,Color.FromArgb(130,hot),Color.FromArgb(5,hot),90f)){
                 for(int i=0;i<5;i++){

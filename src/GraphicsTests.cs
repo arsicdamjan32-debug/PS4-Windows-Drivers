@@ -4,55 +4,87 @@ using System.Windows.Forms;
 using System.Threading.Tasks;
 
 partial class Dashboard {
-    static readonly string[] apiNames={"OpenGL","Vulkan","Direct3D 11","D3D11 WARP"};
-    static readonly string[] apiCodes={"gl","vk","dx","warp"};
-    readonly string[] outcomes=new string[4];
-    readonly Label[] apiResults=new Label[4];
-    readonly Button[] testButtons=new Button[5];
-    Label gameOutcome;
+    static readonly string[] apiNames={"OpenGL","Vulkan","Direct3D 11","D3D11 WARP","CPU OpenGL"};
+    static readonly string[] apiCodes={"gl","vk","dx","warp","gl-soft"};
+    readonly string[] outcomes=new string[apiNames.Length];
+    readonly Label[] apiResults=new Label[apiNames.Length];
+    readonly Button[] testButtons=new Button[apiNames.Length+1];
+    Label gameOutcome,bootLabel;
+    string inventory="";
     bool probing;
     int deviceGeneration;
     void ClearTests(){
-        deviceGeneration++;
+        deviceGeneration++;inventory="";
         for(int i=0;i<outcomes.Length;i++){outcomes[i]=null;apiResults[i].Text="Not tested";apiResults[i].ForeColor=muted;}
     }
+    void UpdateBootLabels(){
+        string current=dev.BootStatus(live.Caps,live.Power);
+        bootLabel.Text=current;
+        if(dev.Wddm && dev.Bound){
+            status.Text="1002:"+dev.Id+"    /    "+current;
+            if(dev.Stage=="8" && (live.Caps&1)!=0 && (live.Caps&4)==0 && dev.FullStart)
+                result.Text="Live driver reports display only despite an earlier Stage 8 start. Save a report before retrying.";
+        }
+    }
     void UpdateTestSummary(){
-        gameOutcome.Text=lastGame==""?"No game started this session. Use Games > Clean launch to test without your saved options.":lastGame;
+        gameOutcome.Text=lastGame==""?"Use Games > Check game for recent errors or Clean launch to skip saved options.":lastGame;
+    }
+    void Details(string title,string text){
+        using(var dialog=new Form{Text=title,ClientSize=new Size(660,310),BackColor=bg,StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
+            dialog.Controls.Add(new TextBox{Text=text.Replace("\r\n","\n").Replace("\n",Environment.NewLine),Bounds=new Rectangle(16,16,628,226),ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,Font=new Font("Segoe UI",10),ForeColor=white,BackColor=panel,BorderStyle=BorderStyle.None});
+            dialog.CancelButton=ActionButton(dialog,"Close",518,257,123,delegate{dialog.Close();},true);
+            dialog.ShowDialog(this);
+        }
     }
     void BuildTests(){
         var p=pages[7];
-        Caption(p,"Graphics tests",0,0,300,44,16,white,true);
-        testButtons[4]=ActionButton(p,"Run all tests",631,5,153,delegate{Probe(4);},true);
-        ActionButton(p,"Save report",796,5,164,Report);
-        Caption(p,"64-bit tests run in separate processes. Only a PS4 hardware result indicates acceleration. WARP uses the CPU.",1,45,954,25,9,muted);
-        string[] details={"GLSL draw and swap","Buffer readback","Windowed presentation","Software comparison"};
+        Caption(p,"Graphics tests",0,0,300,42,16,white,true);
+        ActionButton(p,"Startup details",472,4,146,delegate{Details("Startup details",bootLabel.Text+"\n\n"+dev.StageAdvice+"\n"+dev.StageState+"\n"+dev.StartReport+"\n"+dev.EngineReport+"\n"+dev.Components+"\n\n"+inventory);});
+        testButtons[apiNames.Length]=ActionButton(p,"Run all tests",631,4,153,delegate{Probe(-1);},true);
+        ActionButton(p,"Save report",796,4,164,Report);
+        bootLabel=Caption(p,"",1,41,954,25,10,white);
+        Caption(p,"Select a result for details. These x64 tests run separately. WARP and CPU OpenGL use software rendering.",1,65,954,22,9,muted);
+        string[] details={"Installed WGL / GLSL","GPU buffer readback","PS4 presentation","CPU comparison","Bundled softpipe"};
         for(int i=0;i<apiNames.Length;i++){
             int id=i;
-            var line=Card(p,0,82+87*i,960,79);
-            var title=Card(line,0,0,187,79);title.BackColor=raised;
-            Caption(title,apiNames[i],14,9,168,30,11,white,true);
-            Caption(title,details[i],14,38,171,29,9,muted);
-            apiResults[i]=Caption(line,"",201,3,635,73,9,muted);
-            testButtons[i]=ActionButton(line,"Run",848,22,95,delegate{Probe(id);});
+            var line=Card(p,0,92+69*i,960,63);
+            var title=Card(line,0,0,166,63);title.BackColor=raised;
+            Caption(title,apiNames[i],12,5,151,26,11,white,true);
+            Caption(title,details[i],12,30,151,26,9,muted);
+            var l=apiResults[i]=Caption(line,"",179,1,654,60,9,muted);
+            l.Cursor=Cursors.Hand;l.Click+=delegate{Details(apiNames[id],outcomes[id]??l.Text);};
+            testButtons[i]=ActionButton(line,"Run",848,15,95,delegate{Probe(id);});
         }
-        var summary=Card(p,0,434,960,100);
-        Caption(summary,"Last launch",14,5,450,27,10,white,true);
-        gameOutcome=Caption(summary,"",14,30,926,66,9,muted);
+        var summary=Card(p,0,439,960,95);
+        Caption(summary,"Last launch",14,2,450,26,10,white,true);
+        gameOutcome=Caption(summary,"",14,28,926,64,9,muted);
+        gameOutcome.Cursor=Cursors.Hand;gameOutcome.Click+=delegate{Details("Last launch",gameOutcome.Text);};
         UpdateTestSummary();
+    }
+    static async Task<string> RunDiagnostic(string command){
+        try{return await Task.Run(()=>GlProbe.RunChild(command));}
+        catch(Exception ex){return "Probe unavailable ("+ex.GetType().Name+")";}
     }
     async void Probe(int target){
         if(active!=null || probing || drawing || installing){notice.Text="Finish the game, installation or current test first.";return;}
+        try{RefreshDevice();}catch(Exception e){Error(e);return;}
         int generation=deviceGeneration;
-        probing=true;LaunchState();
+        probing=true;LaunchState();arm.Enabled=reset.Enabled=false;
         foreach(var b in testButtons)b.Enabled=false;
         try{
+            if(target<0){
+                for(int n=0;n<outcomes.Length;n++){outcomes[n]=null;apiResults[n].Text="Waiting";apiResults[n].ForeColor=muted;}
+                notice.Text="Reading DXGI and kernel adapter state...";
+                string value=await RunDiagnostic("inventory");
+                if(IsDisposed || Disposing || generation!=deviceGeneration)return;
+                inventory=value;
+                if(inventory.StartsWith("Timeout")){notice.Text="Adapter query timed out. Save a report before retrying.";return;}
+            }
             for(int i=0;i<apiNames.Length;i++){
-                if(target!=4 && target!=i)continue;
+                if(target>=0 && target!=i)continue;
                 notice.Text="Testing "+apiNames[i]+" in a separate process...";
                 apiResults[i].Text="Running...";apiResults[i].ForeColor=white;
-                string command=apiCodes[i],value;
-                try{value=await Task.Run(()=>GlProbe.RunChild(command));}
-                catch(Exception ex){value="Probe unavailable ("+ex.GetType().Name+")";}
+                string value=await RunDiagnostic(apiCodes[i]);
                 if(IsDisposed || Disposing || generation!=deviceGeneration)return;
                 outcomes[i]=DateTime.UtcNow.ToString("u")+"    "+value;
                 apiResults[i].Text=value;
@@ -63,9 +95,13 @@ partial class Dashboard {
                 }
             }
             notice.Text="Tests finished. Save report includes results, game exit details and driver health.";
-        }finally{
+        }catch(Exception e){if(!IsDisposed)Error(e);}finally{
             probing=false;
-            if(!IsDisposed && !Disposing){foreach(var b in testButtons)b.Enabled=true;LaunchState();}
+            if(!IsDisposed && !Disposing){
+                foreach(var b in testButtons)b.Enabled=true;
+                foreach(var label in apiResults)if(label.Text=="Waiting")label.Text="Skipped";
+                LaunchState();arm.Enabled=dev.CanRequest8;reset.Enabled=dev.CanRender;
+            }
         }
     }
 }

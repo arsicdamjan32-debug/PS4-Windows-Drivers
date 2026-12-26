@@ -55,9 +55,9 @@ partial class Dashboard:Form {
             TextRenderer.DrawText(e.Graphics,label,m.Font,e.Bounds,m.Enabled?white:muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix);
         };p.Controls.Add(m);
     }
-    public Dashboard(bool preview=false){
-        Text=Device.ProOnly?"Liverpool   /   PS4 Pro only":"Liverpool   /   PS4 Graphics";BackColor=bg;ForeColor=white;ClientSize=new Size(1000,660);
-        StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
+    public Dashboard(bool preview=false,bool compactPreview=false){
+        Text=Device.ProOnly?"Liverpool   /   PS4 Pro only":"Liverpool   /   PS4 Graphics";BackColor=bg;ForeColor=white;FitWindow(preview && compactPreview);
+        StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.None;
         AutoScaleMode=AutoScaleMode.None;Font=new Font("Segoe UI",9);
         entries=preview?new List<Game>():Game.Load(db);
         this.preview=preview;
@@ -76,8 +76,8 @@ partial class Dashboard:Form {
         DisplayDevice(Device.Scan());
     }
     internal void DisplayDevice(Device detected){
-        if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service)
-            {lastDraw=lastGame="";ClearTests();ClearSamples();}
+        if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service || dev.Stage!=detected.Stage || dev.StartUtc!=detected.StartUtc)
+            {lastDraw="";ClearTests();ClearSamples();}
         dev=detected;purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
         run.Visible=clean.Visible=!dev.Excluded;
@@ -95,12 +95,12 @@ partial class Dashboard:Form {
         if(!preview && dev.Bound && dev.Edk && !dev.Excluded)monitor=Gpu.OpenMonitor(0);
         if(!pro && !dev.Wddm)notice.Text="Connect a supported console to enable driver actions.";
         UpdateHome();
-        arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=!drawing && dev.CanRender && monitor!=IntPtr.Zero;
+        arm.Enabled=dev.CanRequest8;reset.Enabled=dev.CanRender;test.Enabled=!drawing && dev.CanRender;
         LaunchState();
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
-        Poll();
+        Poll();UpdateBootLabels();
     }
     async void QueueCopy(){
         bool enable=!dev.PendingCopy;copyTest.Enabled=false;
@@ -140,7 +140,7 @@ partial class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.8.0-pro.1 PS4 Pro only    ":"Liverpool v0.8.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.8.1-pro.1 PS4 Pro only    ":"Liverpool v0.8.1-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
@@ -150,7 +150,14 @@ partial class Dashboard:Form {
             if(dev.Id=="9924" && !dev.Pro3D)report.AppendLine("Gladius copy test pending    "+dev.PendingCopy+Environment.NewLine+"Last SDMA record    "+(dev.CopyReport==""?"unavailable":dev.CopyReport));
             if(dev.Id=="9924" && !dev.Pro3D)report.AppendLine(dev.ProReport==""?"Gladius probe unavailable":dev.ProReport);
             report.AppendLine("Published INF   "+dev.Inf);
-            if(dev.Wddm)report.AppendLine("DXGI 1002:"+dev.Id+"   "+(monitor!=IntPtr.Zero?"available":"unavailable"));
+            report.AppendLine(dev.BootStatus(live.Caps,live.Power));
+            if(dev.Wddm){
+                report.AppendLine(dev.StageState);report.AppendLine(dev.Components);
+                report.AppendLine("From this boot    startup="+dev.CurrentStart+"    engine="+dev.CurrentEngine);
+                report.AppendLine("Stage advice    "+dev.StageAdvice);
+            }
+            report.AppendLine("System32 Vulkan loader file    "+(File.Exists(Path.Combine(Environment.SystemDirectory,"vulkan-1.dll"))?"present":"absent or inaccessible"));
+            if(inventory!="")report.AppendLine("Adapter inventory    "+inventory);
             report.AppendLine(result.Text);
             if(lastDraw!="")report.AppendLine("Last draw test this session    "+lastDraw);
             if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
@@ -208,12 +215,14 @@ partial class Dashboard:Form {
         StartGame(Selected);
     }
     void Stage(int n){
-        var now=Device.Scan();if(!now.CanRender || now.Id!=dev.Id || (n==8 && !now.CanArm))throw new InvalidOperationException("Check the PS4 device, driver and firmware.");
+        if(active!=null || installing || drawing || probing){notice.Text="Finish the game, installation or test first.";return;}
+        var now=Device.Scan();if(!now.CanRender || now.Id!=dev.Id || (n==8 && !now.CanRequest8))throw new InvalidOperationException("Check the PS4 device, driver and firmware.");
         var cmd=Gpu.StageScript();
         string question=n==8?"Request full acceleration? This experimental mode can hang or lose video. Save work first. Allow the desktop to run for 60 seconds on each boot. Restart twice, then run the draw test.":"Return to display only? Restart once after the command finishes.";
         if(MessageBox.Show(this,question,"Change requested stage",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         using(var p=Process.Start(new ProcessStartInfo(cmd,n.ToString()){WorkingDirectory=Path.GetDirectoryName(cmd),UseShellExecute=true,Verb="runas"})){}
-        result.Text="Check the stage command window for errors before restarting. Nothing restarts automatically.";
+        arm.Enabled=false;
+        result.Text="Check the command window for errors, then refresh. A request only takes effect after restart.";
     }
     async void Draw(){
         if(drawing || probing || installing || active!=null || !dev.CanRender)return;
@@ -224,10 +233,10 @@ partial class Dashboard:Form {
             if(IsDisposed || Disposing)return;
             RememberDraw(source,msg);
             if(lastDraw!=""){result.Text=msg;result.ForeColor=msg.StartsWith("Passed")?mint:Color.Salmon;}
-        }catch(Exception e){if(!IsDisposed)Error(e);}finally{drawing=false;if(!IsDisposed){LaunchState();test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;}}
+        }catch(Exception e){if(!IsDisposed)Error(e);}finally{drawing=false;if(!IsDisposed){LaunchState();test.Enabled=dev.CanRender;}}
     }
     protected override void Dispose(bool disposing){
-        if(disposing){StopTools();timer.Dispose();if(monitor!=IntPtr.Zero){Gpu.CloseMonitor(monitor);monitor=IntPtr.Zero;}}
+        if(disposing){tips.Dispose();StopTools();timer.Dispose();if(monitor!=IntPtr.Zero){Gpu.CloseMonitor(monitor);monitor=IntPtr.Zero;}}
         base.Dispose(disposing);
     }
 }

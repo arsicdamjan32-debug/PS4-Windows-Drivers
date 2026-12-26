@@ -95,7 +95,9 @@ partial class Dashboard {
     void SampleMetrics(int load,int temp,int cpu){
         var mem=new Memory{Length=64};ram=GlobalMemoryStatusEx(ref mem)?(int)mem.Load:-1;
         ReadExtras(monitor,out gpuClock,out memClock,out vram);
+        uint previousCaps=live.Caps,previousPower=live.Power;
         Snapshot q;live=dev.Current && monitor!=IntPtr.Zero && ReadSnapshot(monitor,out q)!=0?q:new Snapshot();
+        if(previousCaps!=live.Caps || previousPower!=live.Power)UpdateBootLabels();
         if((live.Caps&2)!=0 && live.Power!=1){temp=load=gpuClock=memClock=vram=-1;}
         bool display=dev.Id=="9924" && !dev.Pro3D;
         string temperature=temp<0?"—":(temp/10.0).ToString("0.0")+" °C";

@@ -35,7 +35,7 @@ partial class Dashboard {
     void SelectProfile(){
         changing=true;
         int index=global.SelectedIndex;
-        for(int n=0;n<6;n++){defaults[n].SelectedIndex=profiles[index][n];defaults[n].Enabled=index==4;}
+        for(int n=0;n<6;n++){defaults[n].SelectedIndex=profiles[index][n];defaults[n].Enabled=true;}
         changing=false;UpdateTiles();SaveProfile();
     }
     void SaveProfile(){
@@ -182,7 +182,7 @@ partial class Dashboard {
             case 0xc0000409: hint="Application stopped unexpectedly. Save a report for the faulting module.";break;
             case 0xc0000142: hint="DLL initialization failed.";break;
             case 0xc000001d: hint="Illegal instruction. Check CPU requirements.";break;
-            case 0xc0000005: hint="Access violation. Check the faulting module in Event Viewer.";break;
+            case 0xc0000005: hint="Access violation. See Graphics tests for the faulting module.";break;
             case 0: hint=seconds<10?"Early exit or launcher handoff. Check Graphics tests and game logs.":"Process ended normally.";break;
             default: hint="Check the game log and System > Graphics tests.";break;
         }
@@ -217,7 +217,7 @@ partial class Dashboard {
                 d.Controls.Add(output);
                 Caption(d,"Only common direct imports are checked. Files may load from other folders. Verify missing files from the original game or official runtime installer.",18,235,617,49,9,muted);
                 Caption(d,"OpenGL comparison",18,291,612,26,11,white,true);
-                Caption(d,supported?"Try a clean launch with GDI presentation or CPU rendering. These options affect this launch only and require the game to use the installed Pro OpenGL driver.":"Comparison launches require an x64 game and the current Pro WDDM driver. The separate x64 software kit can test CPU OpenGL without that driver.",18,319,614,65,9,muted);
+                Caption(d,supported?"Try a clean launch with GDI presentation or CPU rendering. These options affect this launch only and require the game to use the installed Pro OpenGL driver.":"Comparison launches require an x64 game and the current Pro WDDM driver. Use Graphics tests > CPU OpenGL to check the bundled software renderer.",18,319,614,65,9,muted);
                 ActionButton(d,"GDI presentation",20,395,177,delegate{choice=1;d.Close();}).Enabled=supported;
                 ActionButton(d,"CPU OpenGL",207,395,164,delegate{choice=2;d.Close();}).Enabled=supported;
                 d.CancelButton=ActionButton(d,"Close",493,395,137,delegate{d.Close();},true);
@@ -227,6 +227,22 @@ partial class Dashboard {
         }catch(Exception ex){if(!IsDisposed)Error(ex);}finally{if(!IsDisposed)checkGame.Enabled=Selected!=null;}
     }
     bool plain;
+    int launchSerial;
+    DateTime launchedUtc;
+    async void MatchCrash(int serial,string name,int pid,DateTime startUtc){
+        // WER often writes Event 1000 just after process exit. Never attribute
+        // an older crash with the same executable name to this launch.
+        for(int attempt=0;attempt<3;attempt++){
+            if(attempt!=0)await Task.Delay(1000*attempt);
+            if(serial!=launchSerial || IsDisposed || Disposing)return;
+            string fault=await Task.Run(()=>RecentGameFault(name,pid,startUtc));
+            if(serial!=launchSerial || IsDisposed || Disposing)return;
+            if(fault.Length==0)continue;
+            lastGame+="    "+fault;UpdateTestSummary();
+            notice.Text=fault;return;
+        }
+        lastGame+="    No matching crash event available for this launch.";UpdateTestSummary();
+    }
     void StartGame(Game g,bool unmodified=false,int comparison=0){
         if(g==null || !Available)return;
         var current=Device.Scan();if(!LaunchDevice(current) || current.Instance!=dev.Instance || current.Version!=dev.Version || current.Service!=dev.Service){RefreshDevice();return;}
@@ -243,12 +259,15 @@ partial class Dashboard {
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
         string prompt=unmodified?"Start without saved arguments, profile or capture?":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-        plain=unmodified;
+        plain=unmodified;launchSerial++;
         lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType+(comparison==1?"    GL GDI":comparison==2?"    GL CPU":plain?"    clean":"    profiled")+"    local graphics files    "+LocalGraphics(g.Exe);
+        UpdateTestSummary();
         if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
         try{
+            launchedUtc=DateTime.UtcNow;
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");
+            try{launchedUtc=active.StartTime.ToUniversalTime();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         }catch(Exception ex){
             var win=ex as System.ComponentModel.Win32Exception;
             lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
@@ -272,6 +291,7 @@ partial class Dashboard {
         int code=exited?active.ExitCode:0;
         string detail=exited?ExitDetail(code,elapsed.Elapsed.TotalSeconds):"Panel closed while running.";
         lastGame+="    "+detail;
+        if(exited && code!=0 && toolsStarted)MatchCrash(launchSerial,Path.GetFileName(playing.Exe),active.Id,launchedUtc);
         active.Dispose();active=null;playing=null;
         // A handled child failure is different from an interrupted panel or OS session.
         if(!plain)File.Delete(pending);
