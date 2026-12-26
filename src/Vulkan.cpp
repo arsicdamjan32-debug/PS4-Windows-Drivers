@@ -145,7 +145,7 @@ struct VulkanProbe {
         }
         wchar_t detail[512]{};
         int passed=probe(host,detail);
-        swprintf_s(msg,512,L"Panel-only loader. %.285ls System32\\vulkan-1.dll %ls (Windows %lu). Install or repair the x64 Vulkan Runtime for games.",
+        swprintf_s(msg,512,L"Panel-only loader in use. %.285ls Separately, System32\\vulkan-1.dll %ls (Windows %lu). Install or repair the x64 Vulkan Runtime for games.",
                    detail,issue,code);
         return passed;
     }
@@ -160,7 +160,10 @@ struct VulkanProbe {
 #define CHECK(call) do { \
         const VkResult result=(call); \
         if (result!=VK_SUCCESS) { \
-            const wchar_t* hint=result==VK_ERROR_INCOMPATIBLE_DRIVER ? L" Check the installed x64 Vulkan ICD." : \
+            const wchar_t* hint=result==VK_ERROR_INITIALIZATION_FAILED ? \
+                                (host ? L" VK_ERROR_INITIALIZATION_FAILED. Check the x64 Vulkan driver (ICD)." : \
+                                 L" VK_ERROR_INITIALIZATION_FAILED. Check Startup details for Live WDDM Stage 8 and verify the x64 Vulkan driver (ICD).") : \
+                                result==VK_ERROR_INCOMPATIBLE_DRIVER ? L" Check the installed x64 Vulkan ICD." : \
                                 result==VK_ERROR_EXTENSION_NOT_PRESENT ? L" Windows presentation support is missing." : L""; \
             swprintf_s(msg,512,L"%hs returned VkResult %d.%ls",#call,int(result),hint); \
             return 0; \

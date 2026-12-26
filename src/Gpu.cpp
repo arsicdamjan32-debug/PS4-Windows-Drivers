@@ -30,8 +30,12 @@ bool ps4Id(UINT vendor,UINT device){
     return vendor==0x1002 && device<=0xffff && (device==0x9924 || Ps4Liverpool((device<<16)|vendor));
 }
 bool sameLuid(LUID a,LUID b){return a.LowPart==b.LowPart && a.HighPart==b.HighPart;}
+bool softwareAdapter(const DXGI_ADAPTER_DESC1& d){
+    // The display-attached Microsoft Basic Render Driver can omit the software flag.
+    return (d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE) || (d.VendorId==0x1414 && d.DeviceId==0x008C);
+}
 bool localHardware(const DXGI_ADAPTER_DESC1& d){
-    return !(d.Flags&(DXGI_ADAPTER_FLAG_SOFTWARE|DXGI_ADAPTER_FLAG_REMOTE));
+    return !softwareAdapter(d) && !(d.Flags&DXGI_ADAPTER_FLAG_REMOTE);
 }
 template<class T> NTSTATUS kmtQuery(D3DKMT_HANDLE handle,KMTQUERYADAPTERINFOTYPE type,T& data){
     D3DKMT_QUERYADAPTERINFO q{handle,type,&data,sizeof(data)};
@@ -44,6 +48,7 @@ struct DxSelection {
     ComPtr<IDXGIAdapter1> render;
     LUID luid{};
     UINT pci{};
+    bool softwareOnly{};
     wchar_t listing[192]{},error[72]{},kernel[96]{};
 
     void list(const wchar_t* item){
@@ -101,19 +106,25 @@ struct DxSelection {
     }
     explicit DxSelection(bool host){
         ComPtr<IDXGIFactory1> factory;
+        bool allSoftware=true;
         HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));
         if(FAILED(hr))swprintf_s(error,L"CreateDXGIFactory1 failed 0x%08X",UINT(hr));
         else for(UINT i=0;i<64;i++){
             ComPtr<IDXGIAdapter1> a;
             hr=factory->EnumAdapters1(i,&a);
-            if(hr==DXGI_ERROR_NOT_FOUND)break;
+            if(hr==DXGI_ERROR_NOT_FOUND){softwareOnly=i>0 && allSoftware;break;}
             if(FAILED(hr)){swprintf_s(error,L"EnumAdapters1[%u] failed 0x%08X",i,UINT(hr));break;}
             DXGI_ADAPTER_DESC1 d{};
             wchar_t item[96]{};
             hr=a->GetDesc1(&d);
-            if(FAILED(hr)){swprintf_s(item,L"GetDesc1[%u] failed 0x%08X",i,UINT(hr));list(item);continue;}
+            if(FAILED(hr)){
+                allSoftware=false;
+                swprintf_s(item,L"GetDesc1[%u] failed 0x%08X",i,UINT(hr));list(item);continue;
+            }
+            const bool software=softwareAdapter(d);
+            if(!software)allSoftware=false;
             swprintf_s(item,L"%04X:%04X %.36s%s",d.VendorId,d.DeviceId,d.Description,
-                       d.Flags&DXGI_ADAPTER_FLAG_SOFTWARE?L" (software)":d.Flags&DXGI_ADAPTER_FLAG_REMOTE?L" (remote)":L"");
+                       software?L" (software)":d.Flags&DXGI_ADAPTER_FLAG_REMOTE?L" (remote)":L"");
             list(item);
             if(!render && localHardware(d) && (host || ps4Id(d.VendorId,d.DeviceId))){
                 render=a;luid=d.AdapterLuid;

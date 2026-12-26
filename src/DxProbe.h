@@ -17,7 +17,9 @@ struct DxLibrary {
 // Keep registration, live miniport state and successful rendering distinct.
 // Neither a staged INF nor a registered UMD means Windows started the renderer.
 bool dxStageReady(const DxSelection& selected,wchar_t* msg){
-    const wchar_t* reason=L"No PS4 DXGI hardware match. Check the display driver and Stage 8 startup report.";
+    const wchar_t* reason=selected.softwareOnly ?
+        L"DXGI found only software adapters. PS4 D3D11 needs full WDDM. Check Startup details for Live WDDM Stage 8." :
+        L"No PS4 DXGI hardware match. Check the display driver and Stage 8 startup report.";
     wchar_t detail[212]{},state[108]{},driver[72]{};
     bool ready=false;
     if(selected.pci){
@@ -119,7 +121,7 @@ struct DxProbe {
         ComPtr<IDXGIAdapter> actual;
         if(FAILED(hr=device.As(&dxgi)) || FAILED(hr=dxgi->GetAdapter(&actual)) ||
            FAILED(hr=actual.As(&adapter)) || FAILED(hr=adapter->GetDesc1(&desc)))return fail(L"DXGI adapter query",hr);
-        if((warp && !(desc.Flags&DXGI_ADAPTER_FLAG_SOFTWARE)) ||
+        if((warp && !softwareAdapter(desc)) ||
            (!warp && (!localHardware(desc) || !sameLuid(expected,desc.AdapterLuid))) ||
            (!host && (desc.VendorId!=(expectedPci&0xffff) || desc.DeviceId!=(expectedPci>>16)))){
             wcscpy_s(msg,512,L"D3D11 returned an unexpected adapter or software route.");return 0;
