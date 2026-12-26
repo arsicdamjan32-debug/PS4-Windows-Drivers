@@ -20,14 +20,15 @@ Start-Transcript -Path (Join-Path $PSScriptRoot 'set-stage.log') -Force | Out-Nu
 try {
     $ErrorActionPreference = 'Stop'
     $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[0234](?:&|\\|$)' })
-    if ($found.Count -ne 1 -or $found[0].InstanceId -match 'DEV_9924(?:&|\\|$)') { throw 'Expected exactly one PS4 Fat or Slim display adapter.' }
+    if ($found.Count -ne 1) { throw 'Expected exactly one PS4 display adapter.' }
     $gpu = $found[0]
     $service = (Get-PnpDeviceProperty -InstanceId $gpu.InstanceId -KeyName DEVPKEY_Device_Service).Data
     if ($service -ne 'ps4gpu') { throw "the GPU is driven by '$service', not by ps4gpu: use Liverpool.exe first" }
     $driver = (Get-PnpDeviceProperty -InstanceId $gpu.InstanceId -KeyName DEVPKEY_Device_Driver).Data
     $key = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
     if (-not (Test-Path $key)) { throw "driver key not found: $key" }
-    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.5.0') { throw 'Install the matching 1.0.5.0 driver first.' }
+    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.0' } else { '1.0.6.0' }
+    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before = (Get-ItemProperty $key -Name Ps4GpuStage -ErrorAction SilentlyContinue).Ps4GpuStage
     Set-ItemProperty $key -Name Ps4GpuStage -Type DWord -Value $Stage
     Set-ItemProperty $key -Name Ps4GpuStageArm -Type DWord -Value (Get-Random -Minimum 1 -Maximum 0x7FFFFFFF)

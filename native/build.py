@@ -7,7 +7,8 @@ import re, sys, shutil, runpy
 dod = "--display-only" in sys.argv
 
 pro = "--gladius" in sys.argv
-family = pro or "--family" in sys.argv
+render = "--pro3d" in sys.argv
+family = render or pro or "--family" in sys.argv
 root = Path(__file__).resolve().parents[1]
 b = root / 'build'
 src = b / 'base'
@@ -21,6 +22,9 @@ if dod:
     out, obj = root/'Drivers', b/'dod'
 if family:
     out, obj = (root/'Gladius/9924',b/'pro') if pro else (root/'ps4gpu',b/'family')
+if render:
+    out,obj=root/'Gladius/9924/Render',b/'pro3d'
+    src=Path(shutil.copytree(src,obj/'tree',dirs_exist_ok=True))
 for folder in [out, obj]: folder.mkdir(exist_ok=True,parents=True)
 script = (b/'upstream.sh').read_text()
 clang = [llvm/'clang-23.exe','--driver-mode=cl','--target=x86_64-pc-windows-msvc']
@@ -44,6 +48,9 @@ if dod:
 if family:
     overlay=runpy.run_path(str(root/'native/family.py'))
     generated=overlay['generate'](root,src,obj,pro)
+    if render:
+        gladius=runpy.run_path(str(root/'native/render.py'))
+        gladius['generate'](root,src,generated)
     flags.extend(['/I'+str(src/'driver/kmd'),'/I'+str(root/'native')])
     if pro:flags.append('/DPS4_DOD_ID=0x9924')
     files=[(generated/f.name if (generated/f.name).exists() else f,extra) for f,extra in files]
@@ -83,7 +90,8 @@ if dod:
 elif family:
     image=link(objects,obj,'ps4dod' if pro else 'ps4gpu')
     shutil.copy2(image,out/image.name)
-    overlay['package'](root,out,pro)
+    if render:gladius['package'](root,out)
+    else:overlay['package'](root,out,pro)
     print(image,sha256(image.read_bytes()).hexdigest())
 else:
     image=link(objects,b,'ps4gpu')

@@ -16,7 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
-    for name in (['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
+    for name in (['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_hw.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name in ('liverpool.c','liverpool_hw.c') else original
@@ -107,6 +107,17 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
             code=code[:first]+'    CopyUpdates(device, Present);\n'+code[last:]
             code=replace(code,'    ULONG i;\n\n    if (Present->VidPnSourceId', '\n    if (Present->VidPnSourceId')
             code=replace(code,'NTSTATUS Bc250PresentDisplayOnly(',helper+'NTSTATUS Bc250PresentDisplayOnly(')
+        if not pro and name=='liverpool_hw.c':
+            code=replace(code,'void LiverpoolStageRun(','''// Persist the last step and NTSTATUS even when teardown resets Reached to zero.
+extern void Ps4RecordEngine(BC250_DEVICE*,ULONG,NTSTATUS);
+void LiverpoolStageRun(''')
+            code=replace(code,'    if (hw == NULL || hw->Level == 0) return;','''    Ps4RecordEngine(Device,0,STATUS_SUCCESS);
+    if (hw == NULL || hw->Level == 0) return;''')
+            code=replace(code,'        status = steps[i].Run(hw);','''        Ps4RecordEngine(Device,steps[i].Level,STATUS_PENDING);
+        status = steps[i].Run(hw);''')
+            code=replace(code,'        if (!NT_SUCCESS(status)) break;\n        hw->Reached', '''        Ps4RecordEngine(Device,steps[i].Level,status);
+        if (!NT_SUCCESS(status)) break;
+        hw->Reached''')
         if name=='liverpool_gmc.c':
             code=replace(code,'''    status = LvpDirtyStartReset(Hw);
     if (!NT_SUCCESS(status)) return status;''','''    if (!Ps4Reservation(location,offset,LvpRead(Hw,LVP_mmCONFIG_MEMSIZE))) {
@@ -120,6 +131,12 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
         return STATUS_CONFLICTING_ADDRESSES;
     }
     if (!NT_SUCCESS(status)) return status;
+    // Stage 4 and above need the full, model-matched store. Verify it before reset.
+    if (Hw->Level >= 4) {
+        if (!Hw->InterruptIsMessage) return STATUS_DEVICE_CONFIGURATION_ERROR;
+        status = LvpUcodeLoad(Hw);
+        if (!NT_SUCCESS(status)) return status;
+    }
     // Only attempt a dirty engine reset after validating the entire reservation.
     status = LvpDirtyStartReset(Hw);
     if (!NT_SUCCESS(status)) return status;
@@ -196,8 +213,27 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
                 code=replace(code,'    if (interrupt && !message &&','    GladiusRecord(Device, location, memMiB, pitch, interrupt, message, Scanout->Width != 0, Ps4Reservation(location,offset,memMiB), dma0, dma1);\n    if (interrupt && !message &&')
                 code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "gladius_probe.h"')
             else:
+                code=replace(code,'    if (Device->Post.Width == 0 || Device->Post.Height == 0 || Device->Post.PhysicAddress.QuadPart == 0) {', '''    if (Device->Post.Width == 0 || Device->Post.Height == 0 || Device->Post.Pitch == 0 || Device->Post.PhysicAddress.QuadPart == 0) {''')
+                code=replace(code,'        if (scanout.Width != 0) {','''        if (scanout.Width && NT_SUCCESS(probeStatus) && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
+            Device->Post.Width,Device->Post.Height,Device->Post.Pitch,scanout.Pitch)) {''')
                 code=replace(code,'Device->PciId != LIVERPOOL_PCI_ID','!Ps4Liverpool(Device->PciId)')
                 code=replace(code,'this image starts 1002:9923 only','unexpected device, expected Fat or Slim')
+        if not pro and name=='liverpool.c':
+            code=replace(code,'#include "ps4_start.h"','''#include "ps4_start.h"
+void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
+{
+    HANDLE key;
+    UNICODE_STRING name;
+    LARGE_INTEGER now;
+    ULONG data[6]={0x50534701u,device->PciId,step,(ULONG)status,0,0};
+    if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !device->PhysicalDeviceObject ||
+        !NT_SUCCESS(IoOpenDeviceRegistryKey(device->PhysicalDeviceObject,PLUGPLAY_REGKEY_DRIVER,KEY_SET_VALUE,&key))) return;
+    KeQuerySystemTime(&now);
+    RtlCopyMemory(data+4,&now,8);
+    RtlInitUnicodeString(&name,L"Ps4EngineStart");
+    (void)ZwSetValueKey(key,&name,0,REG_BINARY,data,sizeof(data));
+    ZwClose(key);
+}''')
         if name=='liverpool_caps.c':
             code=replace(code,'    if ((config[0] & 0xFFFFu) != 0x1002u) config[0] = LIVERPOOL_PCI_ID;', '''    // Use the verified enumeration identity, even on a failed subsequent read.
     if (!Ps4Liverpool(Device->PciId)) return STATUS_NOT_SUPPORTED;
@@ -256,7 +292,7 @@ def package(root,out,pro):
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.5.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.6.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -268,11 +304,12 @@ def package(root,out,pro):
     script=(base/'set-stage.ps1').read_text()
     script=script[:script.index('    $gpu =')] + r'''    $ErrorActionPreference = 'Stop'
     $found = @(Get-PnpDevice -PresentOnly -Class Display | Where-Object { $_.InstanceId -match '^PCI\\VEN_1002&DEV_992[0234](?:&|\\|$)' })
-    if ($found.Count -ne 1 -or $found[0].InstanceId -match 'DEV_9924(?:&|\\|$)') { throw 'Expected exactly one PS4 Fat or Slim display adapter.' }
+    if ($found.Count -ne 1) { throw 'Expected exactly one PS4 display adapter.' }
     $gpu = $found[0]
 ''' + script[script.index('    $service ='):]
     script=script.replace('run install.cmd first','use Liverpool.exe first')
-    script=script.replace('    $before =',r'''    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne '1.0.5.0') { throw 'Install the matching 1.0.5.0 driver first.' }
+    script=script.replace('    $before =',r'''    $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.0' } else { '1.0.6.0' }
+    if ($Stage -gt 0 -and (Get-ItemProperty $key -Name DriverVersion).DriverVersion -ne $expected) { throw "Install the matching $expected driver first." }
     $before =''').replace(' -ErrorAction Continue',' -ErrorAction Stop').replace('    Write-Host "FAILED: $_"','    Write-Host "FAILED: $_"\n    exit 1')
     (out/'set-stage.ps1').write_bytes(script.replace('\n','\r\n').encode('ascii'))
     for f in ['set-stage.cmd','uninstall.cmd','uninstall.ps1','NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)

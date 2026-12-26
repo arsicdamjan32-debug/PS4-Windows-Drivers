@@ -30,7 +30,7 @@ static ComPtr<IDXGIAdapter1> findGpu(bool host, DXGI_ADAPTER_DESC1 &desc) {
         ComPtr<IDXGIAdapter1> a;
         if (FAILED(f->EnumAdapters1(i,&a))) return {};
         if (FAILED(a->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
-        if (host || (desc.VendorId==0x1002 && desc.DeviceId<=0xffff && Ps4Liverpool((desc.DeviceId<<16)|desc.VendorId))) return a;
+        if (host || (desc.VendorId==0x1002 && desc.DeviceId<=0xffff && (desc.DeviceId==0x9924 || Ps4Liverpool((desc.DeviceId<<16)|desc.VendorId)))) return a;
     }
 }
 
@@ -123,13 +123,28 @@ API int DrawTest(int host, wchar_t* msg){
     c->CopyResource(read.Get(),rt.Get());
     D3D11_MAPPED_SUBRESOURCE map{};
     TRY(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map));
-    bool ok=true;
-    for(int i:{1,3}){
-        auto px=(BYTE*)map.pData+180*i*map.RowPitch+320*i*4;
-        ok=ok && abs(px[0]-64*i)<=2 && abs(px[1]-64*i)<=2 && abs(px[2]-128)<=1 && px[3]==255;
+    // Sample every tile band and both edges. Two diagonal points can miss a bad
+    // raster configuration, misaddressed rows or the loss of an entire render backend.
+    bool ok=map.pData && map.RowPitch>=1280*4;
+    unsigned samples=0;
+    for(unsigned row=0;ok && row<=45;row++){
+        unsigned y=std::min(row*16u,719u);
+        for(unsigned col=0;col<=80;col++){
+            unsigned x=std::min(col*16u,1279u);
+            const auto px=(const BYTE*)map.pData+y*map.RowPitch+x*4;
+            int r=(int)((2*x+1)*255+1280)/2560;
+            int g=(int)((2*y+1)*255+720)/1440;
+            if(abs(px[0]-r)>1 || abs(px[1]-g)>1 || abs(px[2]-128)>1 || px[3]!=255){
+                swprintf_s(msg,512,L"D3D11 shader mismatch at (%u,%u), expected %d,%d,128,255, read %u,%u,%u,%u",
+                           x,y,r,g,(unsigned)px[0],(unsigned)px[1],(unsigned)px[2],(unsigned)px[3]);
+                ok=false;break;
+            }
+            samples++;
+        }
     }
     c->Unmap(read.Get(),0);
-    swprintf_s(msg,512,L"%s  /  %s  /  720p shader readback %s",desc.Description,host?L"Host D3D11":L"D3D11 via DXVK + RADV",ok?L"passed":L"failed");
+    if(ok)swprintf_s(msg,512,L"%s  /  %s  /  720p shader readback passed (%u samples)",desc.Description,host?L"Host D3D11":L"D3D11 via DXVK + RADV",samples);
+    else if(!map.pData || map.RowPitch<1280*4)wcscpy_s(msg,512,L"Invalid D3D11 readback pitch.");
     return ok?1:0;
 }
 

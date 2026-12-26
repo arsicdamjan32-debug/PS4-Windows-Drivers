@@ -13,7 +13,7 @@ function Get-ChildItem($Path){return @{PSPath='mock'}}
 function Join-Path($Path,$ChildPath){return 'mock'}
 function Remove-ItemProperty($Path,$Name,$ErrorAction){$writes['disarmed']=$true}
 function Write-Host($message){}
-function Test-StagePlan($ids,$stage,$should,$version='1.0.5.0',$service='ps4gpu'){
+function Test-StagePlan($ids,$stage,$should,$version='1.0.6.0',$service='ps4gpu'){
     $writes=@{};$ok=$true
     try{& ([scriptblock]::Create($text)) -Stage $stage}catch{$ok=$false}
     if($ok -ne $should){throw "Selection failed $ids stage $stage"}
@@ -25,7 +25,7 @@ foreach($id in '9924','9921','99230'){Test-StagePlan $id 8 $false}
 Test-StagePlan @('9920','9923') 8 $false
 Test-StagePlan '9923' 8 $false '1.0.2.0'
 Test-StagePlan '9923' 0 $true '1.0.2.0'
-Test-StagePlan '9922' 8 $false '1.0.5.0' 'ps4dod'
+Test-StagePlan '9922' 8 $false '1.0.6.0' 'ps4dod'
 Test-StagePlan @('9920','9924') 8 $false
 foreach($id in '9920','9922','9923'){
     Test-StagePlan $id 8 $false '1.0.4.0'
@@ -33,4 +33,9 @@ foreach($id in '9920','9922','9923'){
     Test-StagePlan $id 8 $false '1.0.3.0'
     Test-StagePlan $id 0 $true '1.0.3.0'
 }
-Write-Output 'PASS 26 simulated stage changes and refusals'
+Test-StagePlan '9924' 8 $true '1.1.0.0'
+Test-StagePlan '9924' 0 $true '1.1.0.0'
+Test-StagePlan '9924' 8 $false '1.0.0.5' 'ps4dod'
+Test-StagePlan '9923' 8 $false '1.1.0.0'
+Test-StagePlan '9922' 8 $false '1.0.5.0'
+Write-Output 'PASS 31 simulated stage changes and refusals'

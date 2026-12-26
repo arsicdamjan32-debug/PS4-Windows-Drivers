@@ -9,7 +9,7 @@ family=(b/'family/source/display.c').read_text()
 (b/'pro-copy.inc').write_text(copy)
 copy=family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250PresentDisplayOnly(')]
 gmc=(b/'family/source/liverpool_gmc.c').read_text().split('NTSTATUS LvpGmcVerify(')[1]
-assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpDirtyStartReset(Hw)')
+assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpUcodeLoad(Hw)')<gmc.index('LvpDirtyStartReset(Hw)')
 program=r'''
 #include <assert.h>
 #include <string.h>
@@ -33,6 +33,20 @@ typedef struct {const UCHAR* pSource; int Pitch; ULONG NumMoves,NumDirtyRects; M
 ''' +copy+ r'''
 int main(void){
     assert(Ps4Liverpool(0x99201002) && Ps4Liverpool(0x99221002) && Ps4Liverpool(0x99231002));
+    {
+        unsigned long masks[4]={0x3ef,0x3ef,0x3ef,0x3ef};
+        for (int se=0;se<4;se++) {
+            for (unsigned m=0;m<2048;++m) {
+                masks[se]=m;
+                int n=0;
+                for(unsigned v=m;v;v>>=1)n+=v&1;
+                assert(Ps4ProTopology(255,masks)==(m<1024 && n==9));
+            }
+            masks[se]=0x3ef;
+        }
+        for(unsigned rb=0;rb<256;rb++)assert(Ps4ProTopology(rb,masks)==(rb==255));
+        assert(!Ps4ProTopology(255,NULL));
+    }
     assert(!Ps4Liverpool(0x99241002) && !Ps4Liverpool(0x99231003) && !Ps4Liverpool(0x99211002));
     assert(Ps4GopSurface(0x0f7f0f00,0x400,0xf00000000ULL,2,1920,1920,1080));
     assert(!Ps4GopSurface(0x0eff0f00,0x400,0xf00000000ULL,2,1920,1920,1080));

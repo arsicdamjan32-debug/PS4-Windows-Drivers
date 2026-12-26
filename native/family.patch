@@ -1,6 +1,6 @@
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -26,8 +26,11 @@
+@@ -26,8 +26,25 @@
  // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
  // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
  #include "bc250kmd.h"
@@ -9,10 +9,24 @@
  #include "liverpool_hw.h"
 +#define PS4_START_IMPLEMENTATION
 +#include "ps4_start.h"
++void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
++{
++    HANDLE key;
++    UNICODE_STRING name;
++    LARGE_INTEGER now;
++    ULONG data[6]={0x50534701u,device->PciId,step,(ULONG)status,0,0};
++    if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !device->PhysicalDeviceObject ||
++        !NT_SUCCESS(IoOpenDeviceRegistryKey(device->PhysicalDeviceObject,PLUGPLAY_REGKEY_DRIVER,KEY_SET_VALUE,&key))) return;
++    KeQuerySystemTime(&now);
++    RtlCopyMemory(data+4,&now,8);
++    RtlInitUnicodeString(&name,L"Ps4EngineStart");
++    (void)ZwSetValueKey(key,&name,0,REG_BINARY,data,sizeof(data));
++    ZwClose(key);
++}
  
  // ---- the console log -----------------------------------------------------------------------------------------
  
-@@ -217,6 +220,7 @@
+@@ -217,6 +234,7 @@
      PHYSICAL_ADDRESS bar;
      const UCHAR* mmio;
      ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
@@ -20,7 +34,7 @@
      ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
      ULONGLONG surface, vramMc, vramCpu, expected;
      BOOLEAN message = FALSE, interrupt;
-@@ -254,6 +258,9 @@
+@@ -254,6 +272,9 @@
      viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
      location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
      offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
@@ -30,7 +44,7 @@
      ihRing = ProbeRead(mmio, LVP_IH_RB_CNTL);
      ihControl = ProbeRead(mmio, LVP_IH_CNTL);
      ihRptr = ProbeRead(mmio, LVP_IH_RB_RPTR);
-@@ -278,7 +285,9 @@
+@@ -278,7 +299,9 @@
      GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
      // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
      // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
@@ -41,7 +55,7 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -354,8 +363,11 @@
+@@ -354,8 +377,11 @@
          now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
@@ -55,7 +69,7 @@
      LiverpoolStageConfirm(Device);
      InteropStartConfirmed(Device);
  }
-@@ -514,12 +526,13 @@
+@@ -514,12 +540,13 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -71,7 +85,19 @@
      GuardStartStep(L"AcquirePostDisplayOwnership");
      status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
      GuardStartStep(L"PostDisplayGeometry");
-@@ -552,6 +565,8 @@
+@@ -530,8 +557,9 @@
+     // display to hand over (after a full-table run, or any owner that did not hand it back).
+     GuardStartStep(L"LiverpoolProbe");
+     probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
+-    if (Device->Post.Width == 0 || Device->Post.Height == 0 || Device->Post.PhysicAddress.QuadPart == 0) {
+-        if (scanout.Width != 0) {
++    if (Device->Post.Width == 0 || Device->Post.Height == 0 || Device->Post.Pitch == 0 || Device->Post.PhysicAddress.QuadPart == 0) {
++        if (scanout.Width && NT_SUCCESS(probeStatus) && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
++            Device->Post.Width,Device->Post.Height,Device->Post.Pitch,scanout.Pitch)) {
+             Device->Post = scanout;
+             status = STATUS_SUCCESS;
+             GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
+@@ -552,6 +580,8 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -80,7 +106,7 @@
      status = DisplayMapFramebuffer(Device);
      if (!NT_SUCCESS(status)) goto failed;
      GuardLog("liverpool: framebuffer mapped %s, %llu bytes",
-@@ -584,6 +599,7 @@
+@@ -584,6 +614,7 @@
      *Children = 1;
      GuardStage(StageStartDone);
      GuardRecordStartStarted();
@@ -88,7 +114,7 @@
      if (Device->FullWddm) {
          GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
          // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
-@@ -602,6 +618,7 @@
+@@ -602,6 +633,7 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -96,7 +122,7 @@
      return status;
  }
  
-@@ -611,6 +628,7 @@
+@@ -611,6 +643,7 @@
  
      if (Device->StopDone) return STATUS_SUCCESS;
      wasStarted = Device->Started;
@@ -104,6 +130,39 @@
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
+--- a/driver/kmd/liverpool_hw.c
++++ b/driver/kmd/liverpool_hw.c
+@@ -514,6 +514,8 @@
+     }
+ }
+ 
++// Persist the last step and NTSTATUS even when teardown resets Reached to zero.
++extern void Ps4RecordEngine(BC250_DEVICE*,ULONG,NTSTATUS);
+ void LiverpoolStageRun(_Inout_ BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG BarBytes, BOOLEAN InterruptIsMessage)
+ {
+     static const struct { ULONG Level; const char* Name; NTSTATUS (*Run)(LVP_HW*); } steps[] = {
+@@ -529,6 +531,7 @@
+     NTSTATUS status = STATUS_SUCCESS;
+     ULONG i;
+ 
++    Ps4RecordEngine(Device,0,STATUS_SUCCESS);
+     if (hw == NULL || hw->Level == 0) return;
+     hw->Reached = 0;
+     hw->WritesRefused = hw->OutOfRange = 0;
+@@ -552,11 +555,13 @@
+     LvpUvdProbe(hw);
+     for (i = 0; i < RTL_NUMBER_OF(steps) && steps[i].Level <= hw->Level; i++) {
+         GuardStartSubStep(NULL);
++        Ps4RecordEngine(Device,steps[i].Level,STATUS_PENDING);
+         status = steps[i].Run(hw);
+         // A refused or out-of-range access fails the step that made it, whatever the step itself concluded.
+         if (NT_SUCCESS(status) && (hw->WritesRefused != 0 || hw->OutOfRange != 0)) status = STATUS_ACCESS_VIOLATION;
+         GuardLog("liverpool: stage %lu %s: %s 0x%08X (refused writes %ld, out of range %ld)", steps[i].Level,
+                  steps[i].Name, NT_SUCCESS(status) ? "PASS" : "FAIL", (ULONG)status, hw->WritesRefused, hw->OutOfRange);
++        Ps4RecordEngine(Device,steps[i].Level,status);
+         if (!NT_SUCCESS(status)) break;
+         hw->Reached = steps[i].Level;
+     }
 --- a/driver/kmd/liverpool_caps.c
 +++ b/driver/kmd/liverpool_caps.c
 @@ -12,6 +12,7 @@
@@ -182,7 +241,7 @@
  
      Hw->VramMc = ((ULONGLONG)(location & 0xFFFFu)) << 24;
      Hw->VramCpu = ((ULONGLONG)offset) << 22;
-@@ -199,12 +202,14 @@
+@@ -199,12 +202,20 @@
      }
      // The firmware's memory map leaves 2 GiB to 6 GiB out of what it reports as RAM, and Windows must agree:
      // a page table in memory that Windows hands out would be overwritten, or would overwrite.
@@ -197,6 +256,12 @@
 +        return STATUS_CONFLICTING_ADDRESSES;
 +    }
 +    if (!NT_SUCCESS(status)) return status;
++    // Stage 4 and above need the full, model-matched store. Verify it before reset.
++    if (Hw->Level >= 4) {
++        if (!Hw->InterruptIsMessage) return STATUS_DEVICE_CONFIGURATION_ERROR;
++        status = LvpUcodeLoad(Hw);
++        if (!NT_SUCCESS(status)) return status;
++    }
 +    // Only attempt a dirty engine reset after validating the entire reservation.
 +    status = LvpDirtyStartReset(Hw);
 +    if (!NT_SUCCESS(status)) return status;

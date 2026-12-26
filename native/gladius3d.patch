@@ -1,0 +1,156 @@
+--- a/driver/kmd/liverpool_regs.h
++++ b/driver/kmd/liverpool_regs.h
+@@ -232,14 +232,14 @@
+ #define LVP_RLC_SERDES_NONCU_BUSY_MASK                  0x0007FFFFu     // SE, GC, TC0, TC1 master busy
+ 
+ // ---- the chip (gfx_v7_0.c gfx_v7_0_gpu_early_init, CHIP_LIVERPOOL) ---------------------------------------------
+-#define LVP_MAX_SHADER_ENGINES                          2
++#define LVP_MAX_SHADER_ENGINES                          4
+ #define LVP_MAX_SH_PER_SE                               1
+ #define LVP_MAX_HW_CONTEXTS                             8
+ #define LVP_MAX_CU_PER_SH                               10      // fuse mask width; 9 are expected active
+ #define LVP_TILE_MODES                                  32
+ #define LVP_MACROTILE_MODES                             16
+ #define LVP_RASTER_CONFIG                               0x2A00161Au     // gfx_v7_0_get_csb_buffer, CHIP_LIVERPOOL
+-#define LVP_RASTER_CONFIG_1                             0x00000000u
++#define LVP_RASTER_CONFIG_1                             0x0000002Eu
+ 
+ // ---- interrupt sources (cik_ih.c ring entries; gfx_v7_0.c and cik_sdma.c source ids) -----------------------------
+ #define LVP_IH_SRC_CP_EOP                               181
+--- a/driver/kmd/liverpool.c
++++ b/driver/kmd/liverpool.c
+@@ -540,8 +540,8 @@
+                                                 &bytes);
+     Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
+     GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
+-    if (!Ps4Liverpool(Device->PciId)) {
+-        GuardLog("liverpool: unexpected device, expected Fat or Slim");
++    if (Device->PciId != 0x99241002u) {
++        GuardLog("liverpool: expected PS4 Pro 1002:9924");
+         status = STATUS_NOT_SUPPORTED;
+         goto failed;
+     }
+@@ -601,7 +601,17 @@
+     // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
+     // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
+     GuardStartStep(L"LiverpoolStage");
+-    LiverpoolStageRun(Device, bar, barBytes, message);
++    // Never start a Pro engine on a guessed framebuffer or line interrupt.
++    if (message && scanout.Width && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
++        Device->Post.Width, Device->Post.Height, Device->Post.Pitch, scanout.Pitch)) {
++        LiverpoolStageRun(Device, bar, barBytes, message);
++    } else if (Device->LiverpoolHw && ((LVP_HW*)Device->LiverpoolHw)->Level) {
++        Ps4RecordEngine(Device,1,STATUS_DEVICE_CONFIGURATION_ERROR);
++        if (LiverpoolFullTable()) { status = STATUS_DEVICE_CONFIGURATION_ERROR; goto failed; }
++    } else if (LiverpoolFullTable()) {
++        status = STATUS_DEVICE_CONFIGURATION_ERROR;
++        goto failed;
++    }
+     GuardStage(StageStartMmioDone);
+     if (LiverpoolFullTable()) {
+         status = LiverpoolStartFull(Device, message);
+--- a/driver/kmd/liverpool_ucode.c
++++ b/driver/kmd/liverpool_ucode.c
+@@ -102,7 +102,7 @@
+         ExFreePoolWithTag(buf, LVP_TAG);
+         return STATUS_INVALID_IMAGE_FORMAT;
+     }
+-    if (!Hw->Device || !Ps4Liverpool(Hw->Device->PciId) || Ps4CheckStore(buf,tableBytes,Hw->Device->PciId)) {
++    if (!Hw->Device || Hw->Device->PciId != 0x99241002u || Ps4CheckStore(buf,tableBytes,Hw->Device->PciId)) {
+         ExFreePoolWithTag(buf, LVP_TAG);
+         return STATUS_INVALID_IMAGE_FORMAT;
+     }
+--- a/driver/kmd/liverpool_constants.c
++++ b/driver/kmd/liverpool_constants.c
+@@ -4,7 +4,7 @@
+ // PlayStation 4 "Liverpool", stage 1, level 4: the 3D engine's constants (gfx_v7_0_constants_init).
+ //
+ // Follows gfx_v7_0.c of the PS4 Linux tree (MIT license, Copyright Advanced Micro Devices, Inc.):
+-// gfx_v7_0_gpu_early_init (CHIP_LIVERPOOL: 2 SE, 1 SH per SE, 2 RB per SE, 8 tile pipes, the Hawaii golden
++// gfx_v7_0_gpu_early_init (CHIP_LIVERPOOL: 4 SE, 1 SH per SE, 2 RB per SE, 8 tile pipes, the Hawaii golden
+ // GB_ADDR_CONFIG), gfx_v7_0_constants_init, gfx_v7_0_tiling_mode_table_init (the CHIP_LIVERPOOL table),
+ // gfx_v7_0_setup_rb / gfx_v7_0_raster_config (CHIP_LIVERPOOL), gfx_v7_0_init_compute_vmid, gfx_v7_0_init_gds_vmid
+ // and gfx_v7_0_liverpool_constants_init (the VGT CAM). Register offsets are those of gca/gfx_7_0_d.h,
+@@ -22,6 +22,7 @@
+ // The values programmed and the masks read are kept in LVP_HW for the caps blob of the full table.
+ #include "bc250kmd.h"
+ #include "liverpool_hw.h"
++#include "ps4_model.h"
+ 
+ #define LVP_mmGB_ADDR_CONFIG                0x263Eu
+ #define LVP_mmGB_TILE_MODE0                 0x2644u
+@@ -65,10 +66,10 @@
+ #define LVP_mmGDS_GWS_VMID0                 0x3320u
+ #define LVP_mmGDS_OA_VMID0                  0x3330u
+ 
+-// HAWAII_GB_ADDR_CONFIG_GOLDEN with ROW_SIZE (bits 29:28) = 1, 2 KiB: NUM_PIPES 8, PIPE_INTERLEAVE 256 B, 2 SE.
++// HAWAII_GB_ADDR_CONFIG_GOLDEN with ROW_SIZE (bits 29:28) = 1, 2 KiB: NUM_PIPES 8, PIPE_INTERLEAVE 256 B, 4 SE.
+ // The ROW_SIZE of 2 KiB is the one the firmware's HDP_ADDR_CONFIG of this chip has (LIVERPOOL_HDP_ADDR_CONFIG
+ // 0x12010001 in the Linux tree); the log shows the live HDP value next to it.
+-#define LVP_GB_ADDR_CONFIG                  0x12011003u
++#define LVP_GB_ADDR_CONFIG                  0x12012003u
+ #define LVP_GB_ADDR_CONFIG_ROW_SIZE_SHIFT   28
+ #define LVP_SH_MEM_CONFIG_GFX               0x0000019Cu     // UNALIGNED, DEFAULT_MTYPE NC, APE1_MTYPE UC
+ #define LVP_SH_MEM_BASES_GFX                0x00002000u     // gmc_v7 shared_aperture_start >> 48
+@@ -137,11 +138,16 @@
+     }
+     SelectSe(Hw, 0xFFFFFFFFu);
+     rbPipes = Popcount(Hw->Gb.RbMask);
++    // Reject harvested RBs and unrecognized CU layouts before configuring the CP.
++    if (!Ps4ProTopology(Hw->Gb.RbMask,Hw->Gb.CuMask)) {
++        GuardLog("gladius: unsupported RB or CU topology");
++        return STATUS_DEVICE_CONFIGURATION_ERROR;
++    }
+     if (rbPipes == 2 * LVP_MAX_SHADER_ENGINES) {
+         LvpWrite(Hw, LVP_mmPA_SC_RASTER_CONFIG, LVP_RASTER_CONFIG);
+         LvpWrite(Hw, LVP_mmPA_SC_RASTER_CONFIG_1, LVP_RASTER_CONFIG_1);
+     } else {
+-        GuardLog("liverpool: gfx: note, %lu of 4 render backends (mask 0x%X): raster configuration left as it is",
++        GuardLog("liverpool: gfx: note, %lu of 8 render backends (mask 0x%X): raster configuration left as it is",
+                  rbPipes, Hw->Gb.RbMask);
+     }
+ 
+@@ -216,6 +222,9 @@
+         GuardLog("liverpool: gfx: FAIL the tiling configuration does not read back");
+         return STATUS_DEVICE_HARDWARE_ERROR;
+     }
++    if (Hw->Gb.RasterConfig != LVP_RASTER_CONFIG ||
++        LvpRead(Hw,LVP_mmPA_SC_RASTER_CONFIG_1) != LVP_RASTER_CONFIG_1)
++        return STATUS_DEVICE_HARDWARE_ERROR;
+     Hw->Gb.Valid = TRUE;
+     return STATUS_SUCCESS;
+ }
+--- a/driver/kmd/liverpool_caps.c
++++ b/driver/kmd/liverpool_caps.c
+@@ -46,7 +46,7 @@
+         (void)Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &config[1], 8, 4, &got);
+     }
+     // Use the verified enumeration identity, even on a failed subsequent read.
+-    if (!Ps4Liverpool(Device->PciId)) return STATUS_NOT_SUPPORTED;
++    if (Device->PciId != 0x99241002u) return STATUS_NOT_SUPPORTED;
+     config[0] = Device->PciId;
+     rev = config[1] & 0xFFu;
+ 
+@@ -65,8 +65,8 @@
+     d->num_shader_engines = LVP_MAX_SHADER_ENGINES;
+     d->num_shader_arrays_per_engine = LVP_MAX_SH_PER_SE;
+     d->gpu_counter_freq = 100000;               // kHz: the RLC GPU clock counter (measured 99.7 MHz)
+-    d->max_engine_clock = 800000;               // kHz: not measurable here (SMC untouched); the published clock
+-    d->max_memory_clock = 1375000;              // kHz: GDDR5 at 5.5 Gbps
++    d->max_engine_clock = 911000;               // kHz: not measurable here (SMC untouched); the published clock
++    d->max_memory_clock = 1700000;              // kHz: nominal GDDR5 at 6.8 Gbps
+     for (se = 0; se < LVP_MAX_SHADER_ENGINES; se++) {
+         d->cu_bitmap[se][0] = hw->Gb.CuMask[se];
+         d->cu_ao_bitmap[se][0] = hw->Gb.CuMask[se];
+@@ -87,9 +87,8 @@
+     d->vram_type = AMDGPU_VRAM_TYPE_GDDR5;
+     d->vram_bit_width = 256;
+     d->num_shader_visible_vgprs = 256;
+-    d->num_cu_per_sh = Popcount(hw->Gb.CuMask[0]) > Popcount(hw->Gb.CuMask[1]) ? Popcount(hw->Gb.CuMask[0])
+-                                                                               : Popcount(hw->Gb.CuMask[1]);
+-    d->num_tcc_blocks = 4;
++    d->num_cu_per_sh = 9;  // Checked on all four engines by Ps4ProTopology.
++    d->num_tcc_blocks = 8;
+     d->gs_vgt_table_depth = 32;
+     d->gs_prim_buffer_depth = 1792;
+     d->max_gs_waves_per_vgt = 32;

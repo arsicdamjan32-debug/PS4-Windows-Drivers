@@ -9,10 +9,10 @@ extra=root/'Gladius'
 files={}
 for line in (root/'src/payload.sha256').read_text().splitlines():
     did,name,digest=line.split()
-    src=family if did!='9924' else extra/did
+    src=extra/'9924/Render' if did=='9924-render' else family if did!='9924' else extra/did
     file=src/name
     if sha256(file.read_bytes()).hexdigest()!=digest:raise ValueError('Rebuild payload catalog and panel: '+name)
-    files[('ps4gpu/' if did!='9924' else 'Gladius/'+did+'/')+name]=file
+    files[file.relative_to(root).as_posix()]=file
 for did in ['9920','9922','9923','9924']:
     folder,name=(family,'ps4gpu') if did!='9924' else (extra/did,'ps4dod')
     info=(folder/(name+'.inf')).read_text()
@@ -23,13 +23,14 @@ for did in ['9920','9922','9923','9924']:
         if struct.pack('<HH',0x1002,int(did,16)) not in img.read_bytes():raise ValueError('Missing kernel PCI ID '+did)
         if 'UserModeDriverName' in info or 'VulkanDriverName' in info:raise ValueError('Unexpected graphics engine')
     print(did,'verified image and model match')
+subprocess.run([sys.executable,root/'native/test-render.py'],check=True)
 for f in ['set-stage.cmd','set-stage.ps1','NOTICE.txt','ps4-liverpool.patch']:
     files['ps4gpu/'+f]=family/f
 for f in (family/'licenses').rglob('*'):
     if f.is_file():files['ps4gpu/'+f.relative_to(family).as_posix()]=f
 for f in ['NOTICE','LICENSE.md','THIRD-PARTY.md','telemetry.patch']:
     files['ps4gpu/'+f]=family/f
-for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','test-models.py','test-start.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
+for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','render.py','radv.cmd','test-render.py','test-radv.py','test-radv.c','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','test-models.py','test-start.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
     files['native/'+f]=root/'native'/f
 for f in ['Liverpool.exe','LiverpoolGpu.dll']:files['Panel/'+f]=root/'Panel'/f
 for f in (root/'src').iterdir():
@@ -38,7 +39,7 @@ files['Build.cmd']=root/'Build.cmd'
 files['README.md']=root/'ACCELERATION.md'
 files['ACCELERATION.md']=root/'ACCELERATION.md'
 files['THIRD-PARTY.md']=root.parent/'PS4-Windows-Drivers/THIRD-PARTY.md'
-path=root/'Liverpool-v0.3.0-test.1.zip'
+path=root/'Liverpool-v0.4.0-test.1.zip'
 manifest={}
 with ZipFile(path.with_suffix('.tmp'),'w',ZIP_DEFLATED,compresslevel=3) as z:
     for key,file in sorted(files.items()):

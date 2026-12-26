@@ -1,0 +1,141 @@
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+CatalogFile = ps4gpu.cat
+DriverVer   = 12/26/2026,1.1.0.0
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+ps4gpu.sys = 1
+ps4gpuumd.dll = 1
+bc250d3d_router.dll = 1
+bc250d3d.dll = 1
+amdgpu_wddm_d3d11.dll = 1
+amdgpu_wddm_dxvk.dll = 1
+amdgpu_wddm_radv_d3d11.dll = 1
+amdgpu_wddm_d3d11.config = 1
+vulkan_radeon.dll = 1
+radeon_icd.x86_64.json = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...19041
+
+[Models.NTamd64.10.0...19041]
+%Name9924% = Ps4Gpu_Install, PCI\VEN_1002&DEV_9924&SUBSYS_99241002
+%Name9924% = Ps4Gpu_Install, PCI\VEN_1002&DEV_9924
+
+[Ps4Gpu_Install]
+FeatureScore = F8
+CopyFiles    = Ps4Gpu_Files
+AddReg       = Ps4Gpu_Stage, Ps4Gpu_Router
+
+[Ps4Gpu_Stage]
+HKR,, Ps4GpuStage, 0x00010001, 0
+HKR,, UserModeDriverName, 0x00010000, %13%\amdgpu_wddm_d3d11.dll, %13%\bc250d3d_router.dll, %13%\bc250d3d_router.dll
+HKR,, VulkanDriverName, 0x00010000, %13%\radeon_icd.x86_64.json
+HKR,, ReleaseVersion, 0x00000000, "26.3.0-261205a-ps4gpu"
+
+[Ps4Gpu_Router]
+HKLM, SOFTWARE\amdgpu-wddm\DesktopRouter, RequireKmdSwitches, 0x00010001, 0
+HKLM, SOFTWARE\amdgpu-wddm\DesktopRouter, DwmForceCpu, 0x00010001, 1
+HKLM, SOFTWARE\amdgpu-wddm\DesktopRouter, DirectFlipFront, 0x00010001, 0
+HKLM, SOFTWARE\amdgpu-wddm\AppRouter, Mode, 0x00000000, gpu-default
+
+[Ps4Gpu_Files]
+ps4gpu.sys
+ps4gpuumd.dll
+bc250d3d_router.dll
+bc250d3d.dll
+amdgpu_wddm_d3d11.dll
+amdgpu_wddm_dxvk.dll
+amdgpu_wddm_radv_d3d11.dll
+amdgpu_wddm_d3d11.config
+vulkan_radeon.dll
+radeon_icd.x86_64.json
+
+[Ps4Gpu_Install.HW]
+AddReg = Ps4Gpu_Msi
+
+[Ps4Gpu_Msi]
+HKR, "Interrupt Management", , 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", , 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x00010001, 1
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 1
+
+[Ps4Gpu_Install.Services]
+AddService = ps4gpu, 0x00000002, Ps4Gpu_Service
+
+[Ps4Gpu_Service]
+DisplayName    = %ServiceName%
+ServiceType    = 1                  ; SERVICE_KERNEL_DRIVER
+StartType      = 3                  ; SERVICE_DEMAND_START
+ErrorControl   = 0                  ; SERVICE_ERROR_IGNORE: a failed start must never stop the boot
+LoadOrderGroup = Video
+ServiceBinary  = %13%\ps4gpu.sys
+AddReg         = AmdgpuStateDefaults
+
+[AmdgpuStateDefaults]
+HKR,Parameters\DefaultsV2,CatalogId,0x00000000,"02c7eed429a46a20825918b23c7adc364f5748f57bacc97b342bfac60d961860"
+HKR,Parameters\DefaultsV2,PackageProductVersion,0x00000000,%PackageProductVersion%
+HKR,Parameters\DefaultsV2,Schema,0x00010001,2
+HKR,Parameters\DefaultsV2,CpuTune,0x00010001,1
+HKR,Parameters\DefaultsV2,CuMode,0x00010001,24
+HKR,Parameters\DefaultsV2,DpmIdleMHz,0x00010001,500
+HKR,Parameters\DefaultsV2,DpmMaxMHz,0x00010001,2000
+HKR,Parameters\DefaultsV2,DpmMode,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableCddDwmInterop,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableComputeQueue,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableDcnWrite,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableDirectFlipHandshake,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableDisplayModes,0x00010001,2
+HKR,Parameters\DefaultsV2,EnableDpAudio,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableDpAudioContainerId,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableDpAudioEndpoint,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableDpAudioStream,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableFanControl,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableFullWddm,0x00010001,2
+HKR,Parameters\DefaultsV2,EnableGart,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableGdiHwAccel,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableGfx,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableGpuPresentBlit,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableGpuSubmit,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableGpuVa,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableHandleIdentityProbe,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableHangBugcheck,0x00010001,0
+HKR,Parameters\DefaultsV2,EnableHwmon,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableIh,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableMmio,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableMmioWrite,0x00010001,0
+HKR,Parameters\DefaultsV2,EnableNativePteCopy,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableNativeSmu,0x00010001,1
+HKR,Parameters\DefaultsV2,EnablePagingNode,0x00010001,1
+HKR,Parameters\DefaultsV2,EnablePresentBlit,0x00010001,1
+HKR,Parameters\DefaultsV2,EnablePsp,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableScanoutAdmit,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableScanoutPlaneFormats,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableSmuMetrics,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableVidPnFlip,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableVmidPool,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableVram,0x00010001,1
+HKR,Parameters\DefaultsV2,EnableVramWrite,0x00010001,1
+HKR,Parameters\DefaultsV2,HangRecoveryMode,0x00010001,1
+HKR,Parameters\DefaultsV2,HwmonBasePort,0x00010001,0
+HKR,Parameters\DefaultsV2,KeepLog,0x00010001,0
+HKR,Parameters\DefaultsV2,LargePages,0x00010001,1
+HKR,Parameters\DefaultsV2,NotifyDpcInReport,0x00010001,1
+
+[Strings]
+PackageProductVersion = "0.1.0.0"
+Provider    = "ps4-uefi"
+DiskName    = "ps4gpu installation media"
+Name9924 = "PS4 Gladius Pro CUH-7xxx (3D test)"
+ServiceName = "PS4 GPU kernel-mode driver"

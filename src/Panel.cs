@@ -115,9 +115,9 @@ class Dashboard:Form {
     }
     internal void DisplayDevice(Device detected){
         dev=detected;headline.Text=dev.Name;status.Text=dev.Summary();
-        test.Visible=arm.Visible=reset.Visible=dev.Liverpool;
-        run.Visible=!dev.Found || dev.Liverpool;
-        bool pro=dev.Id=="9924";
+        test.Visible=arm.Visible=reset.Visible=dev.Wddm;
+        run.Visible=!dev.Found || dev.Wddm;
+        bool pro=dev.Id=="9924" && !dev.Pro3D;
         copyTest.Visible=pro && dev.Current;copyTest.Enabled=!installing && (dev.CanCopy || dev.PendingCopy);
         copyTest.Text=dev.PendingCopy?"Cancel 2D test":"Test 2D once";
         library.Visible=!pro;diagnostics.Visible=pro;
@@ -127,13 +127,13 @@ class Dashboard:Form {
         handoff.Text=dev.ProReport!=""?dev.ProReport:dev.StoreStatus+Environment.NewLine+"The Gladius driver records the display handoff when it starts.";
         startup.Text=dev.StartReport!=""?dev.StartReport:"No startup record available. After installing the driver, restart and let the desktop run for two minutes, then select Refresh.";
         install.Enabled=!installing && dev.Reason=="";
-        install.Text=dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":installing?"Installing…":"Install driver";
+        install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":installing?"Installing…":"Install driver";
         if(dev.CanRender)monitor=Gpu.OpenMonitor(0);
         arm.Enabled=dev.CanArm;reset.Enabled=dev.CanRender;test.Enabled=dev.CanRender && monitor!=IntPtr.Zero;
         run.Enabled=test.Enabled && Selected!=null;
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
-        else if(dev.Liverpool)notice.Text=dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
-        result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.StoreStatus+ (dev.Liverpool?". Starts at Stage 0." : ". Pro supports 1080p display only.");
+        else if(dev.Wddm)notice.Text=dev.EngineReport.Contains("failed") || dev.EngineReport.Contains("incomplete")?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
+        result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
         Poll();
     }
     async void QueueCopy(){
@@ -167,25 +167,26 @@ class Dashboard:Form {
             else if(exit==2)result.Text="Installation cancelled.";
             else result.Text="Installation failed. Check the Windows setupapi.dev.log file.";
         }catch(Exception e){Error(e);}finally{
-            installing=false;install.Text=dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":"Install driver";install.Enabled=dev.Reason=="";
+            installing=false;install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":"Install driver";install.Enabled=dev.Reason=="";
         }
     }
     void Report(){
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Text files (*.txt)|*.txt",FileName="Liverpool-report.txt"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine("Liverpool v0.3.0-test.1 graphics    "+DateTime.UtcNow.ToString("u"));
+            report.AppendLine("Liverpool v0.4.0-test.1 graphics    "+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
             report.AppendLine(dev.StoreStatus);
+            if(dev.Wddm)report.AppendLine("Last engine step   "+(dev.EngineReport==""?"unavailable":dev.EngineReport));
             report.AppendLine(dev.StartReport==""?"Driver startup record unavailable":dev.StartReport);
-            if(dev.Id=="9924")report.AppendLine("Gladius copy test pending    "+dev.PendingCopy+Environment.NewLine+"Last SDMA record    "+(dev.CopyReport==""?"unavailable":dev.CopyReport));
-            if(dev.Id=="9924")report.AppendLine(dev.ProReport==""?"Gladius probe unavailable":dev.ProReport);
+            if(dev.Id=="9924" && !dev.Pro3D)report.AppendLine("Gladius copy test pending    "+dev.PendingCopy+Environment.NewLine+"Last SDMA record    "+(dev.CopyReport==""?"unavailable":dev.CopyReport));
+            if(dev.Id=="9924" && !dev.Pro3D)report.AppendLine(dev.ProReport==""?"Gladius probe unavailable":dev.ProReport);
             report.AppendLine("Published INF   "+dev.Inf);
-            if(dev.Liverpool)report.AppendLine("DXGI 1002:"+dev.Id+"   "+(monitor!=IntPtr.Zero?"available":"unavailable"));
+            if(dev.Wddm)report.AppendLine("DXGI 1002:"+dev.Id+"   "+(monitor!=IntPtr.Zero?"available":"unavailable"));
             report.AppendLine(result.Text);
-            if(dev.Liverpool)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
+            if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
             report.AppendLine("CPU   "+values[2].Text);
             using(var search=new System.Management.ManagementObjectSearcher("SELECT Name,DeviceID,DriverVersion FROM Win32_VideoController"))
             using(var rows=search.Get())foreach(System.Management.ManagementObject row in rows)report.AppendLine("Display   "+row["Name"]+"    "+row["DriverVersion"]);
@@ -209,7 +210,7 @@ class Dashboard:Form {
         }
         int[] samples={load,temp<0?-1:temp/10,cpu};
         for(int n=0;n<3;n++){
-            if(dev.Id=="9924" && n<2){
+            if(dev.Id=="9924" && !dev.Pro3D && n<2){
                 string value=n==0?dev.StartFrames:dev.StartVolume;
                 values[n].Text=value==""?"\u2014":value;
                 continue;
@@ -249,7 +250,7 @@ class Dashboard:Form {
         using(var p=Process.Start(info))notice.Text="Launched "+Path.GetFileName(info.FileName)+" with the selected profile.";
     }
     void Stage(int n){
-        var now=Device.Scan();if(!now.CanRender || now.Id!=dev.Id || (n==8 && !now.CanArm))throw new InvalidOperationException("Check the Liverpool device, driver and firmware.");
+        var now=Device.Scan();if(!now.CanRender || now.Id!=dev.Id || (n==8 && !now.CanArm))throw new InvalidOperationException("Check the PS4 device, driver and firmware.");
         var cmd=Gpu.StageScript();
         string question=n==8?"Request full acceleration? This experimental mode can hang or lose video. Save work first. Allow the desktop to run for 60 seconds on each boot. Restart twice, then run the draw test.":"Return to display only? Restart once after the command finishes.";
         if(MessageBox.Show(this,question,"Change requested stage",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;

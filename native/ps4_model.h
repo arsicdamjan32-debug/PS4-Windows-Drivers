@@ -7,6 +7,18 @@ static __inline int Ps4Liverpool(LVP_U32 pci)
     return pci == 0x99201002u || pci == 0x99221002u || pci == 0x99231002u;
 }
 
+// Eight RBs and nine active CUs per shader engine. Each fuse mask spans ten slots.
+static __inline int Ps4ProTopology(unsigned long rb, const unsigned long *masks)
+{
+    unsigned i;
+    if (rb != 0xffu || !masks) return 0;
+    for (i=0; i<4; ++i) {
+        unsigned long off = 0x3ffu ^ masks[i];
+        if (!off || (off & (off-1)) || (off & ~0x3ffu)) return 0;
+    }
+    return 1;
+}
+
 // Guard the end before mapping the framebuffer. Compare ranges by distance
 // so a malformed memory descriptor cannot wrap an end address.
 static __inline int Ps4FrameRange(unsigned long long start, unsigned long long bytes)

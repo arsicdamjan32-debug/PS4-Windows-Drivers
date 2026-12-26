@@ -94,6 +94,11 @@ internal static class Checks {
             unit.Stage="8";check(unit.Upgrade==!unit.Liverpool,"Test 1 stage 8 guard "+did);
             unit.Version=unit.Liverpool?"1.0.5.0":"1.0.0.4";
             if(!unit.Liverpool){check(unit.Upgrade && !unit.CanCopy,"Upgrade Pro test 2");unit.Version="1.0.0.5";}
+            if(unit.Liverpool){
+                check(!unit.CanArm && !unit.Upgrade,"Old 1.0.5.0 driver cannot arm "+did);
+                unit.Stage="0";check(unit.Upgrade,"Upgrade 1.0.5.0 at stage zero "+did);
+                unit.Version="1.0.6.0";
+            }
             var record=StartRecord(did,0);unit.ReadStart(record);
             check(unit.LastStart.Contains("display only") && unit.StartFrames=="581" && unit.StartReport.Contains("724 regions copied"),"Startup record despite stage 8 request "+did);
             unit.ReadStart(StartRecord(did,8));check(unit.Liverpool?unit.LastStart.Contains("WDDM stage 8") && unit.StartFrames=="":unit.LastStart=="","Full WDDM restricted "+did);
@@ -104,6 +109,21 @@ internal static class Checks {
             Array.Resize(ref record,68);unit.ReadStart(record);check(unit.StartReport=="","Truncated startup record "+did);
             var table=Store(!unit.Liverpool);unit.CheckStore(table);
             check(unit.Firmware && unit.CanArm==unit.Liverpool && !unit.Upgrade,"Stage gate and model firmware "+did);
+            if(!unit.Liverpool){
+                check(unit.CanInstall3D && unit.Target=="ps4gpu" && unit.Reason=="" && !unit.CanArm,"Opt in from healthy Pro display driver");
+                Install.Verify(unit);
+                unit.PendingCopy=true;check(!unit.CanInstall3D && unit.Reason!="","Block competing SDMA test");unit.PendingCopy=false;
+                unit.Service="ps4gpu";unit.Version="1.1.0.0";unit.ReadStart(StartRecord(did,8));
+                check(unit.Current && unit.CanRender && unit.CanArm && !unit.CanCopy && unit.LastStart.Contains("WDDM stage 8"),"Pro WDDM 3D route");
+                byte[] step=new byte[24];Word(step,0,0x50534701);Word(step,4,unchecked((int)0x99241002));Word(step,8,4);
+                BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(step,16);
+                Word(step,12,unchecked((int)0xc0000001));unit.ReadEngine(step);check(unit.EngineReport.Contains("GFX ring    failed 0xC0000001"),"Preserve GFX failure after fallback");
+                Word(step,12,259);unit.ReadEngine(step);check(unit.EngineReport.Contains("incomplete"),"Unfinished engine test");
+                Word(step,4,unchecked((int)0x99231002));unit.ReadEngine(step);check(unit.EngineReport=="","Reject other console engine record");
+                unit.CheckStore(Store(false));check(!unit.CanArm,"No Pro WDDM with Liverpool microcode");
+                unit.Version="1.0.6.0";check(!unit.CanRender && !unit.CanArm,"Wrong WDDM family blocked");
+                unit.Service="ps4dod";unit.Version="1.0.0.5";unit.CheckStore(table);
+            }
             unit.CopyReady=true;check(unit.CanCopy==!unit.Liverpool,"Restrict copy test to Pro "+did);
             unit.PendingCopy=true;check(!unit.CanCopy,"No duplicate copy test "+did);unit.PendingCopy=false;
             unit.CheckStore(Store(unit.Liverpool));check(!unit.CanCopy,"No copy test with wrong firmware "+did);check(!unit.Firmware && !unit.CanArm && unit.StoreStatus.Contains("RLC"),"Reject wrong RLC "+did);
@@ -147,7 +167,20 @@ internal static class Checks {
                 }
                 child.DrawToBitmap(bmp,child.Bounds);
             }
-            check(diag && !games,"Pro diagnostics replace game controls"); form.Hide();bmp.Save(output+".png",System.Drawing.Imaging.ImageFormat.Png);
+            check(diag && !games,"Pro diagnostics replace game controls");bmp.Save(output+".png",System.Drawing.Imaging.ImageFormat.Png);
+            pro.Service="ps4gpu";pro.Version="1.1.0.0";pro.Stage="8";pro.ReadStart(StartRecord("9924",8));
+            form.DisplayDevice(pro);Application.DoEvents();
+            games=false;bool arm=false,copyButton=false;
+            foreach(Control child in form.Controls)if(child.Visible){
+                foreach(Control item in child.Controls)if(item.Visible){
+                    if(item.Text=="Game profiles")games=true;
+                    if(item.Text=="Stage 8" && item.Enabled)arm=true;
+                    if(item.Text=="Test 2D once")copyButton=true;
+                }
+                child.DrawToBitmap(bmp,child.Bounds);
+            }
+            check(arm && games && !copyButton,"Pro WDDM game controls and stage selection");
+            form.Hide();bmp.Save(output+".render.png",System.Drawing.Imaging.ImageFormat.Png);
         }
         check(true,"Pro UI fixture render");
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");

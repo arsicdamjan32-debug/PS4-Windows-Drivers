@@ -12,10 +12,16 @@ internal class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
+    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version=="1.1.0.0";}}
+    public bool Wddm {get{return Liverpool || Pro3D;}}
+    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.5";}}
+    public bool CanInstall3D {get{return Offer3D && Edk && TestMode && SupportedOS && Firmware && !PendingCopy && Hardware.Length!=0;}}
+    public bool Select3D {get{return CanInstall3D || Pro3D;}}
+    public string Payload {get{return Select3D?"9924-render":Id;}}
     internal const int CopyOnce=unchecked((int)0x99240301u);
     public bool PendingCopy,CopyReady;
     public string CopyReport="",DriverKey="";
-    public bool CanCopy {get{return Edk && SupportedOS && Current && Id=="9924" && Firmware && TestMode && CopyReady && !PendingCopy;}}
+    public bool CanCopy {get{return Edk && SupportedOS && Current && !Pro3D && Id=="9924" && Firmware && TestMode && CopyReady && !PendingCopy;}}
     internal static bool ValidProbe(byte[] data){
         return data!=null && data.Length==40 && ReadProReport(data)!="" && BitConverter.ToUInt32(data,16)==2 &&
             BitConverter.ToUInt32(data,20)==1 && BitConverter.ToUInt32(data,28)==1 && BitConverter.ToUInt32(data,32)==2;
@@ -30,8 +36,20 @@ internal class Device {
         try{return states[state]+"    /    "+moves+" moves    "+fills+" fills    /    "+DateTime.FromFileTimeUtc(stamp).ToString("u");}
         catch(ArgumentOutOfRangeException){return "";}
     }
+    public string EngineReport="";
+    internal void ReadEngine(byte[] data){
+        EngineReport="";
+        if(!Wddm || data==null || data.Length!=24 || BitConverter.ToUInt32(data,0)!=0x50534701u ||
+           BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
+        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging"};
+        uint step=BitConverter.ToUInt32(data,8),code=BitConverter.ToUInt32(data,12);
+        long time=BitConverter.ToInt64(data,16);
+        if(step>=steps.Length || time<=0)return;
+        try{EngineReport=steps[step]+"    "+(code==0?(step==0?"":"passed"):code==259?"incomplete":"failed 0x"+code.ToString("X8"))+"    "+DateTime.FromFileTimeUtc(time).ToString("u");}
+        catch(ArgumentOutOfRangeException){}
+    }
     public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
-    public bool Current {get{return Bound && Version==(Liverpool?"1.0.5.0":"1.0.0.5");}}
+    public bool Current {get{return Bound && Version==(Liverpool?"1.0.6.0":Pro3D?"1.1.0.0":"1.0.0.5");}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
         StartReport=LastStart=StartFrames=StartVolume="";
@@ -41,7 +59,7 @@ internal class Device {
         uint width=BitConverter.ToUInt32(data,20), height=BitConverter.ToUInt32(data,24), pitch=BitConverter.ToUInt32(data,28);
         long stamp=BitConverter.ToInt64(data,32);
         ulong frames=BitConverter.ToUInt64(data,40), regions=BitConverter.ToUInt64(data,48), copies=BitConverter.ToUInt64(data,56), bytes=BitConverter.ToUInt64(data,64);
-        if(state<1 || state>6 || level>8 || (!Liverpool && level!=0) || stamp<=0 || copies>regions)return;
+        if(state<1 || state>6 || level>8 || (!Wddm && level!=0) || stamp<=0 || copies>regions)return;
         DateTime utc;try{utc=DateTime.FromFileTimeUtc(stamp);}catch(ArgumentOutOfRangeException){return;}
         bool started=state==2 || state==3 || state==6;
         if(started && (width==0 || width>4096 || height==0 || height>4096 || pitch<width*4 || pitch>65536))return;
@@ -78,20 +96,26 @@ internal class Device {
     public bool Healthy;
     public string StoreStatus="PS4F missing";
     public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4")));}}
-    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
+    public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
     public bool Upgrade {get{return OldDisplay || (OldLiverpool && Stage=="0");}}
     public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}
-    public bool CanRender {get{return Liverpool && Bound && Edk;}}
-    public string Target {get{return Liverpool?"ps4gpu":"ps4dod";}}
+    public bool CanRender {get{return Wddm && Bound && Edk;}}
+    public string Target {get{return Liverpool || Select3D?"ps4gpu":"ps4dod";}}
     public string Reason {
         get {
             if(Ambiguous) return "Multiple PS4 display devices found. Installation is blocked.";
             if(!Found) return "Offline mode. Open this panel in Windows on your PS4 to detect the model.";
             if(!Edk) return "No matching 42EDK II ACPI table. Installation is blocked.";
             if(!SupportedOS) return "Requires Windows x64 build 19041 or newer.";
+            if(Offer3D){
+                if(PendingCopy)return "Cancel the queued 2D test before installing the Pro 3D test driver.";
+                if(!Firmware)return StoreStatus+". Pro 3D requires matching Gladius firmware.";
+                if(!TestMode)return "Pro 3D requires Windows Test Mode.";
+                return CanInstall3D?"":"Missing hardware ID. Check Device Manager.";
+            }
             if(OldLiverpool && Stage!="0")return "Select Stage 0 and restart before updating this Liverpool driver.";
-            if(Bound && !Upgrade && Liverpool && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
-            if(Bound && !Upgrade) return Liverpool?"Use the draw test after stage 8 and two restarts to confirm acceleration.":PendingCopy?"One SDMA test is queued. Restart once to try it.":CanCopy?"Optional SDMA desktop test available. 3D games are unsupported.":"CPU display fallback. Check PS4F, MSI and the last probe. No Pro 3D support.";
+            if(Bound && !Upgrade && Wddm && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
+            if(Bound && !Upgrade) return Wddm?"Use the draw test after Stage 8 and two restarts to check acceleration.":"Display driver version unrecognized. Check Device Manager.";
             if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";
             if(!Upgrade && Service.Length!=0 && !Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) return "Another driver or device error is present. Check Device Manager before installing.";
             if(Hardware.Length==0)return "No matching Plug and Play hardware ID. Check the display device in Device Manager.";
@@ -157,13 +181,16 @@ internal class Device {
             if(d.Found)return new Device{Ambiguous=true,Name="Conflicting PS4 hardware IDs"};
             d=next;d.Service=Convert.ToString(row["Service"]);
             d.Healthy=Convert.ToString(row["ConfigManagerErrorCode"])=="0";
-            d.Bound=d.Healthy && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase);
+
             using(var dev=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\"+d.Instance)){
                 if(dev!=null)d.Hardware=HardwareId(d.Id,dev.GetValue("HardwareID") as string[]);
                 string key=dev==null?null:dev.GetValue("Driver") as string;
                 if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){
+                    if(drv!=null)d.Version=Convert.ToString(drv.GetValue("DriverVersion"));
+                    d.Bound=drv!=null && d.Healthy && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase);
                     if(drv!=null && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase))d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
-                    if(drv!=null && d.Id=="9924" && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase)){
+                    if(drv!=null && d.Wddm && d.Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase))d.ReadEngine(drv.GetValue("Ps4EngineStart") as byte[]);
+                    if(drv!=null && d.Id=="9924" && !d.Pro3D && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase)){
                         var probe=drv.GetValue("GladiusLastProbe") as byte[];
                         d.ProReport=ReadProReport(probe);d.CopyReady=ValidProbe(probe);d.DriverKey=key;
                         d.CopyReport=ReadCopy(drv.GetValue("GladiusLastCopy") as byte[]);
@@ -187,11 +214,11 @@ internal class Device {
     }
     public string Summary(){
         if(!Found)return "Supported families    /    PS4 Fat, Slim and Pro";
-        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Liverpool?"   Requested "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
+        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Wddm?"   Requested "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
     }
     public string PackageDirectory(){
         if(!Found || Ambiguous)throw new InvalidOperationException("No unique PS4 display adapter.");
         if(Liverpool)return Gpu.Package();
-        return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","Gladius",Id));
+        return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","Gladius",Id,Select3D?"Render":""));
     }
 }

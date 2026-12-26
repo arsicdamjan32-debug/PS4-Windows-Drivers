@@ -1,0 +1,58 @@
+--- a/src/amd/common/ac_gpu_info.c
++++ b/src/amd/common/ac_gpu_info.c
+@@ -730,10 +730,10 @@
+          identify_chip2(GODAVARI, KABINI);
+          /* Liverpool (PS4) reports FAMILY_KV with external_rev = rev_id + 0x61 (ps4-linux
+           * cik.c), inside Kaveri's SPOOKY range, so only the PCI device ID tells them apart.
+-          * Gladius (PS4 Pro, 0x9924) is a different configuration and is not handled here.
++          * Gladius shares GFX7 compiler workarounds but uses four SEs and distinct raster state.
+           */
+          if (device_info->device_id == 0x9920 || device_info->device_id == 0x9922 ||
+-             device_info->device_id == 0x9923)
++             device_info->device_id == 0x9923 || device_info->device_id == 0x9924)
+             info->family = CHIP_LIVERPOOL;
+          break;
+       case FAMILY_VI:
+@@ -2421,10 +2421,10 @@
+       raster_config = 0x16000012;
+       raster_config_1 = 0x00000000;
+       break;
+-   /* 2 SEs / 4 RBs, ps4-linux gfx_v7_0.c gfx_v7_0_get_csb_buffer (CHIP_LIVERPOOL) */
++   /* ps4-linux gfx_v7_0_get_csb_buffer for Liverpool and Gladius. */
+    case CHIP_LIVERPOOL:
+       raster_config = 0x2a00161a;
+-      raster_config_1 = 0x00000000;
++      raster_config_1 = info->pci_id == 0x9924 ? 0x0000002e : 0;
+       break;
+    /* 2 SEs / 8 RBs */
+    case CHIP_TAHITI:
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
+@@ -11,6 +11,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#include <stdlib.h>
+ #include "radv_wddm2_caps.h"
+ #include "radv_wddm2_bc250.h"
+ #include "common/ac_gpu_info.h"
+@@ -114,6 +115,9 @@
+    info->mec_fw_version = bc250_rd32(blob, BC250_OFF_FW_MEC);
+    info->mec_fw_feature = bc250_rd32(blob, BC250_OFF_FW_MEC + 4);
+ 
++   if (dev->device_id == 0x9924 && (dev->num_shader_engines != 4 || dev->num_shader_arrays_per_engine != 1 ||
++                                    dev->num_rb_pipes != 8 || dev->enabled_rb_pipes_mask != 0xff))
++      return false;
+    if (!ac_identify_chip(info, dev)) {
+       fprintf(stderr, "radv-wddm2: ac_identify_chip refused the caps blob\n");
+       return false;
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
+@@ -900,6 +900,7 @@
+        * name is not in that query. The Linux ICD reports AMD BC-250.
+        */
+       snprintf(ws->gpu_info.marketing_name, sizeof(ws->gpu_info.marketing_name), "%s",
++               ws->gpu_info.pci_id == 0x9924 ? "AMD Gladius (PlayStation 4 Pro)" :
+                ws->gpu_info.family == CHIP_LIVERPOOL ? "AMD Liverpool (PlayStation 4)" : "AMD BC-250");
+    } else if (!NT_SUCCESS(status)) {
+       amdgpu_wddm_log("Can't query marketing name\n");

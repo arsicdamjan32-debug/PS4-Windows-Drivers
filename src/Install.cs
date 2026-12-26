@@ -18,7 +18,7 @@ internal static class Install {
     internal static void Verify(Device d,string dest=null){
         string dir=d.PackageDirectory();bool sys=false,inf=false;
         foreach(string line in Resource("payload.sha256").Split('\n')){
-            var part=line.Trim().Split(' ');if(part[0]!=d.Id)continue;
+            var part=line.Trim().Split(' ');if(part[0]!=d.Payload)continue;
             string file=Path.Combine(dir,part[1]);
             if(dest!=null){string copy=Path.Combine(dest,part[1]);File.Copy(file,copy,false);file=copy;}
             if(!Gpu.Digest(file).Equals(part[2],StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Wrong or changed package file: "+part[1]+". Extract the complete multi-model ZIP again.");
@@ -31,11 +31,12 @@ internal static class Install {
         if(d.Reason!="")throw new InvalidOperationException(d.Reason);
         if(!d.Edk || d.Id!=id)throw new InvalidOperationException("The detected adapter changed. Refresh and try again.");
     }
-    static void Sign(string dir,string service){
+    static void Sign(string dir,string service,bool pro3D){
         string path=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
         var start=new ProcessStartInfo(path,"-NoProfile -NonInteractive -Command \"& ([scriptblock]::Create([Console]::In.ReadToEnd()))\""){
             UseShellExecute=false,WorkingDirectory=dir,RedirectStandardInput=true,RedirectStandardError=true,CreateNoWindow=true};
         start.EnvironmentVariables["LIVERPOOL_SERVICE"]=service;
+        start.EnvironmentVariables["LIVERPOOL_RENDER"]=pro3D?"1":"0";
         start.EnvironmentVariables["PSModulePath"]=Path.Combine(Path.GetDirectoryName(path),"Modules");
         using(var p=Process.Start(start)){
             p.StandardInput.Write(Resource("Sign.ps1"));p.StandardInput.Close();
@@ -62,11 +63,11 @@ internal static class Install {
     internal static int CopyTest(bool enable){
         if(!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))return 1;
         var d=Device.Scan();
-        if(!d.Current || !d.Edk || d.Id!="9924" || (enable?!d.CanCopy:!d.PendingCopy))return 1;
+        if(d.Pro3D || !d.Current || !d.Edk || d.Id!="9924" || (enable?!d.CanCopy:!d.PendingCopy))return 1;
         if(!System.Text.RegularExpressions.Regex.IsMatch(d.DriverKey,@"^\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}$",System.Text.RegularExpressions.RegexOptions.IgnoreCase))return 1;
         if(enable && MessageBox.Show("Run the experimental PS4 Pro SDMA0 engine on the next driver start?\n\nThis can hang Windows or interrupt HDMI. Back up your work and prepare Safe Mode recovery. This tests desktop moves and solid fills only. No 3D acceleration or automatic restart.","PS4 Pro 2D test",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         var now=Device.Scan();
-        if(now.Instance!=d.Instance || now.DriverKey!=d.DriverKey || !now.Current || !now.Edk || (enable?!now.CanCopy:!now.PendingCopy))return 1;
+        if(now.Pro3D || now.Instance!=d.Instance || now.DriverKey!=d.DriverKey || !now.Current || !now.Edk || (enable?!now.CanCopy:!now.PendingCopy))return 1;
         using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+d.DriverKey,true)){
             if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version))return 1;
             if(enable)key.SetValue("GladiusCopyOnce",Device.CopyOnce,RegistryValueKind.DWord);
@@ -79,17 +80,18 @@ internal static class Install {
         var principal=new WindowsPrincipal(WindowsIdentity.GetCurrent());
         if(!principal.IsInRole(WindowsBuiltInRole.Administrator))throw new UnauthorizedAccessException("Administrator rights required.");
         var d=Device.Scan(); RequireMatch(d,id);
-        if(MessageBox.Show("Install the experimental "+(d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\nThis replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
+        if(MessageBox.Show("Install the experimental "+(d.Select3D?"Gladius x64 3D test driver (Stage 0 first, Stage 8 optional, untested on hardware)":d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\nThis replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);
         foreach(var sid in new[]{WellKnownSidType.BuiltinAdministratorsSid,WellKnownSidType.LocalSystemSid})
             acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid,null),FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
         string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Liverpool-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir,acl);
         try{
-            Verify(d,dir);Sign(dir,d.Target);
+            Verify(d,dir);Sign(dir,d.Target,d.Select3D);
             var current=Device.Scan();RequireMatch(current,id);
             if(current.Service!=d.Service || current.Version!=d.Version || current.Hardware!=d.Hardware || !String.Equals(current.Instance,d.Instance,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Display instance changed during preparation.");
-            if(current.Liverpool)DisarmPreviousRequest();
+            if(current.Payload!=d.Payload)throw new InvalidOperationException("Package selection changed.");
+            if(current.Liverpool || current.Select3D)DisarmPreviousRequest();
             bool reboot;
             if(!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero,current.Hardware,Path.Combine(dir,d.Target+".inf"),1,out reboot)){
                 int error=Marshal.GetLastWin32Error();

@@ -19,6 +19,8 @@ function Set-AuthenticodeSignature([string]$FilePath,$Certificate,$HashAlgorithm
 function New-FileCatalog($Path,$CatalogFilePath,$CatalogVersion) {
     if($CatalogVersion -ne 2 -or [IO.Path]::GetFileName($CatalogFilePath) -ne "$env:LIVERPOOL_SERVICE.cat"){throw 'Bad catalog'}
 }
+$pro=$env:LIVERPOOL_RENDER
+$env:LIVERPOOL_RENDER="0"
 $old=$env:LIVERPOOL_SERVICE
 try {
     foreach ($target in 'ps4dod','ps4gpu') {
@@ -31,4 +33,9 @@ try {
         if($signed -match 'amdgpu_wddm_(radv|dxvk)'){throw 'Changing a pinned DLL'}
         Write-Output "PASS $target signing plan, $($signed.Count) files (mock)"
     }
-} finally { $env:LIVERPOOL_SERVICE=$old }
+    $env:LIVERPOOL_RENDER="1"
+    $signed.Clear()
+    & ([scriptblock]::Create($text))
+    if(($signed -join ',') -ne 'ps4gpu.sys,ps4gpuumd.dll,vulkan_radeon.dll,bc250d3d_router.dll,bc250d3d.dll,ps4gpu.cat'){throw 'Unexpected Pro 3D signing plan'}
+    Write-Output 'PASS Pro WDDM signing plan (mock)'
+} finally { $env:LIVERPOOL_SERVICE=$old; $env:LIVERPOOL_RENDER=$pro }
