@@ -1,11 +1,12 @@
-Liverpool 0.8 | Optional x64 software OpenGL comparison
+Liverpool 0.8.1 | Isolated x64 software OpenGL comparison
 
 This is a CPU renderer for 64-bit Windows applications. It does not require
 Stage 8, a PS4 hardware driver, a Vulkan loader or administrator rights.
 It can be much slower than hardware. It cannot fix a missing runtime,
 broken installation, incompatible processor instruction or launcher fault.
 
-1. Extract to a NEW folder away from Panel, Windows and any games.
+1. In a full kit use Graphics tests > CPU OpenGL. For the standalone ZIP,
+   extract to a new folder away from Panel, Windows and any games.
 2. Open a command prompt in that folder and run SoftGL.exe. A pass shows
    softpipe, a GL version, GLSL draw, pixel readback and swap checks. This
    executable tests its own folder. No files are installed.
@@ -18,7 +19,7 @@ broken installation, incompatible processor instruction or launcher fault.
    OpenGL launch with the active driver. Some games ignore local libraries.
    A working software test does not confirm hardware rendering.
 5. After the test, close the game. Remove only the two files you added,
-   checking that they still match SHA256SUMS.txt. Leave other files alone.
+   checking them against SHA256SUMS.txt at the root of your kit. Leave other files alone.
 
 Never install this pair in System32, SysWOW64, DriverStore or Panel.
 Do not use it for a 32-bit game. Do not copy the RadeonSI bridge into a game.

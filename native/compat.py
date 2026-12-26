@@ -8,7 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
 targets = root / 'build/gl7/out64/src/gallium/targets'
-output = root / 'Liverpool-Software-OpenGL-x64-v0.8.0.zip'
+output = root / 'Liverpool-Software-OpenGL-x64-v0.8.1.zip'
 files = {
     'opengl32.dll': targets/'libgl-gdi/opengl32.dll',
     'ps4gpu_gl.dll': targets/'wgl/ps4gpu_gl.dll',

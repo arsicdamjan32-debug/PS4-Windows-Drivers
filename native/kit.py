@@ -30,9 +30,22 @@ for f in (family/'licenses').rglob('*'):
     if f.is_file():files['ps4gpu/'+f.relative_to(family).as_posix()]=f
 for f in ['NOTICE','LICENSE.md','THIRD-PARTY.md','telemetry.patch']:
     files['ps4gpu/'+f]=family/f
-for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','gladius-gl.patch','gl.cmd','ps4_pixels.h','render.py','radv.cmd','test-render.py','test-gl.py','test-gl.cpp','test-radv.py','test-radv.c','test-radv.cpp','compat.py','compat.txt','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','ps4gpu_ioctl.h','ps4_metrics.h','test-models.py','test-start.c','test-query.c','test-frames.cpp','verify.ps1','test-engine.c','test-frame-copy.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
+for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','gladius-gl.patch','gl.cmd','ps4_pixels.h','render.py','radv.cmd','test-render.py','test-gl.py','test-gl.cpp','test-radv.py','test-radv.c','test-radv.cpp','compat.py','compat.txt','panel-assets.py','loader.cmd','loader.py','loader_hash.h','loader_test.py','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','ps4gpu_ioctl.h','ps4_metrics.h','test-models.py','test-start.c','test-query.c','test-frames.cpp','verify.ps1','test-engine.c','test-frame-copy.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
     files['native/'+f]=root/'native'/f
 for f in ['Liverpool.exe','LiverpoolGpu.dll','Compact.exe']:files['Panel/'+f]=root/'Panel'/f
+for f in ['vulkan-1.dll','NOTICE.txt']:
+    name='Panel/Vulkan/'+f
+    if (root/name).read_bytes()!=(root/'build/loader/panel'/f).read_bytes():raise ValueError(name)
+    files[name]=root/name
+pin=bytes(int(s,16) for s in re.findall(r'0x([0-9a-f]{2})',(root/'native/loader_hash.h').read_text()))
+if sha256(files['Panel/Vulkan/vulkan-1.dll'].read_bytes()).digest()!=pin:raise ValueError('Vulkan loader hash')
+soft={line.split('  ',1)[1]:line.split('  ',1)[0] for line in (root/'build/softgl.sha256').read_text().splitlines()}
+if set(soft)!={'SoftGL.exe','opengl32.dll','ps4gpu_gl.dll'}:raise ValueError('SoftwareGL catalog')
+for name,digest in soft.items():
+    file=root/'SoftwareGL'/name
+    if sha256(file.read_bytes()).hexdigest()!=digest:raise ValueError(name)
+    files['SoftwareGL/'+name]=file
+files['SoftwareGL/README.txt']=root/'native/compat.txt'
 for f in (root/'src').iterdir():
     if f.is_file(): files['src/'+f.name]=f
 for name in ('Build.cmd','Liverpool.proj','CMakeLists.txt','ENGINEERING.md'): files[name]=root/name
@@ -40,7 +53,7 @@ files['README.md']=root/'ACCELERATION.md'
 files['ACCELERATION.md']=root/'ACCELERATION.md'
 files['PS4-PRO.md']=root/'PS4-PRO.md'
 files['THIRD-PARTY.md']=root.parent/'PS4-Windows-Drivers/THIRD-PARTY.md'
-path=root/'Liverpool-v0.8.0-test.1.zip'
+path=root/'Liverpool-v0.8.1-test.1.zip'
 manifest={}
 with ZipFile(path.with_suffix('.tmp'),'w',ZIP_DEFLATED,compresslevel=3) as z:
     for key,file in sorted(files.items()):

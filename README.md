@@ -1,6 +1,10 @@
 # PS4 Windows Drivers
 
-**Liverpool v0.8.0-test.1 for PS4 Fat, Slim and Pro**
+**Liverpool v0.8.1 development build for PS4 Fat, Slim and Pro**
+
+The launcher separates the requested stage, recorded startup and live WDDM status. It now checks DXGI and KMT adapter identity, reports WGL context failures, includes CPU OpenGL and a private Vulkan test loader, and matches game crashes to the launched process. See [Pro troubleshooting](PS4-PRO.md#checking-an-existing-installation) or [all models](ACCELERATION.md#checking-an-existing-installation). No kernel driver update is needed for a working v0.8.0 installation.
+
+The downloads below are the previously published v0.8.0 kits.
 
 ## Download v0.8 for Windows x64
 
