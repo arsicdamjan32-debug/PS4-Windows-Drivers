@@ -34,30 +34,620 @@
     if (!ac_identify_chip(info, dev)) {
        fprintf(stderr, "radv-wddm2: ac_identify_chip refused the caps blob\n");
        return false;
---- a/src/gallium/winsys/amdgpu/wddm/amdgpu_wddm_winsys.c
-+++ b/src/gallium/winsys/amdgpu/wddm/amdgpu_wddm_winsys.c
-@@ -186,6 +186,9 @@
-       fprintf(stderr, "amdgpu-wddm: caps blob refused\n");
-       goto fail;
+--- a/src/gallium/frontends/d3d10umd/Device.cpp
++++ b/src/gallium/frontends/d3d10umd/Device.cpp
+@@ -137,11 +137,18 @@
+ 
+    struct pipe_screen *screen = pAdapter->screen;
+    struct pipe_context *pipe = screen->context_create(screen, NULL, 0);
++   if (!pipe)
++      return E_OUTOFMEMORY;
+    pDevice->pipe = pipe;
+ #ifdef D3D10UMD_HW_SCREEN
+    pDevice->windowBridge = WindowBridgeCreatingDevice();
+ #endif
+    pDevice->cso = cso_create_context(pipe, CSO_NO_VBUF);
++   if (!pDevice->cso) {
++      pipe->destroy(pipe);
++      pDevice->pipe = NULL;
++      return E_OUTOFMEMORY;
++   }
+ 
+    pDevice->empty_vs = CreateEmptyShader(pDevice, MESA_SHADER_VERTEX);
+    pDevice->empty_fs = CreateEmptyShader(pDevice, MESA_SHADER_FRAGMENT);
+@@ -303,6 +310,8 @@
+       _Blt;
+ 
+ #ifdef D3D10UMD_HW_SCREEN
++   if (pDevice->windowBridge)
++      WindowBridgeDeviceCreated();
+    /* A hardware screen presents through DWM's shared surfaces like any GPU driver: redirected Blts into a window's
+     * surface and flip-model chains bound to a composition surface. DXGI_STATUS_NO_REDIRECTION (below, right for a
+     * software rasterizer that draws into the window by GDI) made DXGI present every window chain as an unredirected
+--- a/src/gallium/frontends/d3d10umd/DxgiFns.cpp
++++ b/src/gallium/frontends/d3d10umd/DxgiFns.cpp
+@@ -248,7 +248,11 @@
+    /* The bridge device: the frame is the stage (a D3D application's, same screen) or a surface of another driver
+     * in this process named by its address (Vulkan). Copied here on the GPU into this swap chain's back buffer. */
+    struct pipe_resource *bridge_from = NULL, *bridge_stage = NULL;
+-   if (device->windowBridge && !WindowBridgeParkedFrame()) {
++   WindowBridgeFrame parked;
++   const WindowBridgeFrame *frame = device->windowBridge && WindowBridgeReadFrame(&parked) ? &parked : nullptr;
++   if (frame && !WddmSurfacesEnabled(device))
++      return E_NOTIMPL;
++   if (device->windowBridge && !frame) {
+       AcquireSRWLockShared(&g_bridgeStageLock);
+       pipe_resource_reference(&bridge_stage, g_bridgeStage);
+       ReleaseSRWLockShared(&g_bridgeStageLock);
+@@ -258,7 +262,6 @@
+       /* A frame of another driver in this process (Vulkan), named by its GPU virtual address: wrapped once as a
+        * linear texture of this screen (the winsys neither owns nor frees it) and kept for the next frames of the
+        * same swap chain image. */
+-      const struct WindowBridgeFrame *frame = WindowBridgeParkedFrame();
+       static struct { struct WindowBridgeFrame key; struct pipe_resource *tex; } cache[8];
+       static unsigned next;
+       for (unsigned i = 0; frame && i < ARRAY_SIZE(cache); i++)
+@@ -296,6 +299,10 @@
+          }
+       }
     }
-+   /* Only for the Pro WDDM package. */
-+   if (ws->info.pci_id != 0x9924 || ws->info.gfx_level != GFX7 || ws->info.num_cu != 36)
-+      goto fail;
-    /* GTT: the caps blob's GTT word is 0 on this KMD by design (wddm.c VramPatchCaps: "the winsys
-     * must use GETSEGMENTSIZE's SharedSystemMemorySize"), as RADV's fill_gpu_info does. Liverpool is
-     * an APU, so ac_fill_memory_info took max_heap_size_kb from that 0 too. */
-@@ -201,7 +204,7 @@
-    ws->info.valid_luid = true;
-    memcpy(ws->info.luid, &ws->luid, sizeof(ws->info.luid));
-    snprintf(ws->info.marketing_name, sizeof(ws->info.marketing_name), "%s",
--            ws->info.family == CHIP_LIVERPOOL ? "AMD Radeon (PS4 Liverpool)" : "AMD BC-250");
-+            "AMD Gladius (PlayStation 4 Pro)");
++   /* A successful flip without an imported source would show a blank window
++    * and prevent the caller from using its alternate presentation path. */
++   if (frame && (!bridge_from || !pSrcResource || !pSrcResource->resource))
++      return E_FAIL;
+    if (device->windowBridge && bridge_from && pSrcResource && pSrcResource->resource) {
+       struct pipe_resource *from = bridge_from, *to = pSrcResource->resource;
+       struct pipe_blit_info b;
+@@ -395,7 +402,7 @@
+    if (!screen->flush_frontbuffer && pSrcResource && pSrcResource->resource && WddmSurfacesEnabled(device) && !to_gdi) {
+       HRESULT hr = WddmPresent(device, pSrcResource, CastResource(pPresentData->hDstResource),
+                                pPresentData->pDXGIContext, pPresentData->Flags.Value);
+-      if (SUCCEEDED(hr) || hr == DXGI_ERROR_DEVICE_HUNG)
++      if (SUCCEEDED(hr) || hr == DXGI_ERROR_DEVICE_HUNG || device->windowBridge)
+          return hr;
+       D3D10UmdErrorPrintf("_Present: runtime present %08lx, falling back to GDI\n", (unsigned long)hr);
+       static bool logged;
+--- a/src/gallium/frontends/d3d10umd/WddmSurface.cpp
++++ b/src/gallium/frontends/d3d10umd/WddmSurface.cpp
+@@ -420,7 +420,10 @@
+    const int64_t t0 = os_time_get_nano();
+    struct pipe_fence_handle *fence = NULL;
+    pipe->flush(pipe, &fence, 0);
+-   bool done = !fence || pipe->screen->fence_finish(pipe->screen, NULL, fence, 2000ull * 1000 * 1000);
++   /* A bridge references a different driver's allocation by VA. Never
++    * report it as consumed without a successful D3D fence wait. */
++   bool done = fence ? pipe->screen->fence_finish(pipe->screen, NULL, fence, 2000ull * 1000 * 1000)
++                     : !device->windowBridge;
+    pipe->screen->fence_reference(pipe->screen, &fence, NULL);
+    device->stats.presentCopyTicks += os_time_get_nano() - t0;
+    device->sharedDirty = FALSE; /* everything submitted so far is finished */
+--- a/src/gallium/frontends/d3d10umd/WindowBridge.cpp
++++ b/src/gallium/frontends/d3d10umd/WindowBridge.cpp
+@@ -24,17 +24,24 @@
+    IDCompositionVisual *visual;
+    IUnknown *surface;
+    HANDLE surfaceHandle;
+-   bool failed;
++   ULONGLONG retryAfter;
+ };
  
-    ws->va_top = ws->info.gfx_level >= GFX9 ? AMDGPU_WDDM_GFX9_VM_TOP : AMDGPU_WDDM_GFX6_VM_TOP;
+ Bridge g_bridges[8];
+ SRWLOCK g_lock = SRWLOCK_INIT;
+ thread_local int t_creating;
++thread_local bool t_created;
++SRWLOCK g_frameLock = SRWLOCK_INIT;
++WindowBridgeFrame g_current;
++bool g_read;
  
+ template <typename T> void Release(T *&p) { if (p) { p->Release(); p = nullptr; } }
+ 
+ void Destroy(Bridge &b)
+ {
++   /* A failed composition target must not continue covering the GDI fallback. */
++   if (b.target && b.composition && SUCCEEDED(b.target->SetRoot(nullptr)))
++      b.composition->Commit();
+    Release(b.visual);
+    Release(b.surface);
+    if (b.surfaceHandle) { CloseHandle(b.surfaceHandle); b.surfaceHandle = nullptr; }
+@@ -45,36 +52,18 @@
+    Release(b.device);
+ }
+ 
+-/* In a process that carries its own dxgi.dll (DXVK), the loader binds Microsoft's d3d11.dll to that one by its
+- * name, and device creation then faults inside d3d11.dll. So the imports of dxgi.dll in the system d3d11.dll,
+- * bound and delay-loaded, are pointed at the system dxgi.dll, loaded by its full path. Nothing is touched when
+- * the process's dxgi.dll is the system's. */
+-void BindImports(HMODULE module, const char *of, HMODULE to)
+-{
+-   unsigned char *base = (unsigned char *)module;
+-   IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+-   auto patch = [&](IMAGE_THUNK_DATA *names, IMAGE_THUNK_DATA *iat) {
+-      for (; names->u1.AddressOfData; names++, iat++) {
+-         FARPROC target = IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)
+-                             ? GetProcAddress(to, (LPCSTR)IMAGE_ORDINAL(names->u1.Ordinal))
+-                             : GetProcAddress(to, ((IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData))->Name);
+-         DWORD old;
+-         if (target && VirtualProtect(&iat->u1.Function, sizeof(void *), PAGE_READWRITE, &old)) {
+-            iat->u1.Function = (ULONG_PTR)target;
+-            VirtualProtect(&iat->u1.Function, sizeof(void *), old, &old);
+-         }
+-      }
+-   };
+-   IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+-   if (dir.VirtualAddress)
+-      for (IMAGE_IMPORT_DESCRIPTOR *d = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir.VirtualAddress); d->Name; d++)
+-         if (!lstrcmpiA((const char *)(base + d->Name), of) && d->OriginalFirstThunk)
+-            patch((IMAGE_THUNK_DATA *)(base + d->OriginalFirstThunk), (IMAGE_THUNK_DATA *)(base + d->FirstThunk));
+-   dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT];
+-   if (dir.VirtualAddress)
+-      for (IMAGE_DELAYLOAD_DESCRIPTOR *d = (IMAGE_DELAYLOAD_DESCRIPTOR *)(base + dir.VirtualAddress); d->DllNameRVA; d++)
+-         if (!lstrcmpiA((const char *)(base + d->DllNameRVA), of))
+-            patch((IMAGE_THUNK_DATA *)(base + d->ImportNameTableRVA), (IMAGE_THUNK_DATA *)(base + d->ImportAddressTableRVA));
++/* Use only Windows components for the composition device. A game-local DXGI
++ * cannot drive the system runtime. Leave the application's modules untouched
++ * and let the caller present by GDI in that case. */
++HMODULE SystemLibrary(const wchar_t *name)
++{
++   wchar_t path[MAX_PATH];
++   const UINT n = GetSystemDirectoryW(path, MAX_PATH);
++   if (!n || n >= MAX_PATH || n + 1 + lstrlenW(name) >= MAX_PATH)
++      return nullptr;
++   path[n] = L'\\';
++   lstrcpyW(path + n + 1, name);
++   return LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+ }
+ 
+ HRESULT Create(Bridge &b)
+@@ -83,24 +72,14 @@
+                                            UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+    typedef HRESULT (WINAPI *CreateCompositionFn)(IDXGIDevice *, REFIID, void **);
+    typedef HRESULT (WINAPI *CreateSurfaceHandleFn)(DWORD, SECURITY_ATTRIBUTES *, HANDLE *);
+-   /* By name at run time: the driver must not import the runtime it is loaded by. */
+-   /* The system's d3d11.dll by its full path: in a process that carries its own d3d11.dll (DXVK) the bare name is
+-    * that one, and this driver is reached only through Microsoft's runtime. */
+-   char system_d3d11[MAX_PATH + 16];
+-   UINT n = GetSystemDirectoryA(system_d3d11, MAX_PATH);
+-   if (!n || n >= MAX_PATH)
+-      return E_FAIL;
+-   lstrcatA(system_d3d11, "\\d3d11.dll");
+-   HMODULE d3d11 = LoadLibraryExA(system_d3d11, nullptr, 0);
+-   {
+-      char system_dxgi[MAX_PATH + 16];
+-      GetSystemDirectoryA(system_dxgi, MAX_PATH);
+-      lstrcatA(system_dxgi, "\\dxgi.dll");
+-      HMODULE dxgi = LoadLibraryExA(system_dxgi, nullptr, 0);
+-      if (d3d11 && dxgi && GetModuleHandleA("dxgi.dll") != dxgi)
+-         BindImports(d3d11, "dxgi.dll", dxgi);
+-   }
+-   HMODULE dcomp = LoadLibraryA("dcomp.dll");
++   /* Keep one reference per module while the worker lives, even across
++    * window recreation and retries. */
++   HMODULE existingDxgi = GetModuleHandleW(L"dxgi.dll");
++   static HMODULE dxgi = SystemLibrary(L"dxgi.dll");
++   if (!dxgi || (existingDxgi && existingDxgi != dxgi))
++      return E_NOINTERFACE;
++   static HMODULE d3d11 = SystemLibrary(L"d3d11.dll");
++   static HMODULE dcomp = SystemLibrary(L"dcomp.dll");
+    CreateDeviceFn createDevice = d3d11 ? (CreateDeviceFn)(void *)GetProcAddress(d3d11, "D3D11CreateDevice") : nullptr;
+    CreateCompositionFn createComposition =
+       dcomp ? (CreateCompositionFn)(void *)GetProcAddress(dcomp, "DCompositionCreateDevice") : nullptr;
+@@ -111,12 +90,18 @@
+ 
+    static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_10_0};
+    D3D_FEATURE_LEVEL got;
++   t_created = false;
+    t_creating = 1;
+    HRESULT hr = createDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, levels, 1,
+                              D3D11_SDK_VERSION, &b.device, &got, &b.context);
+    t_creating = 0;
+    if (FAILED(hr))
+       return hr;
++
++   /* The router can fall back to a different driver. That device cannot
++    * consume the frame parked by this module, even if Present succeeds. */
++   if (!t_created)
++      return DXGI_ERROR_UNSUPPORTED;
+ 
+    IDXGIDevice *dxgiDevice = nullptr;
+    IDXGIAdapter *adapter = nullptr;
+@@ -167,13 +152,8 @@
+ extern "C" void WindowBridgePace(unsigned SyncInterval)
+ {
+    typedef HRESULT (WINAPI *FlushFn)(void);
+-   static FlushFn flush;
+-   static bool looked;
+-   if (!looked) {
+-      HMODULE dwm = LoadLibraryA("dwmapi.dll");
+-      flush = dwm ? (FlushFn)(void *)GetProcAddress(dwm, "DwmFlush") : nullptr;
+-      looked = true;
+-   }
++   static HMODULE dwm = SystemLibrary(L"dwmapi.dll");
++   static FlushFn flush = dwm ? (FlushFn)(void *)GetProcAddress(dwm, "DwmFlush") : nullptr;
+    for (unsigned i = 0; flush && i < SyncInterval && i < 4; i++) flush();
+ }
+ 
+@@ -182,13 +162,20 @@
+    return t_creating;
+ }
+ 
+-static long PresentOnWorker(void *Window, unsigned Width, unsigned Height, unsigned SyncInterval)
++extern "C" void WindowBridgeDeviceCreated(void)
++{
++   t_created = true;
++}
++
++static long PresentOnWorker(void *Window, unsigned Width, unsigned Height, unsigned SyncInterval,
++                            const WindowBridgeFrame &linear)
+ {
+    HWND window = (HWND)Window;
+    HRESULT hr = S_OK;
+    Bridge *b = nullptr, *spare = nullptr;
+ 
+-   if (!window || !Width || !Height)
++   DWORD pid = 0;
++   if (!window || !Width || !Height || !GetWindowThreadProcessId(window, &pid) || pid != GetCurrentProcessId())
+       return E_INVALIDARG;
+    AcquireSRWLockExclusive(&g_lock);
+    for (Bridge &c : g_bridges) {
+@@ -198,6 +185,15 @@
+       }
+       if (c.window == window) b = &c;
+       else if (!c.window && !spare) spare = &c;
++   }
++   if (b && b->retryAfter) {
++      if (GetTickCount64() < b->retryAfter) {
++         ReleaseSRWLockExclusive(&g_lock);
++         return E_FAIL;
++      }
++      *b = Bridge();
++      spare = b;
++      b = nullptr;
+    }
+    if (!b) {
+       if (!spare) { ReleaseSRWLockExclusive(&g_lock); return E_OUTOFMEMORY; }
+@@ -208,19 +204,19 @@
+       hr = Create(*b);
+       if (FAILED(hr)) {
+          Destroy(*b);
+-         b->failed = true;
++         b->retryAfter = GetTickCount64() + 5000;
+          D3D10UmdErrorPrintf("window bridge: no composition swap chain for window %p (%ux%u): %08lx\n", Window, Width,
+                              Height, (unsigned long)hr);
+       }
+    }
+-   if (b->failed) { ReleaseSRWLockExclusive(&g_lock); return E_FAIL; }
++   if (FAILED(hr)) { ReleaseSRWLockExclusive(&g_lock); return hr; }
+ 
+    if (b->width != Width || b->height != Height) {
+       hr = b->swapChain->ResizeBuffers(2, Width, Height, DXGI_FORMAT_B8G8R8A8_UNORM, 0);
+       if (FAILED(hr)) {
+          D3D10UmdErrorPrintf("window bridge: ResizeBuffers %ux%u: %08lx\n", Width, Height, (unsigned long)hr);
+          Destroy(*b);
+-         b->failed = true;
++         b->retryAfter = GetTickCount64() + 5000;
+          ReleaseSRWLockExclusive(&g_lock);
+          return hr;
+       }
+@@ -245,8 +241,24 @@
+     * thread (WindowBridgePace) when it was asked for a sync interval. */
+    (void)SyncInterval;
+    const ULONGLONG t0 = GetTickCount64();
++   if (linear.va) {
++      AcquireSRWLockExclusive(&g_frameLock);
++      g_current = linear;
++      g_read = false;
++      ReleaseSRWLockExclusive(&g_frameLock);
++   }
+    hr = b->swapChain->Present(0, 0);
++   if (linear.va) {
++      AcquireSRWLockExclusive(&g_frameLock);
++      g_current = {};
++      if (!g_read && hr == S_OK) hr = DXGI_ERROR_UNSUPPORTED;
++      ReleaseSRWLockExclusive(&g_frameLock);
++   }
+    const ULONGLONG ms = GetTickCount64() - t0;
++   if (FAILED(hr)) {
++      Destroy(*b);
++      b->retryAfter = GetTickCount64() + 5000;
++   }
+    if (ms > 500) {
+       static LONG said;
+       if (InterlockedIncrement(&said) <= 4)
+@@ -267,7 +279,14 @@
+  * on the worker during it, waited for that lock for ever while the application waited for the worker (Steam's
+  * gameoverlayrenderer64.dll with Muse Dash, 2026-12-02). */
+ namespace {
+-struct Request { void *window; unsigned width, height, interval; long result; };
++/* A queued async D3D request must never pick up a queued GL/Vulkan frame.
++ * Only expose a linear frame during that particular worker request. */
++struct Request {
++   void *window;
++   unsigned width, height, interval;
++   long result;
++   WindowBridgeFrame linear;
++};
+ Request g_request, g_async;
+ bool g_syncPending, g_asyncPending;
+ volatile LONG g_asyncResult;       /* the last asynchronous present's result; S_OK before the first */
+@@ -286,7 +305,7 @@
+          else if (g_asyncPending) { r = g_async; g_asyncPending = false; any = true; }
+          ReleaseSRWLockExclusive(&g_queueLock);
+          if (!any) break;
+-         const long result = PresentOnWorker(r.window, r.width, r.height, r.interval);
++         const long result = PresentOnWorker(r.window, r.width, r.height, r.interval, r.linear);
+          if (sync) { g_request.result = result; SetEvent(g_answer); }
+          else InterlockedExchange(&g_asyncResult, result);
+       }
+@@ -300,7 +319,15 @@
+    if (!g_worker) {
+       g_ask = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+       g_answer = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+-      if (g_ask && g_answer) g_worker = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
++      HMODULE owner;
++      if (g_ask && g_answer && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                                                 GET_MODULE_HANDLE_EX_FLAG_PIN, (LPCWSTR)(void *)Worker, &owner))
++         g_worker = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
++      if (!g_worker) {
++         if (g_ask) CloseHandle(g_ask);
++         if (g_answer) CloseHandle(g_answer);
++         g_ask = g_answer = nullptr;
++      }
+    }
+    const bool ok = g_worker != nullptr;
+    ReleaseSRWLockExclusive(&lock);
+@@ -308,22 +335,30 @@
+ }
+ } // namespace
+ 
+-extern "C" long WindowBridgePresent(void *Window, unsigned Width, unsigned Height, unsigned SyncInterval)
++static long PresentSync(void *Window, unsigned Width, unsigned Height, unsigned SyncInterval,
++                        const WindowBridgeFrame &linear)
+ {
+    long result;
+    if (!EnsureWorker()) return E_OUTOFMEMORY;
+    AcquireSRWLockExclusive(&g_askLock);
+    AcquireSRWLockExclusive(&g_queueLock);
+-   g_request = Request{Window, Width, Height, SyncInterval, E_FAIL};
++   g_request = Request{Window, Width, Height, SyncInterval, E_FAIL, linear};
+    g_syncPending = true;
+    ReleaseSRWLockExclusive(&g_queueLock);
+    SetEvent(g_ask);
++   /* An in-flight linear VA is borrowed from the caller. It cannot be
++    * released or reused until the D3D device finishes reading it. */
+    WaitForSingleObject(g_answer, INFINITE);
+    result = g_request.result;
+    ReleaseSRWLockExclusive(&g_askLock);
+    return result;
+ }
+ 
++extern "C" long WindowBridgePresent(void *Window, unsigned Width, unsigned Height, unsigned SyncInterval)
++{
++   return PresentSync(Window, Width, Height, SyncInterval, {});
++}
++
+ /* The frame is in the stage texture (DxgiFns.cpp); the worker presents it when it gets to it, the newest frame
+  * replacing one it has not started. Returns the result of the last present that ran: a failure there is how the
+  * caller learns to stop using the bridge. */
+@@ -331,35 +366,31 @@
+ {
+    if (!EnsureWorker()) return E_OUTOFMEMORY;
+    AcquireSRWLockExclusive(&g_queueLock);
+-   g_async = Request{Window, Width, Height, 0, 0};
++   g_async = Request{Window, Width, Height, 0, 0, {}};
+    g_asyncPending = true;
+    ReleaseSRWLockExclusive(&g_queueLock);
+    SetEvent(g_ask);
+    return InterlockedCompareExchange(&g_asyncResult, 0, 0);
+ }
+ 
+-namespace {
+-WindowBridgeFrame g_frame;
+-bool g_frameParked;
+-SRWLOCK g_frameLock = SRWLOCK_INIT;      /* one linear frame at a time */
+-} // namespace
+-
+-extern "C" const struct WindowBridgeFrame *WindowBridgeParkedFrame(void)
+-{
+-   return g_frameParked ? &g_frame : nullptr;
++extern "C" int WindowBridgeReadFrame(WindowBridgeFrame *frame)
++{
++   AcquireSRWLockExclusive(&g_frameLock);
++   *frame = g_current;
++   if (frame->va) g_read = true;
++   ReleaseSRWLockExclusive(&g_frameLock);
++   return frame->va != 0;
+ }
+ 
+ extern "C" long WindowBridgePresentLinear(void *Window, unsigned long long Va, unsigned Width, unsigned Height,
+                                           unsigned PitchBytes, unsigned Format, unsigned SyncInterval)
+ {
+-   if (!Va || (Va & 0xFFFull) || !Width || !Height || PitchBytes < Width * 4u || (PitchBytes & 3u) || Format > 1)
++   if (!Window || !Va || (Va & 0xFFFull) || !Width || !Height ||
++       Width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || Height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
++       PitchBytes < Width * 4u || (PitchBytes & 3u) || Format > 1 ||
++       Va > ~0ull - ((unsigned long long)PitchBytes * Height + 4095))
+       return E_INVALIDARG;
+-   AcquireSRWLockExclusive(&g_frameLock);
+-   g_frame = WindowBridgeFrame{Va, Width, Height, PitchBytes, Format};
+-   g_frameParked = true;
+-   long result = WindowBridgePresent(Window, Width, Height, 0);
+-   g_frameParked = false;
+-   ReleaseSRWLockExclusive(&g_frameLock);
++   long result = PresentSync(Window, Width, Height, 0, {Va, Width, Height, PitchBytes, Format});
+    if (result >= 0) WindowBridgePace(SyncInterval);
+    return result;
+ }
+--- a/src/gallium/frontends/d3d10umd/WindowBridge.h
++++ b/src/gallium/frontends/d3d10umd/WindowBridge.h
+@@ -30,8 +30,9 @@
+ __declspec(dllexport) long WindowBridgePresentLinear(void *Window, unsigned long long Va, unsigned Width,
+                                                      unsigned Height, unsigned PitchBytes, unsigned Format,
+                                                      unsigned SyncInterval);
+-/* The frame parked by WindowBridgePresentLinear for the bridge device's Present, or NULL. */
+-const struct WindowBridgeFrame *WindowBridgeParkedFrame(void);
++/* Snapshot the current linear request for a bridge device's DXGI callback.
++ * The runtime may dispatch its DDI on a different thread. */
++int WindowBridgeReadFrame(struct WindowBridgeFrame *frame);
+ 
+ /* As WindowBridgePresent, without waiting: the frame is the stage texture the caller filled. The result is the
+  * last finished present's. */
+@@ -42,6 +43,8 @@
+ 
+ /* TRUE on the thread that is creating a bridge device right now: CreateDevice marks that device. */
+ __declspec(dllexport) int WindowBridgeCreatingDevice(void);
++/* Set only by this driver's CreateDevice, never by the router. */
++void WindowBridgeDeviceCreated(void);
+ 
+ #ifdef __cplusplus
+ }
+--- a/src/gallium/frontends/wgl/stw_device.c
++++ b/src/gallium/frontends/wgl/stw_device.c
+@@ -85,8 +85,10 @@
+ #ifndef _GAMING_XBOX
+    DEVMODE devModes = { .dmSize = sizeof(DEVMODE) };
+ 
+-   if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &devModes)) {
+-      /* clamp the value, just in case we get garbage */
++   /* DEVMODE frequencies of 0 and 1 mean "hardware default", not 30 Hz.
++    * Keep the usual 60 Hz pacing estimate until the mode reports a rate. */
++   if (EnumDisplaySettings(NULL, ENUM_CURRENT_SETTINGS, &devModes) &&
++       (devModes.dmFields & DM_DISPLAYFREQUENCY) && devModes.dmDisplayFrequency > 1) {
+       return CLAMP(devModes.dmDisplayFrequency, 30, 120);
+    }
+    else {
+@@ -121,7 +123,8 @@
+ 
+ DRI_CONF_SECTION("WGL")
+    DRI_CONF_WGL_FRAME_LATENCY(2)
+-   DRI_CONF_WGL_SWAP_INTERVAL(1)
++   /* Allow WGL_SWAP_INTERVAL=0 for uncapped benchmarking. */
++   DRI_CONF_OPT_I(wgl_swap_interval, 1, 0, 4, "Override default swap interval")
+    DRI_CONF_WGL_REQUIRE_GDI_COMPAT(false)
+ DRI_CONF_SECTION_END
+ };
+--- a/src/gallium/frontends/wgl/stw_ext_swapinterval.c
++++ b/src/gallium/frontends/wgl/stw_ext_swapinterval.c
+@@ -49,7 +49,7 @@
+       return false;
+    }
+    if (stw_dev && !os_get_option("WGL_SWAP_INTERVAL")) {
+-      stw_dev->swap_interval = interval;
++      stw_dev->swap_interval = interval > 4 ? 4 : interval;
+    }
+    return true;
+ }
+--- a/src/gallium/frontends/wgl/stw_framebuffer.c
++++ b/src/gallium/frontends/wgl/stw_framebuffer.c
+@@ -122,6 +122,8 @@
+ 
+    stw_framebuffer_unlock(fb);
+ 
++   if (fb->swap_timer)
++      CloseHandle(fb->swap_timer);
+    DeleteCriticalSection(&fb->mutex);
+ 
+    FREE( fb );
+@@ -701,38 +703,37 @@
+ }
+ 
+ 
+-/**
+- * This is called just before issuing the buffer swap/present.
+- * We query the current time and determine if we should sleep before
+- * issuing the swap/present.
+- * This is a bit of a hack and is certainly not very accurate but it
+- * basically works.
+- * This is for the WGL_ARB_swap_interval extension.
+- */
++/* WGL_EXT_swap_control on the non-DXGI path is a pacing estimate, not
++ * a vblank notification. Schedule against the previous deadline instead
++ * of multiplying short waits by 1.75 and timestamping before the sleep,
++ * which alternated long and short frames. No busy wait or global timer
++ * resolution change. Older Windows builds can reject high-res timers. */
+ static void
+ wait_swap_interval(struct stw_framebuffer *fb, int interval)
+ {
+-   /* Note: all time variables here are in units of microseconds */
+-   int64_t cur_time = os_time_get_nano() / 1000;
+-
+-   if (fb->prev_swap_time != 0) {
+-      /* Compute time since previous swap */
+-      int64_t delta = cur_time - fb->prev_swap_time;
+-      int64_t min_swap_period =
+-         1.0e6 / stw_dev->refresh_rate * interval;
+-
+-      /* If time since last swap is less than wait period, wait.
+-       * Note that it's possible for the delta to be negative because of
+-       * rollover.  See https://bugs.freedesktop.org/show_bug.cgi?id=102241
+-       */
+-      if ((delta >= 0) && (delta < min_swap_period)) {
+-         float fudge = 1.75f;  /* emperical fudge factor */
+-         int64_t wait = (min_swap_period - delta) * fudge;
+-         os_time_sleep(wait);
+-      }
+-   }
+-
+-   fb->prev_swap_time = cur_time;
++   const int64_t now = os_time_get_nano() / 1000;
++   const int64_t period = 1000000LL * CLAMP(interval, 1, 4) / stw_dev->refresh_rate;
++   const int64_t deadline = fb->prev_swap_time + period;
++   if (!fb->prev_swap_time || now >= deadline || now < fb->prev_swap_time) {
++      fb->prev_swap_time = now;
++      return;
++   }
++   const int64_t wait = deadline - now;
++   if (!fb->swap_timer) {
++#ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++      fb->swap_timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
++                                             TIMER_MODIFY_STATE | SYNCHRONIZE);
++#endif
++      if (!fb->swap_timer)
++         fb->swap_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
++   }
++   LARGE_INTEGER due;
++   due.QuadPart = -wait * 10;
++   if (!fb->swap_timer || !SetWaitableTimer(fb->swap_timer, &due, 0, NULL, NULL, FALSE))
++      os_time_sleep(wait);
++   else
++      WaitForSingleObject(fb->swap_timer, (DWORD)(wait / 1000) + 50);
++   fb->prev_swap_time = deadline;
+ }
+ 
+ BOOL
+--- a/src/gallium/frontends/wgl/stw_framebuffer.h
++++ b/src/gallium/frontends/wgl/stw_framebuffer.h
+@@ -132,6 +132,7 @@
+    /* For WGL_EXT_swap_control */
+    int swap_interval;
+    int64_t prev_swap_time;
++   HANDLE swap_timer;
+ 
+ #ifdef _GAMING_XBOX
+    /* For the WndProc hook chain */
+--- a/src/gallium/targets/libgl-gdi/stw_wgl.c
++++ b/src/gallium/targets/libgl-gdi/stw_wgl.c
+@@ -48,6 +48,10 @@
+ #include "stw_pixelformat.h"
+ #include "stw_wgl.h"
+ #include "stw_ext_context.h"
++
++/* The optional app-local OpenGL frontend is the software recovery package.
++ * This marker only affects our own WGL ICD in the same process. */
++__declspec(dllexport) const DWORD PS4SoftpipeFrontend = 1;
+ 
+ WINGDIAPI BOOL APIENTRY
+ wglCopyContext(
 --- a/src/gallium/targets/wgl/wgl.c
 +++ b/src/gallium/targets/wgl/wgl.c
-@@ -87,34 +87,32 @@
+@@ -71,6 +71,7 @@
+  * next to this one takes by its GPU virtual address and shows on the window through a composition swap chain
+  * (frontends/d3d10umd/WindowBridge.h) - no copy through the CPU.
+  */
++#include <dxgi.h>
+ #include "amdgpu/wddm/amdgpu_wddm_public.h"
+ #include "util/u_inlines.h"
+ #include "util/simple_mtx.h"
+@@ -87,34 +88,36 @@
  #define PS4_UMD_DLL "bc250d3d_radeonsi32.dll"
  #endif
  
@@ -81,6 +671,10 @@
 +      char path[MAX_PATH + sizeof(PS4_UMD_DLL)];
        HMODULE self = NULL;
 +      tried = true;
++      if (debug_get_bool_option("PS4_GL_GDI", false)) {
++         simple_mtx_unlock(&lock);
++         return NULL;
++      }
        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 -                             (LPCSTR)(void *)&radeonsi_wddm_bridge, &self) &&
 -          GetModuleFileNameA(self, path, MAX_PATH)) {
@@ -107,15 +701,61 @@
     return fn;
  }
  
-@@ -145,6 +143,7 @@
+@@ -145,8 +148,53 @@
     struct pipe_resource *stage[WDDM_STAGES];
     struct wddm_frame queue[WDDM_STAGES];
     unsigned produced, consumed;
 +   volatile LONG failed;
     HANDLE idle, work, thread;      /* idle: stage textures free to fill; work: frames queued */
  } wddm_presenter;
++
++/* Fallback for Windows images missing DirectComposition or a matching D3D
++ * bridge. The presenter's own context maps the completed BGRA stage, never
++ * the application's render target. Use the transfer stride as the DIB row
++ * width so an aligned pitch needs neither a packed copy nor a per-frame heap
++ * allocation. No mapping or GDI work is done on the normal GPU path. */
++static bool
++radeonsi_wddm_gdi(const struct wddm_frame *f)
++{
++   static struct pipe_context *reader; /* owned only by the presenter thread */
++   struct pipe_screen *screen = wddm_presenter.screen;
++   struct pipe_transfer *transfer = NULL;
++   const unsigned w = f->stage->width0, h = f->stage->height0;
++   struct pipe_box box;
++   RECT rc;
++   bool drawn = false;
++   if (!GetClientRect(f->window, &rc) || !rc.right || !rc.bottom || IsIconic(f->window))
++      return true;
++   if (!reader)
++      reader = screen->context_create(screen, NULL, 0);
++   if (!reader)
++      return false;
++   u_box_2d(0, 0, w, h, &box);
++   void *map = reader->texture_map(reader, f->stage, 0, PIPE_MAP_READ, &box, &transfer);
++   if (!map)
++      return false;
++   if (!(transfer->stride & 3) && transfer->stride / 4 >= w) {
++      BITMAPINFO bmi = {0};
++      bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
++      bmi.bmiHeader.biWidth = (LONG)(transfer->stride / 4);
++      bmi.bmiHeader.biHeight = -(LONG)h;
++      bmi.bmiHeader.biPlanes = 1;
++      bmi.bmiHeader.biBitCount = 32;
++      bmi.bmiHeader.biCompression = BI_RGB;
++      HDC dc = GetDC(f->window);
++      if (dc) {
++         drawn = StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, w, h, map,
++                               &bmi, DIB_RGB_COLORS, SRCCOPY) > 0;
++         ReleaseDC(f->window, dc);
++      }
++   }
++   reader->texture_unmap(reader, transfer);
++   return drawn;
++}
  
-@@ -157,12 +156,16 @@
+ static DWORD WINAPI
+ radeonsi_wddm_presenter(void *unused)
+@@ -157,13 +205,37 @@
     for (;;) {
        struct wddm_frame *f;
  
@@ -125,18 +765,56 @@
 -      if (f->fence) {
 -         wddm_presenter.screen->fence_finish(wddm_presenter.screen, NULL, f->fence, 2000ull * 1000 * 1000);
 -         wddm_presenter.screen->fence_reference(wddm_presenter.screen, &f->fence, NULL);
+-      }
+-      wddm_presenter.bridge(f->window, f->va, f->stage->width0, f->stage->height0, f->pitch, 0, 0);
 +      // Never hand an unfinished texture to the D3D context or recycle it
 +      // after a failed wait. Leave outstanding resources owned until exit.
 +      if (!f->fence || !wddm_presenter.screen->fence_finish(wddm_presenter.screen, NULL, f->fence, 2000ull * 1000 * 1000)) {
 +         InterlockedExchange(&wddm_presenter.failed, 1);
 +         ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
 +         return 1;
-       }
++      }
 +      wddm_presenter.screen->fence_reference(wddm_presenter.screen, &f->fence, NULL);
-       wddm_presenter.bridge(f->window, f->va, f->stage->width0, f->stage->height0, f->pitch, 0, 0);
++      DWORD pid = 0;
++      if (GetWindowThreadProcessId(f->window, &pid) && pid == GetCurrentProcessId()) {
++         HRESULT hr = wddm_presenter.bridge && f->va
++                         ? wddm_presenter.bridge(f->window, f->va, f->stage->width0, f->stage->height0, f->pitch, 0, 0)
++                         : E_NOINTERFACE;
++         /* The bridge could still be reading this VA after a failed fence
++          * wait. Keep the outstanding stages pinned on device loss. */
++         if (hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
++            InterlockedExchange(&wddm_presenter.failed, 1);
++            ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
++            return 1;
++         }
++         /* Positive DXGI status codes (e.g. occluded) don't require readback. */
++         if (FAILED(hr)) {
++            static bool warned;
++            if (!radeonsi_wddm_gdi(f) && !warned) {
++               warned = true;
++               OutputDebugStringA("PS4 OpenGL: both the composition bridge and GDI presentation failed.\n");
++            }
++         }
++      }
        wddm_presenter.consumed++;
        ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
-@@ -192,9 +195,23 @@
+    }
+@@ -181,10 +253,10 @@
+    struct pipe_resource *stage;
+    struct pipe_blit_info blit;
+    struct wddm_frame *frame;
+-   uint64_t va;
+-   unsigned pitch, slot;
+-
+-   if (!window || !bridge || !res)
++   uint64_t va = 0;
++   unsigned pitch = 0, slot;
++
++   if (!window || !res)
+       return;
+    simple_mtx_lock(&lock);
+    if (!wddm_presenter.thread) {
+@@ -192,9 +264,23 @@
        wddm_presenter.bridge = bridge;
        wddm_presenter.idle = CreateSemaphoreA(NULL, WDDM_STAGES, WDDM_STAGES, NULL);
        wddm_presenter.work = CreateSemaphoreA(NULL, 0, WDDM_STAGES, NULL);
@@ -161,7 +839,7 @@
        simple_mtx_unlock(&lock);
        return;
     }
-@@ -204,13 +221,22 @@
+@@ -204,13 +290,22 @@
        ctx = own;
     }
     /* A stage texture to fill: at most WDDM_STAGES frames are outstanding. */
@@ -186,3 +864,62 @@
        for (unsigned i = 0; i < WDDM_STAGES; i++)
           pipe_resource_reference(&wddm_presenter.stage[i], NULL);
        ReleaseSemaphore(wddm_presenter.idle, WDDM_STAGES - 1, NULL);
+@@ -229,10 +324,12 @@
+       templ.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_LINEAR;
+       stage = wddm_presenter.stage[slot] = screen->resource_create(screen, &templ);
+    }
+-   if (ctx && stage && radeonsi_wddm_resource_linear(stage, &va, &pitch)) {
++   if (ctx && stage) {
++      if (bridge && !radeonsi_wddm_resource_linear(stage, &va, &pitch))
++         va = 0; /* texture_map handles resources that cannot be exported */
+       memset(&blit, 0, sizeof blit);
+       blit.src.resource = res;
+-      blit.src.format = res->format;
++      blit.src.format = util_format_linear(res->format);
+       u_box_2d(0, 0, res->width0, res->height0, &blit.src.box);
+       blit.dst.resource = stage;
+       blit.dst.format = stage->format;
+@@ -312,7 +409,12 @@
+    UNUSED bool sw_only = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
+ 
+ #ifdef GALLIUM_RADEONSI_WDDM
+-   {
++   /* In the app-local recovery package, bypass hardware even on an active
++    * Pro. Never change the environment of the game or the installed ICD. */
++   HMODULE frontend = GetModuleHandleW(L"opengl32.dll");
++   if (frontend && GetProcAddress(frontend, "PS4SoftpipeFrontend"))
++      sw_only = true;
++   if (!sw_only && strcmp(debug_get_option("GALLIUM_DRIVER", ""), "softpipe") != 0) {
+       struct amdgpu_wddm_adapter adapter = {0};       /* LUID 0: the first adapter of this driver */
+       struct pipe_screen_config config = {0};
+       struct pipe_screen *screen = radeonsi_screen_create_wddm(&adapter, &config);
+@@ -330,7 +432,7 @@
+       return NULL;
+ 
+    const char *const drivers[] = {
+-      debug_get_option("GALLIUM_DRIVER", ""),
++      sw_only ? "softpipe" : debug_get_option("GALLIUM_DRIVER", ""),
+ #ifdef GALLIUM_D3D12
+       sw_only ? "" : "d3d12",
+ #endif
+--- a/src/gallium/winsys/amdgpu/wddm/amdgpu_wddm_winsys.c
++++ b/src/gallium/winsys/amdgpu/wddm/amdgpu_wddm_winsys.c
+@@ -186,6 +186,9 @@
+       fprintf(stderr, "amdgpu-wddm: caps blob refused\n");
+       goto fail;
+    }
++   /* Only for the Pro WDDM package. */
++   if (ws->info.pci_id != 0x9924 || ws->info.gfx_level != GFX7 || ws->info.num_cu != 36)
++      goto fail;
+    /* GTT: the caps blob's GTT word is 0 on this KMD by design (wddm.c VramPatchCaps: "the winsys
+     * must use GETSEGMENTSIZE's SharedSystemMemorySize"), as RADV's fill_gpu_info does. Liverpool is
+     * an APU, so ac_fill_memory_info took max_heap_size_kb from that 0 too. */
+@@ -201,7 +204,7 @@
+    ws->info.valid_luid = true;
+    memcpy(ws->info.luid, &ws->luid, sizeof(ws->info.luid));
+    snprintf(ws->info.marketing_name, sizeof(ws->info.marketing_name), "%s",
+-            ws->info.family == CHIP_LIVERPOOL ? "AMD Radeon (PS4 Liverpool)" : "AMD BC-250");
++            "AMD Gladius (PlayStation 4 Pro)");
+ 
+    ws->va_top = ws->info.gfx_level >= GFX9 ? AMDGPU_WDDM_GFX9_VM_TOP : AMDGPU_WDDM_GFX6_VM_TOP;
+ 
