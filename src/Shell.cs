@@ -7,8 +7,8 @@ using System.IO;
 // All dashboard pages share one sampling timer and a single adapter handle.
 partial class Dashboard {
     bool preview;
-    readonly Panel[] pages=new Panel[8];
-    readonly Button[] tabs=new Button[8];
+    readonly Panel[] pages=new Panel[9];
+    readonly Button[] tabs=new Button[9];
     readonly ComboBox global=new ComboBox();
     readonly Label[] recent=new Label[2];
     readonly Button[] play=new Button[2];
@@ -47,7 +47,10 @@ partial class Dashboard {
         arm=ActionButton(hero,"Stage 8",302,121,98,delegate{Stage(8);});
         reset=ActionButton(hero,"Stage 0",411,121,98,delegate{Stage(0);});
         copyTest=ActionButton(hero,"Test 2D once",181,121,155,QueueCopy);
-        result=Caption(home,"",1,182,955,38,9,mint);
+        ActionButton(hero,"Advisors",520,121,111,delegate{SelectPage(8);});
+        var strip=Card(home,0,183,960,35);strip.BackColor=Color.FromArgb(25,25,25);
+        Card(strip,0,0,3,35).BackColor=hot;
+        result=Caption(strip,"",11,0,937,35,9,mint);
         string[] titles={"GPU   /   3D ENGINE","APU   /   TEMPERATURE","SYSTEM   /   CPU"};
         for(int i=0;i<3;i++){
             var p=Card(home,i*324,224,312,126);
@@ -73,12 +76,13 @@ partial class Dashboard {
             int j=i;recent[i]=Caption(quick,"",17,49+54*i,455,46,10,white);
             play[i]=ActionButton(quick,"Launch",500,55+54*i,119,delegate{StartGame(shortcuts[j]);});
         }
-        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();SizePages();
+        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();BuildAdvisors();SizePages();
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.1    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
-        adapterName.Text=dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.2    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        adapterName.Text=(dev.Found?"AMD Radeon   /   "+(dev.Liverpool?"Liverpool":"Gladius")+"   /   ":"")+dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
+        if(page==8)UpdateAdvisors();
         modeLabel.Text=DisplayMode();homeMode.Text=modeLabel.Text.Replace("Primary     /     ","");health.Text=HealthText();UpdateRecent();
     }
     void UpdateRecent(){

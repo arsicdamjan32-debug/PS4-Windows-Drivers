@@ -20,6 +20,8 @@ partial class Dashboard {
     void UpdateBootLabels(){
         string current=dev.BootStatus(live.Caps,live.Power);
         bootLabel.Text=current;
+        if(page==8)UpdateAdvisors();
+        assist.Text=dev.StageAdvice!=""?dev.StageAdvice:"Select a result for details. WARP and CPU OpenGL use software rendering.";
         if(dev.Wddm && dev.Bound){
             status.Text="1002:"+dev.Id+"    /    "+current;
             if(dev.Stage=="8" && (live.Caps&1)!=0 && (live.Caps&4)==0 && dev.FullStart)
@@ -39,11 +41,12 @@ partial class Dashboard {
     void BuildTests(){
         var p=pages[7];
         Caption(p,"Graphics tests",0,0,300,42,16,white,true);
+        ActionButton(p,"Advisors",324,4,136,delegate{SelectPage(8);});
         ActionButton(p,"Startup details",472,4,146,delegate{Details("Startup details",bootLabel.Text+"\n\n"+dev.StageAdvice+"\n"+dev.StageState+"\n"+dev.StartReport+"\n"+dev.EngineReport+"\n"+dev.Components+"\n\n"+inventory);});
         testButtons[apiNames.Length]=ActionButton(p,"Run all tests",631,4,153,delegate{Probe(-1);},true);
         ActionButton(p,"Save report",796,4,164,Report);
         bootLabel=Caption(p,"",1,41,954,25,10,white);
-        Caption(p,"Select a result for details. These x64 tests run separately. WARP and CPU OpenGL use software rendering.",1,65,954,22,9,muted);
+        assist=Caption(p,"",1,65,954,22,9,muted);
         string[] details={"Installed WGL / GLSL","GPU buffer readback","PS4 presentation","CPU comparison","Bundled softpipe"};
         for(int i=0;i<apiNames.Length;i++){
             int id=i;
@@ -51,7 +54,9 @@ partial class Dashboard {
             var title=Card(line,0,0,166,63);title.BackColor=raised;
             Caption(title,apiNames[i],12,5,151,26,11,white,true);
             Caption(title,details[i],12,30,151,26,9,muted);
-            var l=apiResults[i]=Caption(line,"",179,1,654,60,9,muted);
+            var l=apiResults[i]=Caption(line,"",184,1,647,60,9,muted);
+            var accent=Card(line,166,0,3,63);
+            l.TextChanged+=delegate{accent.BackColor=l.Text=="Running..."?hot:outcomes[id]==null?control:Passed(id)?Color.FromArgb(83,188,151):Color.Salmon;};
             l.Cursor=Cursors.Hand;l.Click+=delegate{Details(apiNames[id],outcomes[id]??l.Text);};
             testButtons[i]=ActionButton(line,"Run",848,15,95,delegate{Probe(id);});
         }
@@ -60,6 +65,12 @@ partial class Dashboard {
         gameOutcome=Caption(summary,"",14,28,926,64,9,muted);
         gameOutcome.Cursor=Cursors.Hand;gameOutcome.Click+=delegate{Details("Last launch",gameOutcome.Text);};
         UpdateTestSummary();
+    }
+    internal static string BriefResult(int id,string value){
+        if(id==0 && value.Contains("GDI Generic"))return "Windows supplied GDI Generic. For an x64 game, try CPU OpenGL under Games > Check game.";
+        if(id==1 && value.Contains("vkEnumeratePhysicalDevices") && value.Contains("-3"))return "Vulkan loaded, but device discovery failed (-3). Check live WDDM and the Vulkan driver.";
+        if(id==2 && value.Contains("only software"))return "Only software adapters were found. Open Advisors to check the PS4 driver startup.";
+        return value;
     }
     static async Task<string> RunDiagnostic(string command){
         try{return await Task.Run(()=>GlProbe.RunChild(command));}
@@ -87,7 +98,7 @@ partial class Dashboard {
                 string value=await RunDiagnostic(apiCodes[i]);
                 if(IsDisposed || Disposing || generation!=deviceGeneration)return;
                 outcomes[i]=DateTime.UtcNow.ToString("u")+"    "+value;
-                apiResults[i].Text=value;
+                apiResults[i].Text=BriefResult(i,value);
                 bool passed=value.StartsWith("Passed") || value.StartsWith("Pixel readback");
                 apiResults[i].ForeColor=passed?white:Color.Salmon;
                 if(value.StartsWith("Timeout")){
@@ -100,6 +111,7 @@ partial class Dashboard {
             if(!IsDisposed && !Disposing){
                 foreach(var b in testButtons)b.Enabled=true;
                 foreach(var label in apiResults)if(label.Text=="Waiting")label.Text="Skipped";
+                if(page==8)UpdateAdvisors();
                 LaunchState();arm.Enabled=dev.CanRequest8;reset.Enabled=dev.CanRender;
             }
         }

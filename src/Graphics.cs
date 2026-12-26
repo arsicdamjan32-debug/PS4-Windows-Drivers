@@ -13,7 +13,7 @@ partial class Dashboard {
         "Request uncapped frames with vertical sync off.",
         "Request a one-frame queue with no frame cap or vertical sync.",
         "Choose launch options for your games. Inherit keeps the driver default."};
-    Label adapterName,tileInfo,tileTitle,previewTitle,limit;
+    Label adapterName,tileInfo,tileTitle,previewTitle,previewCaption,limit;
     Button viewButton,slider;
     Panel basicOptions,advancedOptions;
     bool advanced;
@@ -24,6 +24,7 @@ partial class Dashboard {
     void UpdateTiles(){
         int selected=global.SelectedIndex;
         tileTitle.Text=previewTitle.Text=tileNames[selected];tileInfo.Text=descriptions[selected];
+        previewCaption.Text="Launch preferences for compatible Direct3D 11 games";
         for(int i=0;i<tiles.Length;i++){
             var t=tiles[i];bool on=i==selected;
             t.BackColor=on?hot:panel;t.ForeColor=on?white:soft;
@@ -35,7 +36,7 @@ partial class Dashboard {
         if(changing || slider==null || defaults[0].SelectedIndex<0)return;
         for(int i=0;i<defaults.Length;i++){
             var c=defaults[i];if(c.SelectedIndex<0)continue;
-            if(summaries[i]!=null)summaries[i].Text=c.Text;
+            if(summaries[i]!=null)summaries[i].Text=c.Text=="On"?"Enabled":c.Text=="Off"?"Disabled":c.Text;
             if(switches[i]!=null){switches[i].AccessibleDescription=c.Text;switches[i].Invalidate();}
         }
         int cap=defaults[0].SelectedIndex;
@@ -72,29 +73,38 @@ partial class Dashboard {
         var bounds=((Control)sender).ClientRectangle;var g=e.Graphics;
         g.SmoothingMode=SmoothingMode.AntiAlias;g.Clear(Color.FromArgb(3,3,3));
         g.ScaleTransform(bounds.Width/555f,bounds.Height/312f);
+        // A static vector treatment costs nothing between repaints.
         for(int j=-2;j<=3;j++){
-            int x=111+j*128;
+            int x=107+j*101;
             for(int sign=-1;sign<=1;sign+=2){
-                var path=new[]{new Point(x-128,156+sign*156),new Point(x,156+sign*156),new Point(x+157,156),new Point(x+29,156)};
-                using(var brush=new LinearGradientBrush(new Point(x+156,156),new Point(x+92,156+sign*64),Color.FromArgb(j==0?67:20,6,4),Color.Black)){
+                int y=156+sign*156;
+                var path=new[]{new Point(x-101,y),new Point(x,y),new Point(x+157,156),new Point(x+56,156)};
+                using(var brush=new LinearGradientBrush(new Point(x+157,156),new Point(x+107,156+sign*50),
+                          j==1?Color.FromArgb(68,4,5):j==0?Color.FromArgb(43,4,2):Color.FromArgb(14,12,13),Color.Black)){
                     brush.WrapMode=WrapMode.TileFlipXY;g.FillPolygon(brush,path);
                 }
-                using(var edge=new Pen(Color.FromArgb(j==0?90:18,148,22,4),j==0?5:2))g.DrawLine(edge,x,156+sign*156,x+157,156);
+                if(j==0 || j==1)using(var edge=new Pen(Color.FromArgb(j==0?75:38,177,28,10),4))g.DrawLine(edge,x,y,x+157,156);
             }
         }
-        using(var glow=new LinearGradientBrush(new Rectangle(0,0,555,312),Color.FromArgb(120,0,0,0),Color.FromArgb(12,0,0,0),0f))g.FillRectangle(glow,0,0,555,312);
-        using(var name=new Font("Segoe UI",40,FontStyle.Bold,GraphicsUnit.Pixel))
-        using(var sub=new Font("Segoe UI",26,FontStyle.Regular,GraphicsUnit.Pixel))
-        using(var small=new Font("Segoe UI",17,FontStyle.Regular,GraphicsUnit.Pixel))
-        using(var center=new StringFormat{Alignment=StringAlignment.Center}){
-            g.DrawString("LIVERPOOL",name,Brushes.White,278,96,center);
-            g.DrawString("PS4 Graphics",sub,Brushes.White,277,147,center);
-            g.DrawString(Device.ProOnly?"Pro Edition":"Control Panel",small,Brushes.White,277,183,center);
+        using(var shade=new LinearGradientBrush(new Rectangle(0,0,555,312),Color.FromArgb(140,0,0,0),Color.FromArgb(15,0,0,0),0f))g.FillRectangle(shade,0,0,555,312);
+        using(var name=new Font("Segoe UI Black",36,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var sub=new Font("Segoe UI Light",34,FontStyle.Regular,GraphicsUnit.Pixel))
+        using(var small=new Font("Segoe UI",18,FontStyle.Regular,GraphicsUnit.Pixel)){
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.DrawString("LIVERPOOL",name,Brushes.White,169,88);
+            g.DrawString("Software",sub,Brushes.White,170,135);
+            g.DrawString(Device.ProOnly?"PS4 Pro Edition":"PS4 Graphics Edition",small,Brushes.White,173,181);
         }
+    }
+    void HighlightOption(Control c,string title,string text){
+        c.MouseEnter+=delegate{previewTitle.Text=title;previewCaption.Text=text;};
+        c.MouseLeave+=delegate{if(global.SelectedIndex<0)return;
+            previewTitle.Text=tileNames[global.SelectedIndex];previewCaption.Text="Launch preferences for compatible Direct3D 11 games";};
     }
     void BuildGraphics(){
         var p=pages[2];
-        GraphicText(p,"Global Gaming Experience",5,60,530,32,18,soft);
+        var heading=GraphicText(p,"Global Gaming Experience",5,60,530,32,18,soft);
+        heading.Font=new Font("Segoe UI Semibold",Math.Max(12,S(18)),FontStyle.Regular,GraphicsUnit.Pixel);
         viewButton=ActionButton(p,"Basic View",S(1368),S(40),S(168),delegate{advanced=!advanced;SyncSwitches();});
         viewButton.Height=S(40);viewButton.Font=Face(14);viewButton.BackColor=bg;viewButton.ForeColor=soft;
         viewButton.TextAlign=ContentAlignment.MiddleLeft;viewButton.Padding=new Padding(S(11),0,0,0);
@@ -108,7 +118,7 @@ partial class Dashboard {
             int id=order[i];
             var tile=tiles[id]=ActionButton(header,tileNames[id],S(400+i*222),S(16),S(223),delegate{global.SelectedIndex=id;});
             tile.Height=S(149);tile.Padding=new Padding(0,0,0,S(25));tile.TextAlign=ContentAlignment.BottomCenter;tile.Font=Face(18);
-            tile.FlatAppearance.BorderSize=1;tips.SetToolTip(tile,descriptions[id]);
+            tile.FlatAppearance.BorderSize=Math.Max(1,S(2));tips.SetToolTip(tile,descriptions[id]);
             tile.Paint+=delegate(object s,PaintEventArgs e){
                 var snap=e.Graphics.Save();e.Graphics.TranslateTransform(tile.Width/2,S(63));e.Graphics.ScaleTransform((float)zoom,(float)zoom);
                 using(var pen=new Pen(tile.ForeColor,4))Symbol(e.Graphics,pen,id);
@@ -132,11 +142,14 @@ partial class Dashboard {
         ToggleRow(3,144,"Anisotropic filtering","Enhances texture clarity","Switch between 1x and 2x. Choose other levels in Advanced View.");
         ToggleRow(5,216,"Force CPU rendering","D3D11 comparison only","Use the software route for a compatible game. This does not change Windows graphics settings.");
         BuildLimit();
-        GraphicText(basicOptions,"Changes apply to Custom. Use Advanced View for frame queue and inheritance.",1,352,725,61,13,soft);
+        var guide=ActionButton(basicOptions,"Open Gaming Advisors",0,S(363),S(210),delegate{SelectPage(8);});
+        guide.Font=Face(14);guide.Height=S(43);guide.BackColor=panel;guide.ForeColor=muted;
+        tips.SetToolTip(guide,"Check driver startup, game compatibility and Vulkan");
         var card=Block(p,804,437,555,429);var top=Block(card,0,0,555,76);top.BackColor=raised;
         previewTitle=GraphicText(top,"",13,0,518,76,15,white,true);
         var art=Block(card,0,76,555,312);art.Paint+=ProfileArt;
-        GraphicText(card,"Launch preferences for compatible D3D11 games",16,390,521,38,13,soft);
+        previewCaption=GraphicText(card,"",16,390,527,38,13,soft);
+        previewCaption.Font=new Font("Segoe UI Semibold",Math.Max(11,S(13)),FontStyle.Regular,GraphicsUnit.Pixel);
     }
     void ToggleRow(int index,int y,string title,string hint,string help){
         var row=Block(basicOptions,0,y,732,56);var left=Block(row,0,0,366,56);left.BackColor=raised;
@@ -150,6 +163,8 @@ partial class Dashboard {
         summaries[index]=GraphicText(row,"",380,0,273,56,14,soft);
         var sw=switches[index]=ActionButton(row,"",S(668),0,S(62),delegate{ChangeOption(index,defaults[index].SelectedIndex>=2?1:2);});
         sw.Height=S(56);sw.AccessibleName=title;sw.BackColor=panel;tips.SetToolTip(sw,help);
+        foreach(var c in new Control[]{label,question,sw,summaries[index]})HighlightOption(c,title,help);
+        summaries[index].Cursor=Cursors.Hand;summaries[index].Click+=delegate{sw.PerformClick();};
         sw.Paint+=delegate(object sender,PaintEventArgs e){
             var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.ScaleTransform((float)zoom,(float)zoom);
             int state=defaults[index].SelectedIndex;
@@ -178,6 +193,7 @@ partial class Dashboard {
         limit.BackColor=raised;limit.BorderStyle=BorderStyle.FixedSingle;
         slider=ActionButton(row,"",S(469),0,S(255),delegate{});slider.AccessibleName="Frame limit";slider.Height=S(56);slider.BackColor=panel;
         slider.FlatAppearance.MouseOverBackColor=slider.FlatAppearance.MouseDownBackColor=panel;
+        HighlightOption(slider,"Frame limit","Use the arrow keys or drag to set the frame-rate target.");
         int max=Game.Values[0].Length-1;
         MouseEventHandler adjust=delegate(object sender,MouseEventArgs e){
             if(e.Button==MouseButtons.Left)ChangeOption(0,Math.Max(0,Math.Min(max,(int)Math.Round((e.X-S(8))*max/(239.0*zoom)))));

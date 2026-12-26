@@ -302,6 +302,8 @@ internal static class Checks {
                 if(n==2)form.CheckProfileControls(check);
                 if(n==4)check(Has(form,"Apply tuning") && !Has(form,"Apply tuning",true),"No unverified writes");
             }
+            form.CheckNavigation(check);Capture(form,bmp,output+".8.png");
+            check(Dashboard.BriefResult(0,"OpenGL 1.1 GDI Generic").Contains("CPU OpenGL") && Dashboard.BriefResult(1,"vkEnumeratePhysicalDevices -3").Contains("discovery"),"Explain display-only OpenGL and Vulkan errors");
             form.ExportReport(output+".zip","fixture");
             using(var file=File.OpenRead(output+".zip"))using(var zip=new System.IO.Compression.ZipArchive(file))check(zip.Entries.Count==4,"Diagnostics ZIP");
             form.TestRecovery(root,check);

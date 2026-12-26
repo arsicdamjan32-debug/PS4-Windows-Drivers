@@ -6,8 +6,8 @@ using System.Windows.Forms;
 partial class Dashboard {
     static readonly Color raised=Color.FromArgb(40,40,40),soft=Color.FromArgb(149,149,149);
     static readonly string[] sections={"Home","Gaming","Performance","System"};
-    static readonly string[] subNames={"Overview","Games","Graphics","Metrics","Cooling","Driver health","Display","Graphics tests"};
-    static readonly int[] group={0,1,1,2,2,3,1,3};
+    static readonly string[] subNames={"Overview","Games","Graphics","Metrics","Cooling","Driver health","Display","Graphics tests","Advisors"};
+    static readonly int[] group={0,1,1,2,2,3,1,3,1};
     readonly Button[] mainTabs=new Button[4];
     readonly System.Collections.Generic.List<int> trail=new System.Collections.Generic.List<int>();
     readonly ToolTip tips=new ToolTip();
@@ -64,7 +64,7 @@ partial class Dashboard {
             mainTabs[i].ForeColor=i==group[page]?white:soft;mainTabs[i].Invalidate();
         }
         int x=0;
-        for(int n=0;n<pages.Length;n++){
+        foreach(int n in new[]{0,1,2,8,6,3,4,5,7}){
             pages[n].Visible=n==next;tabs[n].Visible=group[page]==group[n];
             if(group[page]==group[n]){tabs[n].Left=x;x+=tabs[n].Width;}
             tabs[n].ForeColor=n==next?white:soft;tabs[n].Invalidate();
@@ -73,15 +73,20 @@ partial class Dashboard {
         if(next==5 && dev!=null)health.Text=HealthText();
         if(next==7)UpdateTestSummary();
         if(next==2)SyncSwitches();
+        if(next==8)UpdateAdvisors();
     }
     Button Link(Panel parent,string text,int x,Action click,Func<bool> active,bool large){
         var font=Face(large?20:18);
         int w=TextRenderer.MeasureText(text,font,Size.Empty,TextFormatFlags.NoPadding).Width+S(32);
+        var selected=new Font("Segoe UI Semibold",font.Size,FontStyle.Regular,GraphicsUnit.Pixel);
         var b=ActionButton(parent,text,x,0,w,click);b.Height=parent.Height;b.BackColor=parent.BackColor;
         b.Font=font;b.FlatAppearance.MouseOverBackColor=control;
+        b.ForeColorChanged+=delegate{b.Font=b.ForeColor==white?selected:font;};
+        b.Disposed+=delegate{font.Dispose();selected.Dispose();};
         b.Paint+=delegate(object sender,PaintEventArgs e){
             if(!active())return;
-            using(var ink=new SolidBrush(hot))e.Graphics.FillRectangle(ink,S(16),b.Height-S(5),b.Width-S(32),S(4));
+            int width=TextRenderer.MeasureText(text,b.Font,Size.Empty,TextFormatFlags.NoPadding).Width;
+            using(var ink=new SolidBrush(hot))e.Graphics.FillRectangle(ink,(b.Width-width)/2,b.Height-S(5),width,S(4));
         };
         return b;
     }
@@ -125,15 +130,15 @@ partial class Dashboard {
             int id=i;
             mainTabs[i]=Link(upper,sections[i],at,delegate{SelectPage(new[]{0,2,3,5}[id]);},()=>group[page]==id,true);at+=mainTabs[i].Width;
         }
-        var testLink=ActionButton(upper,"Graphics tests",S(1142),S(10),S(170),delegate{SelectPage(7);});
-        testLink.Font=Face(13);testLink.ForeColor=muted;testLink.TextAlign=ContentAlignment.MiddleLeft;testLink.Padding=new Padding(S(10),0,0,0);
-        testLink.Height=S(36);testLink.BackColor=panel;testLink.FlatAppearance.BorderColor=Color.FromArgb(67,67,67);testLink.FlatAppearance.BorderSize=1;
-        testLink.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+        BuildSearch();
         Glyph(upper,"Games","\uE735",1328,56,delegate{SelectPage(1);},true);
         Glyph(upper,"Last launch","\uEA8F",1384,56,delegate{Details("Last launch",gameOutcome.Text);},true);
         Glyph(upper,"Driver health","\uE713",1440,56,delegate{SelectPage(5);},true);
         Glyph(upper,"Refresh driver state","\uE72C",1496,55,RefreshDevice,true);
         lower=Box(0,S(87),ClientSize.Width,S(57));
+        lower.Paint+=delegate(object sender,PaintEventArgs e){
+            for(int y=0;y<S(7);y++)using(var pen=new Pen(Color.FromArgb(96-y*12,0,0,0)))e.Graphics.DrawLine(pen,0,y,lower.Width,y);
+        };
         for(int i=0;i<pages.Length;i++){
             int id=i;
             tabs[i]=Link(lower,subNames[i],0,delegate{SelectPage(id);},()=>page==id,false);
