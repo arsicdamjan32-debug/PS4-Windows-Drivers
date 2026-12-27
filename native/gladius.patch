@@ -190,13 +190,14 @@
          S->TemperatureMaxMc = 95000u;
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -26,8 +26,16 @@
+@@ -26,8 +26,17 @@
  // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
  // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
  #include "bc250kmd.h"
 +#define PS4_METRICS_OWNER
 +#include "ps4_metrics.h"
 +#include "ps4_model.h"
++#include "ps4_probe_kernel.h"
 +#include "gladius_probe.h"
  #include "state_kernel.h"
  #include "liverpool_hw.h"
@@ -207,15 +208,60 @@
  
  // ---- the console log -----------------------------------------------------------------------------------------
  
-@@ -168,6 +176,7 @@
+@@ -154,6 +163,16 @@
+ }
+ 
+ // What Windows assigned: FALSE when there is no interrupt resource at all.
++static PCM_FULL_RESOURCE_DESCRIPTOR Ps4NextResource(PCM_PARTIAL_RESOURCE_LIST Partial)
++{
++    UCHAR* next = (UCHAR*)(Partial->PartialDescriptors + Partial->Count);
++    if (Partial->Count) {
++        PCM_PARTIAL_RESOURCE_DESCRIPTOR last = &Partial->PartialDescriptors[Partial->Count-1];
++        if (last->Type == CmResourceTypeDeviceSpecific) next += last->u.DeviceSpecificData.DataSize;
++    }
++    return (PCM_FULL_RESOURCE_DESCRIPTOR)next;
++}
++
+ static BOOLEAN ProbeInterrupt(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* Message)
+ {
+     PCM_RESOURCE_LIST list = Device->DeviceInfo.TranslatedResourceList;
+@@ -161,14 +180,20 @@
+     ULONG i, j;
+ 
+     *Message = FALSE;
++    Ps4IrqMask = 0;
++    PCM_FULL_RESOURCE_DESCRIPTOR full = list ? list->List : NULL;
+     for (i = 0; list != NULL && i < list->Count; i++) {
+-        PCM_PARTIAL_RESOURCE_LIST partial = &list->List[i].PartialResourceList;
++        PCM_PARTIAL_RESOURCE_LIST partial = &full->PartialResourceList;
++        if (i+1 < list->Count) full = Ps4NextResource(partial);
+         for (j = 0; j < partial->Count; j++) {
+             PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[j];
              if (d->Type != CmResourceTypeInterrupt) continue;
              found = TRUE;
-             *Message = (d->Flags & CM_RESOURCE_INTERRUPT_MESSAGE) != 0;
+-            *Message = (d->Flags & CM_RESOURCE_INTERRUPT_MESSAGE) != 0;
+-            GuardLog("liverpool: interrupt resource %s, flags 0x%X", *Message ? "message" : "line", (ULONG)d->Flags);
++            const BOOLEAN msi = (d->Flags & CM_RESOURCE_INTERRUPT_MESSAGE) != 0;
++            Ps4IrqMask |= msi ? 2u : 1u;
++            *Message = Ps4IrqMask == 2u;
 +            if (!*Message) return TRUE;
-             GuardLog("liverpool: interrupt resource %s, flags 0x%X", *Message ? "message" : "line", (ULONG)d->Flags);
++            GuardLog("liverpool: interrupt resource %s, flags 0x%X", msi ? "message" : "line", (ULONG)d->Flags);
          }
      }
-@@ -217,6 +226,7 @@
+     if (!found) GuardLog("liverpool: no interrupt resource");
+@@ -189,8 +214,10 @@
+                                                 LVP_BAR5_CONFIG_OFFSET, sizeof(bar), &read);
+     if (!NT_SUCCESS(status) || read != sizeof(bar)) return NT_SUCCESS(status) ? STATUS_DEVICE_DATA_ERROR : status;
+     if ((bar & 1) != 0 || (bar & ~0xFul) == 0) return STATUS_DEVICE_CONFIGURATION_ERROR;
++    PCM_FULL_RESOURCE_DESCRIPTOR full = list ? list->List : NULL;
+     for (i = 0; list != NULL && i < list->Count; i++) {
+-        PCM_PARTIAL_RESOURCE_LIST partial = &list->List[i].PartialResourceList;
++        PCM_PARTIAL_RESOURCE_LIST partial = &full->PartialResourceList;
++        if (i+1 < list->Count) full = Ps4NextResource(partial);
+         for (j = 0; j < partial->Count; j++) {
+             PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[j];
+             if (d->Type == CmResourceTypeMemory && d->u.Memory.Length >= LVP_PROBE_BYTES &&
+@@ -217,6 +244,7 @@
      PHYSICAL_ADDRESS bar;
      const UCHAR* mmio;
      ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
@@ -223,7 +269,21 @@
      ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
      ULONGLONG surface, vramMc, vramCpu, expected;
      BOOLEAN message = FALSE, interrupt;
-@@ -233,7 +243,12 @@
+@@ -227,14 +255,27 @@
+     RtlZeroMemory(Scanout, sizeof(*Scanout));
+     interrupt = ProbeInterrupt(Device, &message);
+     *Message = interrupt && message;
++    if (*Message) Ps4Probe.Checks |= PS4_PROBE_MSI;
++    if (Ps4IrqMask == 3u) Ps4Probe.Checks |= PS4_PROBE_MIXED_IRQ;
+     status = ProbeFindBar(Device, &bar, BarBytes);
+-    if (NT_SUCCESS(status)) *Bar = bar;
++    Ps4Probe.ProbeStatus = (unsigned)status;
++    if (NT_SUCCESS(status)) {
++        *Bar = bar;
++        Ps4Probe.BarBytes = *BarBytes;
++        Ps4Probe.Checks |= PS4_PROBE_BAR;
++    }
+     if (!NT_SUCCESS(status)) {
          GuardLog("liverpool: probe skipped, BAR5 not identified 0x%08X", (ULONG)status);
          return STATUS_SUCCESS;
      }
@@ -235,9 +295,11 @@
 +        mmio = (const UCHAR*)MmMapIoSpaceEx(bar, mapSize, PAGE_READONLY | PAGE_NOCACHE);
 +    }
      if (mmio == NULL) {
++        Ps4Probe.ProbeStatus = (unsigned)STATUS_INSUFFICIENT_RESOURCES;
          GuardLog("liverpool: probe skipped, BAR5 0x%llX not mapped", (ULONGLONG)bar.QuadPart);
          return STATUS_SUCCESS;
-@@ -254,11 +269,18 @@
+     }
+@@ -254,11 +295,18 @@
      viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
      location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
      offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
@@ -257,18 +319,34 @@
  
      g_CrtcHTotal = (hTotal & 0x1FFFu) + 1;
      g_CrtcVTotal = (vTotal & 0x1FFFu) + 1;
-@@ -278,7 +300,9 @@
+@@ -278,7 +326,25 @@
      GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
      // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
      // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
 -    if (LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
++    // Existing DCE8 reads only. See Ps4Pkg/Drivers/Ps4DisplayDxe/Dce8.c
++    // (Dce8SetPrimarySurface), AtomDisplay.c and phase4/gpu.c:configure_vram.
++    Ps4Probe.Checks |= PS4_PROBE_MAPPED;
++    Ps4Probe.HTotal = g_CrtcHTotal;
++    Ps4Probe.VTotal = g_CrtcVTotal;
++    if (pitch && pitch <= 16384u) Ps4Probe.ScanoutPitch = pitch * 4;
++    if (!origin) Ps4Probe.Checks |= PS4_PROBE_ORIGIN;
++    if (Ps4Reservation(location,offset,memMiB)) {
++        Ps4Probe.Checks |= PS4_PROBE_MEMORY;
++        Ps4Probe.ReservationMiB = memMiB;
++    }
++    if (Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd)) Ps4Probe.Checks |= PS4_PROBE_LAYOUT;
++    if (Ps4FullTiming(xEnd,yEnd,g_CrtcHTotal,g_CrtcVTotal)) Ps4Probe.Checks |= PS4_PROBE_TIMING;
 +    if (origin == 0 && Ps4Reservation(location,offset,memMiB) &&
 +        Ps4GopSurface(location,offset,surface,control,pitch,xEnd,yEnd) &&
 +        LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected) != 0) {
++        Ps4Probe.Checks |= PS4_PROBE_SCANOUT;
++        if (Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart, Device->Post.Width, Device->Post.Height,
++                              Device->Post.Pitch, pitch * 4)) Ps4Probe.Checks |= PS4_PROBE_POST;
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -286,9 +310,10 @@
+@@ -286,9 +352,10 @@
          Scanout->PhysicAddress.QuadPart = (LONGLONG)expected;
          Scanout->TargetId = BC250_CHILD_UID;
      }
@@ -280,7 +358,7 @@
          GuardLog("liverpool: started all the same, this image allows it");
  #else
          return STATUS_DEVICE_HARDWARE_ERROR;
-@@ -321,7 +346,7 @@
+@@ -321,7 +388,7 @@
      ULONGLONG now;
  
      if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
@@ -289,7 +367,7 @@
      // The picture check (wddm.c WddmLiverpoolPictureDump): at the first present 20 s and 90 s into the start, on the
      // full table, when the raw state value Ps4GpuPictureDump is not 0 (hwtest.py sets it).
      if (Device->FullWddm && g_PictureWanted && g_Presents != 0) {
-@@ -354,9 +379,13 @@
+@@ -354,9 +421,13 @@
          now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
@@ -306,7 +384,7 @@
      InteropStartConfirmed(Device);
  }
  
-@@ -426,11 +455,12 @@
+@@ -426,11 +497,12 @@
  NTSTATUS LiverpoolStartDevice(_Inout_ BC250_DEVICE* Device, _In_ PDXGK_START_INFO StartInfo,
                                _In_ PDXGKRNL_INTERFACE Interface, _Out_ PULONG Sources, _Out_ PULONG Children)
  {
@@ -322,7 +400,12 @@
  
      // The durable state first, as on the BC-250: nothing below may run on an unpublished generation (pnp.c).
      status = DriverStateActivateDevice(Device->PhysicalDeviceObject);
-@@ -441,23 +471,11 @@
+@@ -438,26 +510,16 @@
+         GuardLog("liverpool: start refused, state activation 0x%08X", (ULONG)status);
+         return status;
+     }
++    Ps4ProbeBegin();
++    g_CrtcHTotal = g_CrtcVTotal = 0;
      GuardStage(StageStartEnter);
      GuardLogKeepEpisode(L"start");
      GuardRecordStartAttempt();
@@ -347,7 +430,7 @@
      }
      GuardStage(StageStartGuardPassed);
  
-@@ -514,30 +532,53 @@
+@@ -514,30 +576,54 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -396,6 +479,7 @@
 +        if (scanout.Width && (!Device->Post.Width || !Device->Post.Height ||
 +            !Device->Post.PhysicAddress.QuadPart || !Device->Post.Pitch)) {
              Device->Post = scanout;
++            Ps4Probe.Checks |= PS4_PROBE_ADOPTED;
              status = STATUS_SUCCESS;
 -            GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
 -                     "inherited from the display engine", scanout.Width, scanout.Height, scanout.Pitch,
@@ -414,17 +498,19 @@
      }
      Device->DisplayStart = Bc250DisplayStartClassify(status, Device->Post.Width, Device->Post.Height,
                                                       Device->Post.Pitch, (ULONGLONG)Device->Post.PhysicAddress.QuadPart);
-@@ -552,6 +593,8 @@
+@@ -552,15 +638,18 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
 +    status = Ps4CheckFramebuffer(Device);
 +    if (!NT_SUCCESS(status)) goto failed;
++    Ps4Probe.Checks |= PS4_PROBE_RAM_CLEAR;
      status = DisplayMapFramebuffer(Device);
      if (!NT_SUCCESS(status)) goto failed;
      GuardLog("liverpool: framebuffer mapped %s, %llu bytes",
-@@ -559,8 +602,7 @@
+              Device->FramebufferCacheProtect == PAGE_WRITECOMBINE ? "write combined" : "uncached",
               (ULONGLONG)Device->FramebufferLength);
++    if (Device->FramebufferCacheProtect == PAGE_WRITECOMBINE) Ps4Probe.Checks |= PS4_PROBE_WC;
      GuardStage(StageStartFramebufferMapped);
  
 -    status = probeStatus;
@@ -433,7 +519,7 @@
  
      // The one mode: the POST geometry with unspecified frequencies, the display-only form (FullWddm is FALSE, so
      // this reads no register), and modeset.c's software state for it: one source mode, identity, no EDID.
-@@ -568,30 +610,21 @@
+@@ -568,30 +657,22 @@
      status = DisplayPrepareInheritedTiming(Device);
      if (!NT_SUCCESS(status)) goto failed;
      ModesetStart(Device);
@@ -467,20 +553,22 @@
 -    } else
 -    GuardLog("liverpool: started, display-only, %s", Device->LiverpoolHw != NULL && ((LVP_HW*)Device->LiverpoolHw)->Reached != 0 ?
 -             "stage 1 engines behind it" : "no register written");
++    Ps4ProbePublish(Device,STATUS_SUCCESS);
 +    Ps4RecordStart(Device, Ps4Started, STATUS_SUCCESS);
 +    GuardLog("PS4 Pro DOD: check GladiusLastCopy for SDMA state");
      return STATUS_SUCCESS;
  
  failed:
-@@ -602,6 +635,7 @@
+@@ -602,6 +683,8 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
++    Ps4ProbePublish(Device,status);
 +    Ps4RecordStart(Device, Ps4Failed, status);
      return status;
  }
  
-@@ -610,7 +644,10 @@
+@@ -610,7 +693,10 @@
      BOOLEAN wasStarted;
  
      if (Device->StopDone) return STATUS_SUCCESS;
@@ -491,7 +579,7 @@
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -678,13 +715,20 @@
+@@ -678,13 +764,20 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {

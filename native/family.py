@@ -491,6 +491,7 @@ static void WddmCopyColorRow(''')
             code=replace(code,'        S->LiverpoolThermalLimits = 1;',"""        if (ReadTemperature) InterlockedExchange64(&Ps4Temp,S->TemperatureValid ?
             ((KeQueryInterruptTime()/10000u)<<16) | (ULONG)(S->TemperatureMc/100) : 0);
         S->LiverpoolThermalLimits = 1;""")
+        if name=='liverpool.c': code=runpy.run_path(str(root/'native/handoff.py'))['apply'](code,replace)
         code=blit['apply'](name,code,replace,pro)
         if not pro:
             code=stage['harden'](name,code)
