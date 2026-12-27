@@ -69,7 +69,7 @@ function Get-Item($LiteralPath) {
 }
 function Set-ItemProperty($LiteralPath, $Name, $Type, $Value) {
     $mock.Writes.Add($Name)
-    $qword = $Name -eq 'Ps4GpuRequestTime'
+    $qword = $Name -in 'Ps4GpuRequestTime','Ps4GpuResetTime'
     if (!$mock.Lock.Held -or $LiteralPath -ne $driverPath -or
         ($qword -and ($Type -ne 'QWord' -or $Value -isnot [long])) -or
         (!$qword -and ($Type -ne 'DWord' -or $Value -isnot [int]))) { $mock.Unsafe=$true }
@@ -84,6 +84,9 @@ function Get-ChildItem($LiteralPath) {
     @{PSPath=$oldPath}
 }
 function Remove-ItemProperty($LiteralPath, $Name) {
+    if ($LiteralPath -eq $driverPath -and $Name -eq 'Ps4GpuRecoverArm' -and $mock.Lock.Held) {
+        $mock.Driver.Remove($Name);return
+    }
     $mock.Removed.Add($LiteralPath)
     if (!$mock.Lock.Held -or $Name -ne 'Ps4GpuFullTableArm') { $mock.Unsafe=$true }
     if ($fault -eq 'disarmFailed') { return }
@@ -93,7 +96,7 @@ function Remove-ItemProperty($LiteralPath, $Name) {
 }
 function Write-Host($Message) {}
 
-function Test-StagePlan($ids, $stage, $should, $version='1.0.12.0', $service='ps4gpu', $fault='') {
+function Test-StagePlan($ids, $stage, $should, $version='1.0.13.0', $service='ps4gpu', $fault='') {
     $mock = @{
         Driver=@{DriverVersion=$version; Ps4GpuStage=0; Ps4GpuStageArm=91}
         Data=@{UnconfirmedStarts=0}; Old=@{Ps4GpuFullTableArm=11; UnconfirmedStarts=1}
@@ -106,6 +109,14 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.12.0', $service='ps
         $mock.Data=@{UnconfirmedStarts=2; Ps4GpuStageTrying=0x107; Ps4GpuStageTryingArm=91; Ps4GpuFullTableArm=91}
     }
     switch ($fault) {
+        'partial'     { $mock.Data.Remove('Ps4GpuStageTryingArm') }
+        'foreign'     { $mock.Data.Ps4GpuStageTryingArm=92 }
+        'badLevel'    { $mock.Data.Ps4GpuStageTrying=0x207 }
+        'stringLevel' { $mock.Data.Ps4GpuStageTrying='7' }
+        'negative'    { $mock.Data.Ps4GpuStageTryingArm=-1; $mock.Driver.Ps4GpuStageArm=-1 }
+        'stageOnly'   { $mock.Data.Ps4GpuStageTrying=1 }
+        'stale'       { $mock.Driver.Ps4GpuRecoverArm=19 }
+        'install'     { $mock.Driver.Ps4GpuInstallArm=12345 }
         'repeat'      { $mock.Driver.Ps4GpuStage=8 }
         'diagnostic'  { $mock.Driver.Ps4GpuStage=7 }
         'stageType'   { $mock.Driver.Ps4GpuStage='0' }
@@ -120,6 +131,7 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.12.0', $service='ps
         'tryingArm'   { $mock.Data.Ps4GpuStageTryingArm=91 }
         'handled'     { $mock.Data.Ps4GpuStageTrying=0x107; $mock.Data.Ps4GpuStageTryingArm=11 }
     }
+    $oldLevel=$mock.Data.Ps4GpuStageTrying; $oldAttempt=$mock.Data.Ps4GpuStageTryingArm
     $ok = $true
     $start = [DateTime]::UtcNow.ToFileTimeUtc()
     try { & $plan -Stage $stage } catch { $ok=$false; $reason=$_ }
@@ -136,10 +148,15 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.12.0', $service='ps
             if ($mock.Driver.Ps4GpuStage -ne 0 -or !$mock.Removed.Count) { throw "$label did not attempt recovery" }
         } elseif ($mock.Writes.Count -or $mock.Removed.Count) { throw "$label unexpected registry changes" }
     } elseif ($stage -eq 0) {
-        if (($mock.Writes -join ',') -ne 'Ps4GpuStage' -or $mock.Driver.Ps4GpuStage -ne 0 -or $mock.Reads) { throw "$label failed recovery" }
+        $matched=$fault -in '','stageOnly','stale'
+        $expected='Ps4GpuStage,Ps4GpuResetTime'
+        if ($matched) { $expected+=',Ps4GpuRecoverArm' }
+        if (($mock.Writes -join ',') -ne $expected -or $mock.Driver.Ps4GpuStage -ne 0 -or $mock.Driver.Ps4GpuResetTime -lt $start -or
+            ($matched -and $mock.Driver.Ps4GpuRecoverArm -ne 91) -or (!$matched -and $null -ne $mock.Driver.Ps4GpuRecoverArm)) { throw "$label failed recovery" }
         if ($fault -ne 'missingState' -and ($mock.Removed.Count -ne 2 -or $mock.Data.Ps4GpuFullTableArm -or $mock.Old.Ps4GpuFullTableArm)) { throw "$label failed disarm" }
-        if ($mock.Data.UnconfirmedStarts -ne 2 -or $mock.Data.Ps4GpuStageTrying -ne 0x107 -or $mock.Data.Ps4GpuStageTryingArm -ne 91) { throw "$label erased the guard" }
+        if ($mock.Data.UnconfirmedStarts -ne 2 -or $mock.Data.Ps4GpuStageTrying -ne $oldLevel -or $mock.Data.Ps4GpuStageTryingArm -ne $oldAttempt) { throw "$label erased the guard" }
     } else {
+        if ($null -ne $mock.Driver.Ps4GpuRecoverArm) { throw "$label stale recovery marker" }
         $order = if ($stage -eq 8) { 'Ps4GpuStageArm,Ps4GpuRequestTime,Ps4GpuRequestArm,Ps4GpuStage' } else { 'Ps4GpuStageArm,Ps4GpuStage' }
         if (($mock.Writes -join ',') -ne $order -or $mock.Driver.Ps4GpuStage -ne $stage -or $mock.Driver.Ps4GpuStageArm -ne 12345 -or $mock.Reads -lt 4) { throw "$label invalid request" }
         if ($stage -eq 8 -and ($mock.Driver.Ps4GpuRequestArm -ne $mock.Driver.Ps4GpuStageArm -or
@@ -151,40 +168,45 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.12.0', $service='ps
 foreach ($id in '9920','9922','9923') {
     Test-StagePlan $id 0 (!$ProKit)
     Test-StagePlan $id 8 (!$ProKit)
-    Test-StagePlan $id 8 $false '1.1.0.7'
+    Test-StagePlan $id 8 $false '1.1.0.8'
     if (!$ProKit) {
-        foreach ($minor in 2..11) {
+        foreach ($minor in 2..12) {
             Test-StagePlan $id 8 $false "1.0.$minor.0"
             Test-StagePlan $id 0 $true "1.0.$minor.0"
         }
     }
 }
-foreach ($minor in 0..6) {
+foreach ($minor in 0..7) {
     Test-StagePlan '9924' 8 $false "1.1.0.$minor"
     Test-StagePlan '9924' 0 $true "1.1.0.$minor"
 }
 Test-StagePlan '9924' 1 $false '1.1.0.4'
 Test-StagePlan '9924' 8 $false '1.1.0.5'
 Test-StagePlan '9924' 0 $true '1.1.0.5'
-Test-StagePlan '9924' 8 $false '1.0.12.0'
+Test-StagePlan '9924' 8 $false '1.0.13.0'
 Test-StagePlan '9924' 8 $false '1.0.0.10' 'ps4dod'
 Test-StagePlan '9924' 0 $false '1.0.0.10' 'ps4dod'
-Test-StagePlan @('9920','9924') 8 $false '1.1.0.7'
+Test-StagePlan @('9920','9924') 8 $false '1.1.0.8'
 Test-StagePlan @('9920','9923') 8 $false
 Test-StagePlan '9921' 8 $false
 Test-StagePlan '99230' 8 $false
-Test-StagePlan '9922' 8 $false '1.0.12.0' 'ps4dod'
-foreach ($level in 0..8) { Test-StagePlan '9924' $level $true '1.1.0.7' }
+Test-StagePlan '9922' 8 $false '1.0.13.0' 'ps4dod'
+foreach ($level in 0..8) { Test-StagePlan '9924' $level $true '1.1.0.8' }
 foreach ($fault in 'busy','badKey','repeat','diagnostic','stageType','stageAbsent','missingState','badActive','switch',
         'wrongSchema','schemaType','countAbsent','countType','unconfirmed','fullArm','trying','tryingArm','handled',
         'zeroToken','sameToken','driverChanged','pairChanged','stageChanged','guardChanged') {
-    Test-StagePlan '9924' 8 $false '1.1.0.7' -fault $fault
+    Test-StagePlan '9924' 8 $false '1.1.0.8' -fault $fault
 }
 foreach ($name in 'Ps4GpuStageArm','Ps4GpuRequestTime','Ps4GpuRequestArm','Ps4GpuStage') {
-    Test-StagePlan '9924' 8 $false '1.1.0.7' -fault "type-$name"
-    Test-StagePlan '9924' 8 $false '1.1.0.7' -fault "value-$name"
+    Test-StagePlan '9924' 8 $false '1.1.0.8' -fault "type-$name"
+    Test-StagePlan '9924' 8 $false '1.1.0.8' -fault "value-$name"
 }
-Test-StagePlan '9924' 7 $false '1.1.0.7' -fault 'handled'
+Test-StagePlan '9924' 7 $false '1.1.0.8' -fault 'handled'
 Test-StagePlan '9924' 0 $true '1.1.0.4' -fault 'missingState'
 Test-StagePlan '9924' 0 $false '1.1.0.4' -fault 'disarmFailed'
+foreach ($fault in 'partial','foreign','badLevel','stringLevel','negative','stageOnly','stale','badActive','switch','wrongSchema') {
+    Test-StagePlan '9924' 0 $true '1.1.0.8' -fault $fault
+}
+Test-StagePlan '9924' 8 $true '1.1.0.8' -fault 'stale'
+Test-StagePlan '9924' 8 $false '1.1.0.8' -fault 'install'
 Write-Output "PASS $checks simulated stage changes and refusals"

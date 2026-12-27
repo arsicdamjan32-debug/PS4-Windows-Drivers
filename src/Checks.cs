@@ -46,14 +46,14 @@ internal static class Checks {
         var old=Device.Identify(current.Instance);
         old.Hardware=current.Hardware;old.Marker="PS4F";old.Firmware=old.SupportedOS=old.TestMode=true;
         old.DeviceProblem=28;
-        check(old.CanInstallFresh3D && old.Reason=="","Eligible missing Pro package before display class assignment");
+        check(old.CanInstallFresh3D && old.Reason=="","Eligible missing package before display class assignment");
         old.HasDriverKey=true;check(!old.CanInstallFresh3D && old.Reason!="","Reject failed install with a driver key");
         old.HasDriverKey=false;old.DeviceProblem=43;
         check(!old.CanInstallFresh3D && old.Reason!="","Reject problem 43 as a clean device");
         old.DeviceProblem=0;old.Service="BasicDisplay";old.Healthy=true;
         DateTime began=DateTime.UtcNow.AddSeconds(-5);
         var d=Device.Identify(current.Instance);d.Hardware=current.Hardware;d.Firmware=d.SupportedOS=d.TestMode=true;
-        d.Marker="PS4F";d.Version="1.1.0.7";d.Service="ps4gpu";d.Stage="0";d.DriverKey=current.DriverKey;
+        d.Marker="PS4F";d.Version=d.RenderVersion;d.Service="ps4gpu";d.Stage="0";d.DriverKey=current.DriverKey;
         d.DeviceProblem=14;d.NoState=true;
         check(Install.InitialTarget(old,d,began),"First PnP install can require a restart");
         d.ReadReceipt(17,17,DateTime.UtcNow.ToFileTimeUtc());d.InstallReceipt=true;d.Stage="8";
@@ -63,16 +63,16 @@ internal static class Checks {
         d.ReadReceipt(null,null,null);d.InstallReceipt=false;d.Stage="0";d.DeviceProblem=10;
         check(!Install.InitialTarget(old,d,began),"Do not arm a failed PnP start");
         d.NoState=false;d.DeviceProblem=0;d.Healthy=d.Bound=true;d.Generation=current.Generation;
-        d.ReadStart(StartRecord("9924",0));d.EngineIdle=true;d.EngineUtc=d.StartUtc.AddMilliseconds(-20);
+        d.ReadStart(StartRecord(d.Id,0));d.EngineIdle=true;d.EngineUtc=d.StartUtc.AddMilliseconds(-20);
         d.ObserveArm(null,null,null,null,0);
-        check(Install.InitialTarget(old,d,began),"Bind confirmed Pro desktop to first-install request");
+        check(Install.InitialTarget(old,d,began),"Bind confirmed desktop to first-install request");
         check(!Install.InitialTarget(old,d,d.StartUtc.AddSeconds(1)),"Pre-install records cannot authorize setup");
         d.ObserveArm(null,null,263,23,0);check(!Install.InitialTarget(old,d,began),"Retain interrupted attempt guard");
         d.ObserveArm(null,17,null,null,0);check(!Install.InitialTarget(old,d,began),"Retain previous full-table arm");
         d.ObserveArm(null,null,null,null,1);d.DesktopConfirmed=false;
         d.DriverKey="invalid";check(!Install.InitialTarget(old,d,began),"Reject malformed display class path");d.DriverKey=current.DriverKey;
         d.Firmware=false;check(!Install.InitialTarget(old,d,began),"Require firmware after binding");d.Firmware=true;
-        d.Version="1.1.0.6";check(!Install.InitialTarget(old,d,began),"Block direct request on older Pro driver");d.Version="1.1.0.7";
+        d.Version=d.Liverpool?"1.0.12.0":"1.1.0.7";check(!Install.InitialTarget(old,d,began),"Block direct request on prior version");d.Version=d.RenderVersion;
         check(Install.InitialTarget(old,d,began),"May save request while first desktop is confirming");
         d.Stage="8";d.ObserveArm(17,null,null,null,1);d.InstallReceipt=true;d.ReadReceipt(17,17,d.EngineUtc.ToFileTimeUtc());
         check(d.WaitingForInstall && !d.FirstRestartReady && !d.SecondRestartReady,"Same-tick request still waits for confirmation");
@@ -198,7 +198,7 @@ internal static class Checks {
                 unit.Version="1.0.0.7";unit.PendingCopy=true;check(unit.CancelOldCopy && unit.Reason!="","v0.6 pending copy");
                 unit.PendingCopy=false;check(unit.Upgrade && !unit.Offer3D,"v0.6 display upgrade");unit.Version="1.0.0.8";
                 unit.PendingCopy=true;check(unit.CancelOldCopy && !unit.CanInstall3D,"Cancel display .8 copy before upgrading");
-                unit.PendingCopy=false;check(unit.Upgrade,"Display .8 upgrade");unit.Version="1.0.0.10";}
+                unit.PendingCopy=false;check(unit.Upgrade,"Display .8 upgrade");unit.Version=Device.DisplayVersion;}
             if(unit.Liverpool){
                 check(!unit.CanArm && !unit.Upgrade,"Old 1.0.5.0 driver cannot arm "+did);
                 unit.Stage="0";check(unit.Upgrade,"Upgrade 1.0.5.0 at stage zero "+did);
@@ -264,15 +264,15 @@ internal static class Checks {
                 unit.ReadReceipt(42,43,DateTime.UtcNow.ToFileTimeUtc());check(unit.StageAdvice.Contains("inconsistent"),"Reject stale receipt "+did);
                 unit.ReadReceipt(null,null,null);unit.ObserveArm(42,null,263,42,0);
                 check(unit.AttemptHeld && unit.StageAdvice.Contains("Stage 0"),"Crash guard survives a missing full arm "+did);
-                unit.Stage="0";unit.ObserveArm(42,null,null,null,0);check(unit.CanRequest8,"Stage 0 with clear guard "+did);
+                unit.Stage="0";unit.ObserveArm(42,null,null,null,0);check(unit.ReadyToUpgrade && !unit.CanRequest8,"Previous driver ready for update only "+did);
                 unit.Generation=new string('a',32);unit.DriverKey=@"{4d36e968-e325-11ce-bfc1-08002be10318}\0001";
-                check(Install.StageTarget(unit,true),"Confirmed matching display class "+did);
+                check(!Install.StageTarget(unit,true),"Block outdated Stage 8 target "+did);
                 if(did=="9924"){
                     check(unit.Upgrade,"Pro 1.1.0.5 update only after confirmed Stage 0");
                     unit.Version="1.1.0.6";check(unit.Upgrade && unit.Current,"Pro .6 upgrade from stable Stage 0");
                     unit.Version="1.1.0.7";
-                    check(unit.Current && !unit.Upgrade && Install.StageTarget(unit,true),"Pro .7 current driver recognized");
-                    CheckInstallRequest(unit,check);
+                    check(unit.Current && unit.Upgrade && !Install.StageTarget(unit,true),"Pro .7 upgrade from stable Stage 0");
+                    unit.Version=Device.ProVersion;
                     unit.Stage="8";Word(step,8,9);Word(step,12,259);unit.ReadEngine(step);
                     unit.ObserveArm(42,null,null,null,1);
                     check(unit.QueuePending && !unit.EngineProblem && !unit.SecondRestartReady && !unit.FirstRestartReady && !unit.Queued,"Pro preflight pending never authorizes restart");
@@ -288,8 +288,22 @@ internal static class Checks {
                     unit.Version="1.0.10.0";check(unit.Upgrade && unit.Current,"Retain previous Liverpool at confirmed Stage 0 "+did);
                     unit.Stage="8";check(!unit.Upgrade,"No update with pending .10 request "+did);
                     unit.Stage="0";unit.Version="1.0.11.0";check(unit.Upgrade && unit.Current,"Liverpool .11 update "+did);
-                    unit.Version="1.0.12.0";
+                    unit.Version="1.0.12.0";check(unit.Upgrade && unit.Current,"Liverpool .12 update "+did);
                 }
+                unit.Version=unit.Liverpool?"1.0.12.0":"1.1.0.7";
+                unit.ObserveArm(42,null,0x108,42,0);
+                check(!unit.Upgrade && unit.RecoveryToken==42 && !unit.RecoveryRequested,"Require explicit recovery "+did);
+                unit.ObserveArm(42,null,0x108,42,0,42);
+                check(unit.RecoveryUpgrade && unit.Reason=="" && !unit.CanRequest8,"Recovery-only update "+did);
+                foreach(int invalid in new[]{-1,0,9,0x100,0x109,0x208,Int32.MaxValue}){
+                    unit.ObserveArm(42,null,invalid,42,0,42);check(!unit.RecoveryUpgrade && !unit.Upgrade,"Invalid prior attempt "+did);
+                }
+                unit.ObserveArm(42,null,8,43,0,42);check(!unit.Upgrade,"Mismatched recovery arm "+did);
+                unit.ObserveArm(42,null,null,42,0,42);check(!unit.Upgrade,"Partial recovery record "+did);
+                unit.ObserveArm(42,null,8,42,1,42);check(!unit.Upgrade,"Unconfirmed recovery "+did);
+                unit.ObserveArm(42,null,null,null,0);
+                unit.Version=unit.RenderVersion;check(unit.Current && !unit.Upgrade && Install.StageTarget(unit,true),"Latest renderer ready "+did);
+                CheckInstallRequest(unit,check);
                 string reminder=unit.SetupStamp(DateTime.UtcNow);
                 string earlier=unit.SetupStamp(unit.EngineUtc.AddMinutes(-10));DateTime boot=unit.EngineUtc.AddMinutes(-1);
                 check(unit.SetupReadyAt(earlier,boot) && !unit.SetupReadyAt(earlier.Replace(unit.Instance,"other"),boot) &&
@@ -308,11 +322,15 @@ internal static class Checks {
                 Word(step,8,8);unit.ReadEngine(step);unit.ReadStart(StartRecord(did,8));
                 check(!unit.Queued && unit.EngineReport.Contains("Full WDDM") && unit.StageAdvice.Contains("Draw test"),"Second boot WDDM "+did);
                 Word(step,12,259);unit.ReadEngine(step);check(unit.StageAdvice.Contains("Stage 0"),"Prefer failure over older successful record "+did);
-                Word(step,8,12);Word(step,12,unchecked((int)0xc0000034));unit.ReadEngine(step);check(unit.EngineProblem==(did=="9924"),"Pro request read error "+did);
-                Word(step,8,13);unit.ReadEngine(step);check((unit.EngineProblem && unit.EngineReport.Contains("MSI"))==(did=="9924"),"Pro MSI refusal "+did);
-                Word(step,8,14);unit.ReadEngine(step);check((unit.EngineProblem && unit.EngineReport.Contains("POST"))==(did=="9924"),"Pro scanout refusal "+did);
+                Word(step,8,12);Word(step,12,unchecked((int)0xc0000034));unit.ReadEngine(step);check(unit.EngineProblem,"Request read error "+did);
+                Word(step,8,13);unit.ReadEngine(step);check(unit.EngineProblem && unit.EngineReport.Contains("MSI"),"MSI refusal "+did);
+                Word(step,8,14);unit.ReadEngine(step);check(unit.EngineProblem && unit.EngineReport.Contains("POST"),"Scanout refusal "+did);
                 Word(step,12,0);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.Queued,"Reject successful preflight error record "+did);
-                Word(step,8,15);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.EngineProblem && !unit.Queued,"Reject unknown step "+did);
+                Word(step,8,15);unit.ReadEngine(step);check(unit.EngineReport.Contains("recovery archive") && !unit.EngineProblem && !unit.Queued,"Recovery completed "+did);
+                var archive=(byte[])step.Clone();Word(archive,0,0x50535201);Word(archive,8,0x108);Word(archive,12,42);unit.ReadArchive(archive);
+                check(unit.RecoveryReport.Contains("Stage 8"),"Archived record "+did);Word(archive,8,0x308);unit.ReadArchive(archive);
+                check(unit.RecoveryReport=="","Invalid recovery archive "+did);
+                Word(step,8,16);unit.ReadEngine(step);check(unit.EngineReport=="" && !unit.EngineProblem && !unit.Queued,"Reject unknown step "+did);
                 Word(step,8,4);Word(step,4,unchecked((int)(did=="9923"?0x99241002u:0x99231002u)));unit.ReadEngine(step);check(unit.EngineReport=="","Reject other console engine record");
             }
             if(!unit.Liverpool){
@@ -321,7 +339,7 @@ internal static class Checks {
                 check(!unit.CanArm && !unit.Upgrade && unit.Reason!="","Block active v0.4 stage "+did);
                 unit.Stage="0";check(!unit.Upgrade && !unit.CanRender && unit.Reason!="","Reject Fat and Slim v0.4 driver on Pro");
                 unit.Version="1.0.10.0";check(!unit.CanRender && !unit.CanArm,"Wrong WDDM family blocked");
-                unit.Service="ps4dod";unit.Version="1.0.0.10";unit.CheckStore(table);
+                unit.Service="ps4dod";unit.Version=Device.DisplayVersion;unit.CheckStore(table);
             }
             unit.CopyReady=true;check(unit.CanCopy==!unit.Liverpool,"Restrict copy test to Pro "+did);
             unit.PendingCopy=true;check(!unit.CanCopy,"No duplicate copy test "+did);unit.PendingCopy=false;
@@ -375,7 +393,7 @@ internal static class Checks {
         using(var form=new Dashboard(true)) using(var bmp=new Bitmap(form.ClientSize.Width,form.ClientSize.Height)){
             form.StartPosition=FormStartPosition.Manual; form.Location=new Point(-10000,-10000); form.ShowInTaskbar=false; form.Opacity=0; form.Show(); Application.DoEvents();
             var pro=Device.Identify(@"PCI\VEN_1002&DEV_9924&REV_01");pro.Marker="MCFG";pro.TestMode=true;pro.SupportedOS=true;pro.Service="BasicDisplay";pro.Hardware=@"PCI\VEN_1002&DEV_9924&SUBSYS_01231002";
-            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version="1.0.0.10";
+            pro.Bound=true;pro.Healthy=true;pro.Service="ps4dod";pro.Version=Device.DisplayVersion;
             pro.ReadStart(StartRecord("9924",0));Array.Resize(ref snapshot,40);Word(snapshot,28,1);Word(snapshot,32,2);Word(snapshot,36,2);
             pro.CheckStore(Store(true));pro.ProReport=Device.ReadProReport(snapshot);pro.CopyReady=Device.ValidProbe(snapshot);
             check(pro.CanCopy,"Gladius opt-in available");
@@ -397,7 +415,7 @@ internal static class Checks {
             form.DisplayDevice(pro);Capture(form,bmp,output+".saved.png");
             check(pro.FirstRestartReady && pro.BootStatus(0,0).Contains("Restart 1 of 2") && !Has(form,"Stage 8",true),"Pro .5 saved request after confirmed desktop");
             check(pro.StartupAdvice(7,1).Contains("Run GPU tests") && !pro.StartupAdvice(7,1).Contains("Restart"),"Live Stage 8 supersedes a saved request");
-            pro.Version="1.1.0.7";pro.ReadStart(StartRecord("9924",8));
+            pro.Version=Device.ProVersion;pro.ReadStart(StartRecord("9924",8));
             form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
             CheckSetupDialog(form.SetupWindow(),output+".setup.png","Return to Stage 0",check);
             check(Has(form,"Stage 8") && !Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Avoid replacing an active Stage 8 request");

@@ -80,7 +80,7 @@ internal static class Install {
     }
     internal static bool InitialTarget(Device before,Device now,DateTime began){
         if(!before.CanInstallFresh3D && !before.CanInstall3D)return false;
-        if(!now.Pro3D || now.Version!="1.1.0.7" || !now.SupportedOS || !now.Edk || !now.Firmware || !now.TestMode ||
+        if(!now.LatestRender || now.Id!=before.Id || !now.SupportedOS || !now.Edk || !now.Firmware || !now.TestMode ||
            now.Hardware!=before.Hardware || now.Instance!=before.Instance || now.Stage!="0" || now.ResetPending ||
            now.FullStart || now.StartupProblem || now.EngineProblem || now.ArmPresent || now.AttemptHeld || now.QueuePending || now.Queued ||
            !DisplayKey(now.DriverKey))return false;
@@ -101,6 +101,8 @@ internal static class Install {
         do{token=BitConverter.ToInt32(Guid.NewGuid().ToByteArray(),0)&Int32.MaxValue;}
         while(token==0 || Object.Equals(key.GetValue("Ps4GpuStageArm"),token) || Object.Equals(key.GetValue("Ps4GpuInstallArm"),token));
         long stamp=DateTime.UtcNow.ToFileTimeUtc();
+        key.DeleteValue("Ps4GpuRecoverArm",false);
+        if(key.GetValue("Ps4GpuRecoverArm")!=null)throw new IOException("Cannot retire the previous recovery request.");
         WriteStage(key,"Ps4GpuStageArm",token);
         WriteStage(key,"Ps4GpuRequestTime",stamp);
         if(first)WriteStage(key,"Ps4GpuInstallArm",token);
@@ -118,7 +120,7 @@ internal static class Install {
         if(!InitialTarget(prior,d,began))return false;
         using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+d.DriverKey,true)){
             if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))return false;
-            foreach(string field in new[]{"Ps4GpuStageArm","Ps4GpuRequestArm","Ps4GpuInstallArm","Ps4GpuRequestTime","Ps4GpuResetTime"})
+            foreach(string field in new[]{"Ps4GpuStageArm","Ps4GpuRequestArm","Ps4GpuInstallArm","Ps4GpuRequestTime","Ps4GpuResetTime","Ps4GpuRecoverArm"})
                 if(key.GetValue(field)!=null)return false;
             PublishRequest(key,d,prior,began);
             return true;
@@ -144,7 +146,18 @@ internal static class Install {
                     if(!enable){
                         WriteStage(key,"Ps4GpuStage",0);key.Flush();
                         DisarmPreviousRequest();
+                        key.DeleteValue("Ps4GpuRecoverArm",false);
                         WriteStage(key,"Ps4GpuResetTime",DateTime.UtcNow.ToFileTimeUtc());key.Flush();
+                        // Never remove the crash guard here. Nominate only the same pair
+                        // that survived the reset, disarm and a fresh adapter scan.
+                        if(now.RecoveryToken.HasValue){
+                            var latest=Device.Scan();
+                            if(latest.CanRender && latest.Stage=="0" && !latest.ArmPresent && latest.Generation==now.Generation &&
+                               latest.Instance==now.Instance && latest.DriverKey==now.DriverKey && latest.Version==now.Version &&
+                               latest.RecoveryToken==now.RecoveryToken && Object.Equals(key.GetValue("Ps4GpuStageArm"),now.RecoveryToken.Value)){
+                                WriteStage(key,"Ps4GpuRecoverArm",now.RecoveryToken.Value);key.Flush();
+                            }
+                        }
                     }else{
                         PublishRequest(key,d,null,DateTime.MinValue);
                     }
@@ -175,7 +188,8 @@ internal static class Install {
     internal static void SelectPayload(Device d,string id,bool freshRender){
         RequireMatch(d,id);
         if(!freshRender)return;
-        if(!d.CanInstallFresh3D)throw new InvalidOperationException("Pro 3D setup requires an eligible display device with matching firmware. Refresh first.");
+        if(!d.CanInstallFresh3D)throw new InvalidOperationException("3D setup requires an eligible display device with matching firmware. Refresh first.");
+        if(d.Liverpool)return; // The base family already uses ps4gpu at Stage 0.
         d.ExplicitRender=true;
         RequireMatch(d,id);
         if(d.Payload!="9924-render")throw new InvalidOperationException("Unexpected 3D package selection.");
@@ -184,8 +198,8 @@ internal static class Install {
         var principal=new WindowsPrincipal(WindowsIdentity.GetCurrent());
         if(!principal.IsInRole(WindowsBuiltInRole.Administrator))throw new UnauthorizedAccessException("Administrator rights required.");
         var d=Device.Scan(); SelectPayload(d,id,freshRender);
-        if(withRequest && (!d.Select3D || !(d.CanInstallFresh3D || d.CanInstall3D)))throw new IOException("This is not a first Pro renderer installation.");
-        if(MessageBox.Show("Install the experimental "+(withRequest?"Gladius x64 3D driver with a guarded Stage 8 request":d.Select3D?"Gladius x64 3D test driver (Stage 0 first, Stage 8 optional, untested on hardware)":d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\n"+(withRequest?"The first start checks the desktop before the GPU test can be queued. If a clean first install cannot be verified, continue from Stage 0.\n\n":"")+"This replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
+        if(withRequest && ((!d.Liverpool && !d.Select3D) || !(d.CanInstallFresh3D || d.CanInstall3D)))throw new IOException("A guarded first install requires a clean display binding.");
+        if(MessageBox.Show("Install the experimental "+(withRequest?"3D driver with a guarded Stage 8 request":d.Select3D?"Gladius x64 3D test driver (Stage 0 first, Stage 8 optional, untested on hardware)":d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\n"+(withRequest?"The first start checks the desktop before the GPU test can be queued. If a clean first install cannot be verified, continue from Stage 0.\n\n":"")+"This replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);
         foreach(var sid in new[]{WellKnownSidType.BuiltinAdministratorsSid,WellKnownSidType.LocalSystemSid})
             acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid,null),FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
@@ -205,7 +219,10 @@ internal static class Install {
                        locked.Service!=current.Service || locked.Hardware!=current.Hardware || locked.Payload!=current.Payload)
                         throw new IOException("Display device changed before installation. Refresh first.");
                     bool initial=withRequest && EmptyBeforeInstall();
-                    if((locked.Liverpool || locked.Select3D) && (locked.ArmPresent || locked.AttemptHeld))
+                    if(current.RecoveryUpgrade!=locked.RecoveryUpgrade || (locked.RecoveryUpgrade &&
+                       (locked.Generation!=current.Generation || locked.RecoveryToken!=current.RecoveryToken || withRequest)))
+                        throw new IOException("The recovery record changed. Refresh before updating.");
+                    if((locked.Liverpool || locked.Select3D) && (locked.ArmPresent || (locked.AttemptHeld && !locked.RecoveryUpgrade)))
                         throw new IOException("A previous GPU test is still armed. Return to Stage 0 and confirm the desktop before updating.");
                     if(current.Liverpool || current.Select3D)DisarmPreviousRequest();
                     bool reboot;

@@ -15,7 +15,10 @@ internal partial class Device {
     internal DateTime RequestUtc,ResetUtc;
     internal int? StartCount;
     internal bool InstallReceipt,NoState;
-    internal bool NewRequest {get{return Pro3D && Version=="1.1.0.7" && Stage=="8" && InstallReceipt && ThisBoot(RequestUtc) && !InvalidReceipt && !AttemptHeld && !ArmPresent;}}
+    internal int? RecoveryToken;
+    internal bool RecoveryRequested;
+    internal string RecoveryReport="";
+    internal bool NewRequest {get{return LatestRender && Stage=="8" && InstallReceipt && ThisBoot(RequestUtc) && !InvalidReceipt && !AttemptHeld && !ArmPresent;}}
     internal bool InstallNeedsRestart {get{return NewRequest && Edk && SupportedOS && Firmware && TestMode && NoState && !CurrentEngine && !CurrentStart &&
         !EngineProblem && !StartupProblem && (Healthy || DeviceProblem==14);}}
     // PnP and the request publisher can share the same system clock tick.
@@ -48,14 +51,28 @@ internal partial class Device {
     internal bool FirstRestartReady {get{return CanContinue8 && !Queued && ReadyDesktop && TokenPresent &&
         !InvalidReceipt && ThisBoot(RequestUtc) && RequestAfterEngine && (RequestUtc>=StartUtc || NewRequest);}}
     internal bool SecondRestartReady {get{return CanContinue8 && Queued && DesktopConfirmed && MayQueue &&
-        ((Version!="1.1.0.6" && Version!="1.1.0.7") || RequestUtc!=DateTime.MinValue);}}
-    internal void ObserveArm(int? request,int? arm,int? attempt,int? attemptArm,int? count){
+        (!GuardedQueue || RequestUtc!=DateTime.MinValue);}}
+    static bool ValidLevel(int raw){int level=raw & ~0x100;return level>=1 && level<=8;}
+    internal void ReadArchive(byte[] record){
+        RecoveryReport="";
+        if(!Found || record==null || record.Length!=24 || BitConverter.ToUInt32(record,0)!=0x50535201 ||
+           BitConverter.ToUInt32(record,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
+        int level=BitConverter.ToInt32(record,8);long stamp=BitConverter.ToInt64(record,16);
+        if(!ValidLevel(level) || BitConverter.ToInt32(record,12)<=0 || stamp<=0)return;
+        try{
+            DateTime when=DateTime.FromFileTimeUtc(stamp);
+            if(when<=DateTime.UtcNow)RecoveryReport="Previous Stage "+(level&~0x100)+" attempt archived after confirmed Stage 0    "+when.ToString("u");
+        }catch(ArgumentOutOfRangeException){}
+    }
+    internal void ObserveArm(int? request,int? arm,int? attempt,int? attemptArm,int? count,int? recovery=null){
         StageRead=true;
         TokenPresent=request.HasValue && request.Value>0;
         ArmPresent=arm.HasValue;
         ArmMatches=TokenPresent && request==arm;
         StartCount=count;GuardClear=count==0;
         AttemptHeld=attempt.HasValue || attemptArm.HasValue;
+        RecoveryToken=TokenPresent && attemptArm==request && attempt.HasValue && ValidLevel(attempt.Value)?request:null;
+        RecoveryRequested=Stage=="0" && RecoveryToken.HasValue && recovery==RecoveryToken;
         StageState="Full-table request    "+(!arm.HasValue?"absent":ArmMatches?"matched":"different request")+
             "    /    Unconfirmed starts    "+(count.HasValue?count.Value.ToString():"unknown")+
             "    /    Attempt    "+(!AttemptHeld?"none":!attempt.HasValue || !attemptArm.HasValue?"incomplete guard":attemptArm!=request?"earlier request":
@@ -91,7 +108,8 @@ internal partial class Device {
                             if(raw!=null && !(raw is int)){StageState="Invalid driver guard type";return;}
                         }
                         Generation=key;
-                        ObserveArm(request,arm,level,last,count);
+                        ObserveArm(request,arm,level,last,count,driver.GetValue("Ps4GpuRecoverArm") as int?);
+                        ReadArchive(data.GetValue("Ps4GpuLastAttempt") as byte[]);
                     }
                 }
             }
@@ -111,7 +129,11 @@ internal partial class Device {
     internal void ReadComponents(RegistryKey driver){
         Components="x64 registration    GL "+Registration(driver.GetValue("OpenGLDriverName"),"ps4gpu_gl.dll")+
             "    /    Vulkan "+Registration(driver.GetValue("VulkanDriverName"),"radeon_icd.x86_64.json")+
-            "    /    D3D11 "+Registration(driver.GetValue("UserModeDriverName"),"bc250d3d_router.dll");
+            "    /    D3D11 "+Registration(driver.GetValue("UserModeDriverName"),"bc250d3d_router.dll")+
+            "    /    D3D12 "+Registration(driver.GetValue("UserModeDriverName"),"amdgpu_wddm_d3d12.dll")+Environment.NewLine+
+            "x86 registration    GL "+Registration(driver.GetValue("OpenGLDriverNameWow"),"ps4gpu_gl32.dll")+
+            "    /    Vulkan "+Registration(driver.GetValue("VulkanDriverNameWow"),"radeon_icd32.json")+
+            "    /    D3D11 "+Registration(driver.GetValue("UserModeDriverNameWow"),"bc250d3d_router32.dll");
     }
     internal string SavedStage {
         get {

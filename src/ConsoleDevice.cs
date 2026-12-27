@@ -19,20 +19,24 @@ internal partial class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
-    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7");}}
+    internal const string BaseVersion="1.0.13.0", ProVersion="1.1.0.8", DisplayVersion="1.0.0.11";
+    internal string RenderVersion {get{return Liverpool?BaseVersion:ProVersion;}}
+    internal bool LatestRender {get{return !Excluded && (Liverpool || Id=="9924") &&
+        Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version==RenderVersion;}}
+    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7" || Version==ProVersion);}}
     public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
-    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.10";}}
-    bool ProInstallReady {get{return Edk && TestMode && SupportedOS && Firmware && !PendingCopy &&
+    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version==DisplayVersion;}}
+    bool InstallReady {get{return !Excluded && Edk && TestMode && SupportedOS && Firmware && !PendingCopy &&
         !String.IsNullOrEmpty(Hardware) && HardwareId(Id,new[]{Hardware})==Hardware;}}
-    public bool CanInstall3D {get{return Offer3D && ProInstallReady;}}
+    public bool CanInstall3D {get{return Offer3D && InstallReady;}}
     // CM_PROB_FAILED_INSTALL can be reported before Windows assigns a class.
     // Never treat a failed load of an installed driver as a clean first install.
     internal bool MissingPackage {get{return !Bound && DeviceProblem==28 && Service=="" && Version=="" && !HasDriverKey;}}
     internal bool HasDriverKey;
-    public bool CanInstallFresh3D {get{return Id=="9924" && (Healthy || MissingPackage) && ProInstallReady &&
+    public bool CanInstallFresh3D {get{return (Liverpool || Id=="9924") && (Healthy || MissingPackage) && InstallReady &&
         ((!Bound && (Service=="" || Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase))) ||
-         (Bound && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.9"));}}
-    public bool Select3D {get{return ExplicitRender?CanInstallFresh3D:CanInstall3D || Pro3D;}}
+         (Id=="9924" && Bound && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.9" || Version=="1.0.0.10")));}}
+    public bool Select3D {get{return Id=="9924" && (ExplicitRender?CanInstallFresh3D:CanInstall3D || Pro3D);}}
     public string Payload {get{return Select3D?"9924-render":Id;}}
     internal const int CopyOnce=unchecked((int)0x99240301u);
     public bool PendingCopy,CopyReady;
@@ -68,6 +72,11 @@ internal partial class Device {
                 return "Engine check failed or incomplete. Save a report and return to Stage 0.";
             }
             if(CurrentStart && StartupProblem)return "Startup failed or incomplete. Save a report and return to Stage 0.";
+            if(RecoveryUpgrade)return "The prior test is still guarded. Update at Stage 0 to archive it after a stable desktop. No new GPU test will start.";
+            if(Stage=="0" && AttemptHeld && RecoveryToken.HasValue && !RecoveryRequested)
+                return "Save a report, then select Return to Stage 0 to recover the previous test. Do not repeat Stage 8.";
+            if(Stage=="0" && AttemptHeld && RecoveryRequested && LatestRender)
+                return "Waiting for Stage 0 to archive the previous attempt. Leave the desktop running for two minutes, then refresh.";
             if(Stage=="0" && !ReadyDesktop)return AttemptHeld || ArmPresent?"Startup guard still present. Save a report before changing stages.":"Stage 0 needs a confirmed desktop and a clear guard. Wait two minutes and select Refresh.";
             if(Stage!="8")return "";
             if(CurrentStart && FullStart)return "Stage 8 startup recorded. Run Draw test to check 3D rendering.";
@@ -91,23 +100,25 @@ internal partial class Device {
         EngineReport="";EngineIdle=Queued=QueuePending=EngineProblem=false;EngineUtc=DateTime.MinValue;
         if(!Wddm || data==null || data.Length!=24 || BitConverter.ToUInt32(data,0)!=0x50534701u ||
            BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
-        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging","Full WDDM startup","Stage 8 request","BAR5 mapping","Display timing","Stage request read or validation","MSI interrupt assignment","POST framebuffer and scanout"};
+        string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging","Full WDDM startup","Stage 8 request","BAR5 mapping","Display timing","Stage request read or validation","MSI interrupt assignment","POST framebuffer and scanout","Stage 0 recovery archive"};
         uint step=BitConverter.ToUInt32(data,8),code=BitConverter.ToUInt32(data,12);
         long time=BitConverter.ToInt64(data,16);
-        if(step>=steps.Length || time<=0 || (step>=12 && (code<0x80000000u || Id!="9924")))return;
+        if(step>=steps.Length || time<=0 || (step>=12 && step<=14 && (code<0x80000000u || (!LatestRender && !Pro3D))) ||
+           (step==15 && (!LatestRender || (code!=0 && code<0x80000000u))))return;
         try{
             DateTime utc=EngineUtc=DateTime.FromFileTimeUtc(time);
             EngineIdle=step==0 && code==0;
             Queued=step==9 && code==0;
-            QueuePending=Pro3D && (Version=="1.1.0.6" || Version=="1.1.0.7") && step==9 && code==259;
+            QueuePending=GuardedQueue && step==9 && code==259;
             EngineProblem=code!=0 && !QueuePending;
             string result=QueuePending?"waiting for desktop confirmation":code==0?(step==0?"":"passed"):code==259?"incomplete":"failed 0x"+code.ToString("X8");
             EngineReport=steps[step]+"    "+result+"    "+utc.ToString("u");}
         catch(ArgumentOutOfRangeException){}
     }
     public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
-    public bool Current {get{return Bound && (Liverpool?(Version=="1.0.10.0" || Version=="1.0.11.0" || Version=="1.0.12.0"):Pro3D?
-        (Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7"):Version=="1.0.0.10");}}
+    internal bool GuardedQueue {get{return LatestRender || (Pro3D && (Version=="1.1.0.6" || Version=="1.1.0.7"));}}
+    public bool Current {get{return Bound && (LatestRender || (Liverpool?(Version=="1.0.10.0" || Version=="1.0.11.0" || Version=="1.0.12.0"):Pro3D?
+        (Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7"):Id=="9924" && Version==DisplayVersion && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase)));}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
         StartReport=LastStart=StartFrames=StartVolume="";DesktopConfirmed=FullStart=StartupProblem=false;StartUtc=DateTime.MinValue;StartLevel=-1;
@@ -178,14 +189,20 @@ internal partial class Device {
         }
     }
     public string StoreStatus="PS4F missing";
-    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4" || Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7" || Version=="1.0.0.8" || Version=="1.0.0.9")));}}
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4" || Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7" || Version=="1.0.0.8" || Version=="1.0.0.9" || Version=="1.0.0.10")));}}
     public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.9.0" || Version=="1.0.7.0" || Version=="1.0.8.0" || Version=="1.0.6.0" || Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
     public bool OldWddm {get{return OldLiverpool || (Pro3D && Bound && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4"));}}
-    public bool Upgrade {get{return OldDisplay || (OldWddm && Stage=="0" && !ResetPending && !FullStart) ||
-        (((Pro3D && (Version=="1.1.0.5" || Version=="1.1.0.6")) || (Liverpool && (Version=="1.0.10.0" || Version=="1.0.11.0"))) && CanRequest8);}}
-    public bool CancelOldCopy {get{return Bound && Id=="9924" && OldDisplay && (Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7" || Version=="1.0.0.8" || Version=="1.0.0.9") && PendingCopy;}}
+    // A previous renderer may only be upgraded from Stage 0. A failed
+    // attempt remains locked until the new KMD confirms a stable desktop.
+    internal bool RecoveryUpgrade {get{return !LatestRender && CanArm && Stage=="0" && RecoveryRequested &&
+        CurrentStart && CurrentEngine && EngineUtc<=StartUtc && DesktopConfirmed && !ResetPending &&
+        StageRead && GuardClear && !ArmPresent && !FullStart && !StartupProblem && !EngineProblem && !Queued && !QueuePending;}}
+    public bool Upgrade {get{return OldDisplay || (OldWddm && Stage=="0" && !ResetPending && !FullStart && !ArmPresent && !AttemptHeld) ||
+        (!LatestRender && ReadyToUpgrade) || RecoveryUpgrade;}}
+    public bool CancelOldCopy {get{return Bound && Id=="9924" && OldDisplay && (Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7" || Version=="1.0.0.8" || Version=="1.0.0.9" || Version=="1.0.0.10") && PendingCopy;}}
     public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}
-    public bool CanRequest8 {get{return CanArm && Stage=="0" && ReadyDesktop && !FullStart && !StartupProblem && !EngineProblem && !Queued && !QueuePending;}}
+    public bool CanRequest8 {get{return LatestRender && ReadyToUpgrade;}}
+    internal bool ReadyToUpgrade {get{return CanArm && Stage=="0" && ReadyDesktop && !FullStart && !StartupProblem && !EngineProblem && !Queued && !QueuePending;}}
     public bool CanRender {get{return Wddm && Bound && Edk;}}
     public string Target {get{return Liverpool || Select3D?"ps4gpu":"ps4dod";}}
     public string Reason {
@@ -304,7 +321,7 @@ internal partial class Device {
                 if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){
                     if(drv!=null)d.Version=Convert.ToString(drv.GetValue("DriverVersion"));
                     d.Bound=drv!=null && d.Healthy && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase);
-                    if(drv!=null && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase))d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
+                    if(drv!=null && d.Bound)d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
                     if(drv!=null && d.Wddm && d.Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase)){
                         d.DriverKey=key;
                         object stage=drv.GetValue("Ps4GpuStage");

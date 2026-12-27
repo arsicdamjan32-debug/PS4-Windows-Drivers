@@ -25,7 +25,7 @@ function Get-StageTarget {
     $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
     $values = Get-ItemProperty -LiteralPath $path
     if ($Stage -gt 0) {
-        $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.7' } else { '1.0.12.0' }
+        $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.8' } else { '1.0.13.0' }
         if (-not [object]::Equals($values.DriverVersion, $expected)) { throw "Install the matching $expected driver first." }
         $level = $values.Ps4GpuStage
         if ($level -isnot [int] -or $level -lt 0 -or $level -ge 8 -or ($Stage -eq 8 -and $level -ne 0)) {
@@ -52,6 +52,38 @@ function Get-ClearGeneration {
         throw 'The active driver generation changed.'
     }
     return $active
+}
+
+# A reset can nominate one existing, complete record. The kernel checks
+# it again after a confirmed Stage 0 desktop. This script never erases it.
+function Get-RecoveryArm {
+    $token = $target.Values.Ps4GpuStageArm
+    if ($token -isnot [int] -or $token -le 0 -or !(Test-Path -LiteralPath $state)) { return }
+    $active = (Get-ItemProperty -LiteralPath $state -Name Active).Active
+    if ($active -isnot [string] -or $active -cnotmatch '\A[0-9a-f]{32}\z') { return }
+    $path = "$state\Generations\$active"
+    if (-not [object]::Equals((Get-ItemProperty -LiteralPath $path -Name Ready).Ready, 2)) { return }
+    $data = Get-Item -LiteralPath "$path\Data"
+    try {
+        $level = $data.GetValue('Ps4GpuStageTrying')
+        if ($level -isnot [int] -or ($level -band (-bnot 0x100)) -notin (1..8) -or
+            -not [object]::Equals($data.GetValue('Ps4GpuStageTryingArm'), $token) -or
+            $data.GetValueNames() -contains 'Ps4GpuFullTableArm') { return }
+    } finally { $data.Dispose() }
+    $current = Get-StageTarget
+    if ($current.Instance -ne $target.Instance -or $current.Key -ne $key -or
+        -not [object]::Equals($current.Values.DriverVersion,$target.Values.DriverVersion) -or
+        -not [object]::Equals($current.Values.Ps4GpuStageArm,$token) -or
+        -not [object]::Equals($current.Values.Ps4GpuStage,0) -or
+        -not [object]::Equals((Get-ItemProperty -LiteralPath $state -Name Active).Active,$active)) { return }
+    return $token
+}
+
+function Remove-RecoveryReceipt {
+    if ($null -ne $target.Values.Ps4GpuRecoverArm) {
+        Remove-ItemProperty -LiteralPath $key -Name Ps4GpuRecoverArm
+        if ($null -ne (Get-ItemProperty -LiteralPath $key).Ps4GpuRecoverArm) { throw 'Cannot remove the prior Stage 0 receipt.' }
+    }
 }
 
 function Set-StageValue($Name, $Value) {
@@ -91,10 +123,18 @@ try {
                 } finally { $data.Dispose() }
             }
         }
+        Remove-RecoveryReceipt
+        Set-StageValue Ps4GpuResetTime ([DateTime]::UtcNow.ToFileTimeUtc())
+        $recover = Get-RecoveryArm
+        if ($null -ne $recover) {
+            Set-StageValue Ps4GpuRecoverArm $recover
+            Write-Host 'Stage 0 recovery requested for one prior attempt. The driver must confirm the desktop first.'
+        }
     } else {
         $active = Get-ClearGeneration
         $arm = Get-Random -Minimum 1 -Maximum 0x7FFFFFFF
-        if ($arm -isnot [int] -or $arm -le 0 -or $arm -eq $target.Values.Ps4GpuStageArm) { throw 'Could not generate a fresh request.' }
+        if ($arm -isnot [int] -or $arm -le 0 -or $arm -eq $target.Values.Ps4GpuStageArm -or [object]::Equals($arm,$target.Values.Ps4GpuInstallArm)) { throw 'Could not generate a fresh request.' }
+        Remove-RecoveryReceipt
         Set-StageValue Ps4GpuStageArm $arm
         if ($Stage -eq 8) {
             $time = [DateTime]::UtcNow.ToFileTimeUtc()

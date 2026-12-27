@@ -7,7 +7,7 @@ internal partial class Device {
     // This file is only a reminder. It cannot select a stage or authorize an
     // elevated operation. Match the same adapter and the expected package.
     internal string SetupStamp(DateTime installed){
-        return String.Join("|","Liverpool-84",Instance,Liverpool?"1.0.12.0":"1.1.0.7",installed.ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return String.Join("|","Liverpool-90",Instance,RenderVersion,installed.ToFileTimeUtc().ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
     internal bool SetupReady(string stamp){
         return SetupReadyAt(stamp,DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64()));
@@ -15,7 +15,7 @@ internal partial class Device {
     internal bool SetupReadyAt(string stamp,DateTime boot){
         if(!Install.StageTarget(this,true) || String.IsNullOrEmpty(stamp))return false;
         var parts=stamp.Split('|');long raw;
-        if(parts.Length!=4 || parts[0]!="Liverpool-84" || !String.Equals(parts[1],Instance,StringComparison.OrdinalIgnoreCase) ||
+        if(parts.Length!=4 || parts[0]!="Liverpool-90" || !String.Equals(parts[1],Instance,StringComparison.OrdinalIgnoreCase) ||
            parts[2]!=Version || !Int64.TryParse(parts[3],out raw) || raw<=0)return false;
         DateTime installed;
         try{installed=DateTime.FromFileTimeUtc(raw);}catch(ArgumentOutOfRangeException){return false;}
@@ -28,6 +28,7 @@ partial class Dashboard {
     string InstallLabel(){
         if(installing)return "Installing…";
         if(dev.CanInstallFresh3D || dev.CanInstall3D)return "Install + Stage 8";
+        if(dev.RecoveryUpgrade)return "Recovery update";
         if(dev.Upgrade)return "Update driver";
         return dev.Bound?"Installed":"Install driver";
     }
@@ -39,14 +40,14 @@ partial class Dashboard {
         var f=new Form{Text="Liverpool   /   Driver installation",BackColor=bg,ForeColor=white,FormBorderStyle=FormBorderStyle.FixedDialog,
             MaximizeBox=false,MinimizeBox=false,AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(660,354)};
         Caption(f,d.Name,20,10,618,42,15,white,true);
-        Caption(f,first?"PRO   /   PS4GPU 1.1.0.7":"WDDM   /   EXPERIMENTAL GPU SETUP",22,53,618,22,9,red,true);
+        Caption(f,first?"PS4GPU   /   "+d.RenderVersion:"WDDM   /   EXPERIMENTAL GPU SETUP",22,53,618,22,9,red,true);
         var box=Card(f,20,89,620,116);
         Caption(box,first?"Install + Stage 8":"Guided Stage 8",15,7,580,32,12,white,true);
         Caption(box,first?"Install the 3D package and save a Stage 8 request if Windows binds it on a clean first installation. Otherwise reopen Liverpool after restart to continue from Stage 0.":
             "Install at Stage 0. Restart Windows and reopen Liverpool. A matching, confirmed desktop enables the Stage 8 prompt.",15,39,585,65,10,muted);
         Caption(f,"Keep recovery media ready. This can freeze Windows or leave HDMI blank. Check GPU setup before each restart. The installer never restarts Windows.",22,213,616,64,10,white);
         ActionButton(f,first?"Install + Stage 8":"Guided Stage 8",20,294,195,delegate{f.DialogResult=DialogResult.Yes;},true);
-        ActionButton(f,d.CanInstallFresh3D?"Display only":"Install at Stage 0",226,294,200,delegate{f.DialogResult=DialogResult.No;});
+        ActionButton(f,d.CanInstallFresh3D && !d.Liverpool?"Display only":"Install at Stage 0",226,294,200,delegate{f.DialogResult=DialogResult.No;});
         var cancel=ActionButton(f,"Cancel",438,294,202,delegate{f.DialogResult=DialogResult.Cancel;});
         f.AcceptButton=f.CancelButton=cancel;cancel.Select();return f;
     }
@@ -85,8 +86,9 @@ partial class Dashboard {
         if(dev.InstallNeedsRestart)next="Stage 8 was saved during installation. Restart once, wait two minutes and reopen Liverpool.";
         bool update=dev.Upgrade && dev.Reason=="" && dev.Wddm;
         bool request=dev.CanRequest8 && !update;
-        bool recover=dev.CanRender && dev.Stage=="8";
-        if(update)next="Stage 0 is ready. Choose Update driver to install the new version. Save a report before continuing.";
+        bool recover=dev.CanRender && !dev.ResetPending && (dev.Stage!="0" || dev.ArmPresent ||
+            (dev.AttemptHeld && dev.RecoveryToken.HasValue && !dev.RecoveryRequested));
+        if(update && !dev.RecoveryUpgrade)next="Stage 0 is ready. Choose Update driver to install the new version. Save a report before continuing.";
         if(next=="")next=request?"Stage 0 confirmed. Keep your recovery USB ready before choosing Stage 8.":
             dev.Reason!=""?dev.Reason:"Choose the driver for your console. Keep your recovery USB ready.";
         Caption(f,next,20,316,665,73,11,white);

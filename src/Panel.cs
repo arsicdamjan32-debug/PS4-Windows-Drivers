@@ -100,7 +100,8 @@ partial class Dashboard:Form {
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":
-            dev.CanInstallFresh3D?"Choose Install + Stage 8 for the Pro GPU test or choose the display-only option. Both start in display mode.":
+            dev.RecoveryUpgrade?"A previous test is guarded. Update at Stage 0 to archive it after the desktop is confirmed.":
+            dev.CanInstallFresh3D?"Choose Install + Stage 8 for the GPU test, or stay at display-only Stage 0.":
             dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
         Poll();UpdateBootLabels();
     }
@@ -123,7 +124,7 @@ partial class Dashboard:Form {
         try{
             var d=Device.Scan();Install.RequireMatch(d,dev.Id);
             bool guided=false;
-            if(d.CanInstallFresh3D || (d.Firmware && (d.Liverpool || d.Select3D))){
+            if(!d.RecoveryUpgrade && (d.CanInstallFresh3D || (d.Firmware && (d.Liverpool || d.Select3D)))){
                 var choice=ChooseInstall(d);
                 if(choice==DialogResult.Cancel)return;
                 guided=choice==DialogResult.Yes;
@@ -160,7 +161,7 @@ partial class Dashboard:Form {
             if(exit==3)result.Text="Windows accepted the driver. Restart, then use Refresh to check the device.";
             else if(exit==0)result.Text=dev.Current?"Installed and detected. Save a report for the driver version and recovery INF.":"Windows accepted the package. Driver binding is unconfirmed. Restart and check Device Manager.";
             else if(exit==2)result.Text="Installation cancelled.";
-            else if(request && dev.Pro3D && dev.Version=="1.1.0.7" && dev.Instance==d.Instance)
+            else if(request && dev.LatestRender && dev.Instance==d.Instance)
                 result.Text="Windows selected the driver but setup could not verify Stage 8. Open GPU setup and save a report before restarting.";
             else result.Text="Installation failed. Check the Windows setupapi.dev.log file.";
         }catch(Exception e){Error(e);}finally{
@@ -186,6 +187,8 @@ partial class Dashboard:Form {
             report.AppendLine(dev.BootStatus(live.Caps,live.Power));
             if(dev.Wddm){
                 report.AppendLine(dev.StageState);report.AppendLine(dev.Components);
+                report.AppendLine("Matched Stage 0 recovery request    "+dev.RecoveryRequested);
+                if(dev.RecoveryReport!="")report.AppendLine(dev.RecoveryReport);
                 report.AppendLine("From this boot    startup="+dev.CurrentStart+"    engine="+dev.CurrentEngine);
                 report.AppendLine("Stage advice    "+dev.StartupAdvice(live.Caps,live.Power));
             }
