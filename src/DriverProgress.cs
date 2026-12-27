@@ -21,18 +21,43 @@ internal sealed class DriverProgress : Form {
     }
     static string VersionFor(Device plan){return plan.Target=="ps4gpu"?plan.RenderVersion:Device.DisplayVersion;}
     internal static Outcome Evaluate(Device plan,Device now,int exit,bool guided,DateTime began,uint caps,uint power){
+        bool needsRestart=InstallResult.RestartRequired(exit);
+        exit=InstallResult.Result(exit);
         if(exit==2)return new Outcome(State.Cancelled,"Installation cancelled","No driver was requested from Windows. You can return to GPU setup later.");
         bool same=now.Edk && !now.Excluded && plan.Id==now.Id && plan.Instance.Length!=0 &&
             String.Equals(plan.Instance,now.Instance,StringComparison.OrdinalIgnoreCase);
         bool selected=same && String.Equals(plan.Target,now.Service,StringComparison.OrdinalIgnoreCase) && now.Version==VersionFor(plan);
         bool started=selected && now.Healthy && now.Bound && (!now.DeviceProblem.HasValue || now.DeviceProblem==0);
         const string uncertain="Save a report and check Device Manager before restarting or trying again.";
-        if(exit!=0 && exit!=3 && exit!=Install.InstalledRequest)
-            return new Outcome(State.Error,selected?"Driver selected, setup incomplete":"Driver setup failed",
-                "Setup returned "+exit+". "+uncertain+@" See Windows\INF\setupapi.dev.log.");
+        if(!InstallResult.Completed(exit)){
+            string detail=InstallResult.Detail(exit)+". ";
+            if(!InstallResult.AfterWindows(exit)){
+                if(InstallResult.Phase(exit)==InstallResult.Step.Windows)
+                    detail+=@"Check Windows\INF\setupapi.dev.log. ";
+                return new Outcome(State.Error,selected?"Driver selected, setup incomplete":"Driver setup failed",detail+uncertain);
+            }
+            // Windows accepted the driver. A separate request can fail after
+            // PnP succeeded. Never imply a retry, a safe reboot or live 3D.
+            bool stage0=started && now.LatestRender && now.Stage=="0" && now.ReadyDesktop &&
+                now.EngineIdle && !now.EngineProblem && !now.StartupProblem && !now.ResetPending &&
+                !now.InvalidReceipt && !now.FullStart && now.StartUtc>=began && now.EngineUtc>=began &&
+                InstallResult.Phase(exit)!=InstallResult.Step.Restore;
+            string title=stage0?"Driver started at Stage 0":started?"Driver started, check GPU setup":"Windows accepted the driver";
+            if(!started)detail+=same?now.PnpStatus+". ":"The display device changed. ";
+            if(needsRestart || now.DeviceProblem==14)detail+="A Windows restart is pending. ";
+            if(started && now.AttemptHeld && now.Stage=="8")
+                detail+="Save a report and use Return to Stage 0. Do not repeat Stage 8.";
+            else if(started && now.Stage=="0" && !now.AttemptHeld && !now.ArmPresent && !now.ResetPending &&
+                !now.EngineProblem && !now.StartupProblem && !now.InvalidReceipt && !now.FullStart && !now.Queued &&
+                !now.QueuePending && !needsRestart && InstallResult.Phase(exit)!=InstallResult.Step.Restore)
+                detail+="Do not reinstall. Keep the desktop active for two minutes, then refresh GPU setup and save a report.";
+            else detail+="Do not reinstall. "+uncertain;
+            return new Outcome(State.Unconfirmed,title,detail);
+        }
         if(!same)return new Outcome(State.Unconfirmed,"Display device changed",uncertain);
         if(exit==Install.InstalledRequest){
             if(!guided || !selected || !now.LatestRender || now.Stage!="8" || !now.InstallReceipt || now.InvalidReceipt ||
+               now.AttemptHeld || now.EngineProblem || now.StartupProblem || (now.ArmPresent && !now.ArmMatches) ||
                now.RequestUtc<began || (!started && !now.InstallNeedsRestart))
                 return new Outcome(State.Unconfirmed,"Stage 8 could not be confirmed","Do not repeat the request. "+uncertain);
             return new Outcome(now.InstallNeedsRestart?State.Restart:State.Requested,
@@ -40,7 +65,7 @@ internal sealed class DriverProgress : Form {
         }
         // A previous ps4gpu may still be healthy and count as Device.Current.
         // Never confirm that as the new package, or write a reminder for it.
-        bool restart=exit==3 || now.DeviceProblem==14;
+        bool restart=needsRestart || now.DeviceProblem==14;
         const string reboot="Save your work and restart Windows once. Wait two minutes, reopen Liverpool and check GPU setup.";
         if(!started){
             bool previous=String.Equals(plan.Service,now.Service,StringComparison.OrdinalIgnoreCase) && plan.Version==now.Version;
@@ -108,10 +133,12 @@ internal sealed class DriverProgress : Form {
         report.Visible=report.Enabled=state.Status!=State.Cancelled;
         done.Enabled=true;AcceptButton=CancelButton=done;done.Select();
     }
-    internal static DriverProgress Preview(){
+    internal static DriverProgress Preview(bool partial=false){
         var d=Device.Identify(@"PCI\VEN_1002&DEV_9924\1");d.Service="ps4gpu";d.Version=d.RenderVersion;
         var f=new DriverProgress(d);f.Phase(2,"","");
-        f.Complete(new Outcome(State.Bound,"Stage 0 driver detected","Keep the desktop active for two minutes, then refresh GPU setup."));
+        d.Healthy=d.Bound=true;d.Marker="PS4F";d.Stage="0";
+        f.Complete(partial?Evaluate(d,d,InstallResult.Failure(InstallResult.Step.Verify,new IOException()),true,DateTime.UtcNow,0,0):
+            new Outcome(State.Bound,"Stage 0 driver detected","Keep the desktop active for two minutes, then refresh GPU setup."));
         return f;
     }
     internal static void Check(Action<bool,string> check){
@@ -127,6 +154,40 @@ internal sealed class DriverProgress : Form {
         now.Version=Device.ProVersion;
         check(evaluate(0).Status==State.Bound && evaluate(0).Remind,"Guided setup on verified Stage 0");
         check(evaluate(2).Status==State.Cancelled && evaluate(1).Status==State.Error,"Cancel and helper failure remain distinct");
+        foreach(int native in new[]{1,2,3,8,unchecked((int)0xe0000228),unchecked((int)0x800b0109)}){
+            int failed=InstallResult.Failure(InstallResult.Step.Windows,native);
+            check(!InstallResult.AfterWindows(failed) && evaluate(failed).Status==State.Error &&
+                evaluate(failed).Next.Contains(native.ToString("X8")),"Distinguish Windows update failure 0x"+native.ToString("X8"));
+        }
+        int denied=InstallResult.Failure(InstallResult.Step.Publish,new UnauthorizedAccessException());
+        int verify=InstallResult.Failure(InstallResult.Step.Verify,new IOException());
+        check(evaluate(denied).Status==State.Unconfirmed && evaluate(denied).Next.Contains("0x80070005") &&
+            evaluate(denied).Next.Contains("Do not reinstall") && !evaluate(denied).Remind,"Access failure after successful PnP does not trigger reinstall");
+        now.EngineUtc=now.StartUtc=began;now.EngineIdle=now.DesktopConfirmed=true;now.StartLevel=0;
+        now.ObserveArm(null,null,null,null,0);
+        check(evaluate(verify).Title.Contains("Stage 0") && evaluate(verify).Next.Contains("verification") &&
+            !evaluate(verify).Next.Contains("setupapi"),"Distinguish a healthy Stage 0 desktop from request failure");
+        foreach(int incomplete in new[]{verify,InstallResult.PreviousState,InstallResult.ExistingRequest,InstallResult.NotReady}){
+            int pending=InstallResult.WithRestart(incomplete,true);
+            check(InstallResult.AfterWindows(pending) && InstallResult.Result(pending)==incomplete &&
+                evaluate(pending).Status==State.Unconfirmed && evaluate(pending).Next.Contains("pending") &&
+                !evaluate(pending).Remind,"Keep separate restart indication without authorization to restart");
+        }
+        now.Stage="8";now.ObserveArm(23,23,0x107,23,0);
+        check(!evaluate(verify).Remind && evaluate(verify).Next.Contains("Return to Stage 0"),"Retain matched previous start after setup");
+        int reads=0,delay=0;
+        check(Install.ReadBinding(plan,()=>{reads++;return now;},ms=>delay+=ms)==now && reads==1 && delay==0,"Stop immediately for a held attempt");
+        now.Stage="0";now.ObserveArm(null,null,null,null,0);
+        now.StartUtc=now.EngineUtc=DateTime.MinValue;now.DesktopConfirmed=now.EngineIdle=false;
+        reads=0;
+        check(Install.ReadBinding(plan,()=>++reads==1?new Device():now,ms=>delay+=ms)==now && reads==2 && delay==100,
+            "Wait for display re-enumeration without reinstalling");
+        reads=delay=0;now.NoState=true;
+        Install.ReadBinding(plan,()=>{if(++reads==2)now.NoState=false;return now;},ms=>delay+=ms,true);
+        check(reads==2 && delay==100 && !now.NoState,"Wait for the first generation before preparing a receipt");
+        reads=delay=0;
+        Install.ReadBinding(plan,()=>{reads++;return new Device();},ms=>delay+=ms);
+        check(reads==6 && delay==2500,"Bound the wait for an unavailable display");
         now.Service="ps4dod";check(evaluate(0).Status==State.Unconfirmed,"Refuse incorrect display service");now.Service="ps4gpu";
         now.Id="9920";check(evaluate(0).Status==State.Unconfirmed,"Refuse changed PCI identity");now.Id="9924";
         now.Instance+="X";check(evaluate(0).Status==State.Unconfirmed,"Refuse a different display instance");now.Instance=plan.Instance;
@@ -138,15 +199,19 @@ internal sealed class DriverProgress : Form {
         check(evaluate(Install.InstalledRequest).Status==State.Unconfirmed,"Reject previous Stage 8 receipt");
         now.RequestUtc=began;
         check(evaluate(Install.InstalledRequest).Status==State.Restart,"Recognize a new guarded request awaiting restart");
+        check(evaluate(InstallResult.WithRestart(Install.InstalledRequest,true)).Status==State.Restart,
+            "Windows restart indication survives first-install receipt");
         now.InvalidReceipt=true;
         check(evaluate(Install.InstalledRequest).Status==State.Unconfirmed,"Reject inconsistent Stage 8 receipt");
     }
 }
 
 partial class Dashboard {
+    string lastInstall="";
     async Task RunDriverInstall(DriverProgress progress,Device plan,bool guided,bool fresh){
         bool request=guided && (fresh || plan.CanInstall3D);
         DriverProgress.Outcome state;
+        lastInstall="";
         try{
             await Task.Run(()=>{Install.SigningHost();Install.Verify(plan);});
             if(progress.IsDisposed || IsDisposed)return;
@@ -167,15 +232,19 @@ partial class Dashboard {
                 }catch(Win32Exception ex){if(ex.NativeErrorCode==1223)return 2;throw;}
             });
             if(progress.IsDisposed || IsDisposed)return;
-            if(exit==0 || exit==3 || exit==Install.InstalledRequest){
+            lastInstall="Installer this session    "+DateTime.UtcNow.ToString("u")+"    "+InstallResult.Detail(exit)+
+                "    Windows restart requested="+InstallResult.RestartRequired(exit);
+            if(InstallResult.AfterWindows(exit)){
                 startupTicks=0;setupPrompted=true;
                 progress.Phase(2,"Checking the active driver","Reading the device instance, service, version and startup record from Windows.");
             }
-            var current=await Task.Run(()=>Device.Scan());
+            var current=await Task.Run(()=>InstallResult.AfterWindows(exit)?
+                Install.ReadBinding(plan,Device.Scan,System.Threading.Thread.Sleep):Device.Scan());
             if(progress.IsDisposed || IsDisposed)return;
             installing=false;DisplayDevice(current);
             state=DriverProgress.Evaluate(plan,current,exit,guided,began,live.Caps,live.Power);
-            if(exit==0 || exit==3 || exit==Install.InstalledRequest){
+            lastInstall+="    "+state.Title;
+            if(InstallResult.AfterWindows(exit)){
                 try{
                     if(File.Exists(SetupFile))File.Delete(SetupFile);
                     if(state.Remind){

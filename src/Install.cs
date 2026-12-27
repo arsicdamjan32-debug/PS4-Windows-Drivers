@@ -100,7 +100,8 @@ internal static class Install {
     internal static bool DisplayKey(string key){
         return key!=null && System.Text.RegularExpressions.Regex.IsMatch(key,@"\A\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
-    static void PublishRequest(RegistryKey key,Device d,Device before,DateTime began){
+    static void PublishRequest(RegistryKey key,Device d,Device before,DateTime began,ref InstallResult.Step phase){
+        phase=InstallResult.Step.Publish;
         bool first=before!=null;
         int token;
         do{token=BitConverter.ToInt32(Guid.NewGuid().ToByteArray(),0)&Int32.MaxValue;}
@@ -112,23 +113,50 @@ internal static class Install {
         WriteStage(key,"Ps4GpuRequestTime",stamp);
         if(first)WriteStage(key,"Ps4GpuInstallArm",token);
         WriteStage(key,"Ps4GpuRequestArm",token);key.Flush();
+        phase=InstallResult.Step.Verify;
         var final=Device.Scan();
         if(!(first?InitialTarget(before,final,began):StageTarget(final,true)) || final.Instance!=d.Instance || final.DriverKey!=d.DriverKey ||
            final.Version!=d.Version || final.Generation!=d.Generation || final.RequestUtc!=DateTime.FromFileTimeUtc(stamp) ||
            final.InstallReceipt!=first || !Object.Equals(key.GetValue("Ps4GpuStageArm"),token) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))
             throw new IOException("Request or guard changed. Verify Stage 0 before restarting.");
+        phase=InstallResult.Step.Commit;
         try{WriteStage(key,"Ps4GpuStage",8);key.Flush();}
-        catch{WriteStage(key,"Ps4GpuStage",0);key.Flush();throw;}
+        catch{
+            phase=InstallResult.Step.Restore;
+            WriteStage(key,"Ps4GpuStage",0);key.Flush();
+            phase=InstallResult.Step.Commit;
+            throw;
+        }
     }
-    static bool RequestOnFirstInstall(Device prior,DateTime began){
-        var d=Device.Scan();
-        if(!InitialTarget(prior,d,began))return false;
+    // The device can disappear briefly during a display restart. Only retry
+    // reads, never Newdev, a write, a changed device or a held startup guard.
+    internal static Device ReadBinding(Device prior,Func<Device> scan,Action<int> pause,bool waitForState=false){
+        var d=scan();
+        foreach(int ms in new[]{100,200,400,800,1000}){
+            if(d.Ambiguous || d.Excluded || d.AttemptHeld || d.ArmPresent || d.ResetPending ||
+               d.EngineProblem || d.StartupProblem || d.Stage=="8" || d.FullStart || d.Queued || d.QueuePending ||
+               (d.Found && !String.Equals(prior.Instance,d.Instance,StringComparison.OrdinalIgnoreCase)) ||
+               (d.DeviceProblem.HasValue && d.DeviceProblem!=0 && d.DeviceProblem!=28))break;
+            bool old=d.Service==prior.Service && d.Version==prior.Version;
+            bool selected=d.Service.Equals(prior.Target,StringComparison.OrdinalIgnoreCase) &&
+                d.Version==(prior.Target=="ps4gpu"?prior.RenderVersion:Device.DisplayVersion);
+            // A healthy device may show up before its first state generation.
+            // Give that generation time to appear *before* writing a receipt.
+            bool starting=waitForState && d.LatestRender && d.NoState && d.Stage=="0";
+            if(d.Found && ((selected && d.Healthy && d.Bound && !starting) || (!old && !selected && d.Service.Length!=0)))break;
+            pause(ms);d=scan();
+        }
+        return d;
+    }
+    static int RequestOnFirstInstall(Device prior,DateTime began,ref InstallResult.Step phase){
+        var d=ReadBinding(prior,Device.Scan,System.Threading.Thread.Sleep,true);
+        if(!InitialTarget(prior,d,began))return InstallResult.NotReady;
         using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+d.DriverKey,true)){
-            if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))return false;
+            if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))return InstallResult.NotReady;
             foreach(string field in new[]{"Ps4GpuStageArm","Ps4GpuRequestArm","Ps4GpuInstallArm","Ps4GpuRequestTime","Ps4GpuResetTime","Ps4GpuRecoverArm"})
-                if(key.GetValue(field)!=null)return false;
-            PublishRequest(key,d,prior,began);
-            return true;
+                if(key.GetValue(field)!=null)return InstallResult.ExistingRequest;
+            PublishRequest(key,d,prior,began,ref phase);
+            return InstalledRequest;
         }
     }
     // Use the same Configuration Manager scan as the panel on minimal Windows.
@@ -168,7 +196,8 @@ internal static class Install {
                         // Always disarm the full table before attempting the optional router reset.
                         if(resetDesktop && DesktopRoute.Read(now).Preference==0)DesktopRoute.Write(0,1);
                     }else{
-                        PublishRequest(key,d,null,DateTime.MinValue);
+                        var phase=InstallResult.Step.Publish;
+                        PublishRequest(key,d,null,DateTime.MinValue,ref phase);
                     }
                 }
             }finally{mutex.ReleaseMutex();}
@@ -204,6 +233,20 @@ internal static class Install {
         if(d.Payload!="9924-render")throw new InvalidOperationException("Unexpected 3D package selection.");
     }
     internal static int Elevated(string id,bool freshRender,bool withRequest){
+        var phase=InstallResult.Step.Prepare;
+        bool restart=false;
+        try{
+            int result=InstallPackage(id,freshRender,withRequest,ref phase,ref restart);
+            return InstallResult.WithRestart(result,restart);
+        }
+        catch(Exception ex){
+            // Keep specific preflight messages, e.g. missing components on
+            // minimal images. The parent handles all post-install recovery.
+            if(phase<InstallResult.Step.Windows)MessageBox.Show(ex.Message,"Liverpool driver setup");
+            return InstallResult.WithRestart(InstallResult.Failure(phase,ex),restart);
+        }
+    }
+    static int InstallPackage(string id,bool freshRender,bool withRequest,ref InstallResult.Step phase,ref bool restart){
         var principal=new WindowsPrincipal(WindowsIdentity.GetCurrent());
         if(!principal.IsInRole(WindowsBuiltInRole.Administrator))throw new UnauthorizedAccessException("Administrator rights required.");
         var d=Device.Scan(); SelectPayload(d,id,freshRender);
@@ -215,7 +258,10 @@ internal static class Install {
         string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Liverpool-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir,acl);
         try{
-            Verify(d,dir);Sign(dir,d.Target,d.Select3D);
+            Verify(d,dir);
+            phase=InstallResult.Step.Signing;
+            Sign(dir,d.Target,d.Select3D);
+            phase=InstallResult.Step.Check;
             var current=Device.Scan();SelectPayload(current,id,freshRender);
             if(current.Service!=d.Service || current.Version!=d.Version || current.Hardware!=d.Hardware || !String.Equals(current.Instance,d.Instance,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Display instance changed during preparation.");
             if(current.Payload!=d.Payload)throw new InvalidOperationException("Package selection changed.");
@@ -235,20 +281,19 @@ internal static class Install {
                         throw new IOException("A previous GPU test is still armed. Return to Stage 0 and confirm the desktop before updating.");
                     if(current.Liverpool || current.Select3D)DisarmPreviousRequest();
                     bool reboot;
+                    phase=InstallResult.Step.Windows;
                     DateTime began=DateTime.UtcNow;
                     if(!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero,current.Hardware,Path.Combine(dir,d.Target+".inf"),1,out reboot)){
-                        int error=Marshal.GetLastWin32Error();
-                        throw new InvalidOperationException("Windows rejected the driver (0x"+error.ToString("X8")+"). "+new System.ComponentModel.Win32Exception(error).Message+"\nSee Windows\\INF\\setupapi.dev.log.");
+                        return InstallResult.Failure(phase,Marshal.GetLastWin32Error());
                     }
-                    if(initial){
-                        try{if(RequestOnFirstInstall(locked,began))return InstalledRequest;}
-                        catch(IOException){
-                            // A generation can appear while we verify the new class key.
-                            // Only continue as Stage 0 if the same install is still safe.
-                            if(!InitialTarget(locked,Device.Scan(),began))throw;
-                        }
-                    }
-                    return reboot?3:0;
+                    // The Windows install is complete. A failure in the optional
+                    // request must not turn it into a generic install failure.
+                    restart=reboot;
+                    phase=InstallResult.Step.Inspect;
+                    int result=initial?RequestOnFirstInstall(locked,began,ref phase):
+                        withRequest?InstallResult.PreviousState:0;
+                    phase=InstallResult.Step.Finish;
+                    return result;
                 }finally{mutex.ReleaseMutex();}
             }
         }finally{
