@@ -1,15 +1,17 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 
 partial class Dashboard {
     void ToggleHud(){
-        if(HudActive){hud.Hide();SyncFrameCapture();return;}
+        if(HudActive){hud.SaveOptions();hud.Hide();SyncFrameCapture();return;}
         ShowHud(false);
     }
     void EditHud(){ShowHud(!HudActive || !hud.Editing);}
     void ShowHud(bool editing){
         if(hud==null || hud.IsDisposed)hud=new PerformanceHud(this);
+        if(hud.Editing && !editing)hud.SaveOptions();
         hud.Configure(editing);
         if(!hud.Visible)hud.Show();
         SyncFrameCapture();PaintHud();
@@ -22,15 +24,49 @@ partial class Dashboard {
     sealed class PerformanceHud:Form {
         readonly Dashboard owner;
         readonly Panel settings;
-        readonly Button corner,record;
-        readonly CheckBox[] options=new CheckBox[6];
+        readonly Button corner,record,budget;
+        readonly CheckBox[] options=new CheckBox[7];
         readonly Font small=new Font("Segoe UI",12,FontStyle.Regular,GraphicsUnit.Pixel),
             bold=new Font("Segoe UI",12,FontStyle.Bold,GraphicsUnit.Pixel),
             number=new Font("Segoe UI",31,FontStyle.Bold,GraphicsUnit.Pixel),
             medium=new Font("Segoe UI",17,FontStyle.Bold,GraphicsUnit.Pixel);
         readonly Pen line=new Pen(Color.FromArgb(255,76,103),1.6f),grid=new Pen(Color.FromArgb(61,61,65));
         readonly string[] corners={"Top left","Top right","Bottom right","Bottom left"};
-        int position;
+        static readonly int[] budgets={60,30,40,50,75,90,120,144,165,240};
+        int position,target;
+        static string ConfigPath {get{return Path.Combine(Path.GetDirectoryName(db),"overlay.bin");}}
+        static bool Decode(byte[] bytes){
+            return bytes!=null && bytes.Length==4 && bytes[0]==1 && bytes[1]<4 && bytes[2]<budgets.Length && bytes[3]<128;
+        }
+        byte[] Encode(){
+            byte flags=0;
+            for(int i=0;i<options.Length;i++)if(options[i].Checked)flags|=(byte)(1<<i);
+            return new[]{(byte)1,(byte)position,(byte)target,flags};
+        }
+        void LoadOptions(){
+            if(owner.preview)return;
+            try{
+                if(!File.Exists(ConfigPath))return;
+                using(var file=File.OpenRead(ConfigPath)){
+                    byte[] raw=new byte[4];
+                    if(file.Length!=4 || file.Read(raw,0,4)!=4 || !Decode(raw))return;
+                    position=raw[1];target=raw[2];
+                    for(int i=0;i<options.Length;i++)options[i].Checked=(raw[3]&(1<<i))!=0;
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+        internal void SaveOptions(){
+            if(owner.preview || building)return;
+            try{
+                Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath));
+                string temp=ConfigPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try{
+                    File.WriteAllBytes(temp,Encode());
+                    if(File.Exists(ConfigPath))File.Replace(temp,ConfigPath,null);else File.Move(temp,ConfigPath);
+                }finally{if(File.Exists(temp))File.Delete(temp);}
+            }catch(IOException){owner.notice.Text="Overlay settings are temporary. Check storage.";}
+            catch(UnauthorizedAccessException){owner.notice.Text="Cannot save overlay settings to this profile.";}
+        }
         bool building=true;
         const int mainWidth=312,settingsWidth=198;
         internal bool Editing {get;private set;}
@@ -50,19 +86,20 @@ partial class Dashboard {
             StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
             BackColor=Color.FromArgb(19,19,22);ForeColor=white;DoubleBuffered=true;Opacity=.93;
             Text="Liverpool metrics";
-            settings=owner.Card(this,mainWidth,0,settingsWidth,314);
+            settings=owner.Card(this,mainWidth,0,settingsWidth,376);
             var heading=owner.Caption(settings,"HUD SETTINGS",12,5,170,26,9,white,true);heading.Font=bold;
-            string[] names={"Compact FPS bar","1% and 0.1% lows","Frame time graph","GPU and CPU load","APU and RAM","Clocks and VRAM"};
+            string[] names={"Compact FPS bar","1% and 0.1% lows","Frame time graph","GPU and CPU load","APU and RAM","Clocks and VRAM","Frame pacing"};
             for(int i=0;i<options.Length;i++){
-                var option=new CheckBox{Text=names[i],Checked=i>0 && i<5,Bounds=new Rectangle(14,32+i*28,178,26),Font=small,TabStop=false};
+                var option=new CheckBox{Text=names[i],Checked=i>0 && i!=5,Bounds=new Rectangle(14,32+i*28,178,26),Font=small,TabStop=false};
                 options[i]=option;settings.Controls.Add(option);
                 option.CheckedChanged+=delegate{Arrange();};
             }
-            corner=owner.ActionButton(settings,"",12,205,174,delegate{position=(position+1)%4;Arrange();});
-            record=owner.ActionButton(settings,"",12,240,174,owner.ToggleLogging);
-            var done=owner.ActionButton(settings,"Done   Ctrl+Shift+M",12,275,174,owner.EditHud,true);
-            foreach(var button in new[]{corner,record,done}){button.Height=30;button.Font=bold;button.TabStop=false;}
-            building=false;Configure(false);
+            budget=owner.ActionButton(settings,"",12,231,174,delegate{target=(target+1)%budgets.Length;Arrange();});
+            corner=owner.ActionButton(settings,"",12,266,174,delegate{position=(position+1)%4;Arrange();});
+            record=owner.ActionButton(settings,"",12,301,174,owner.ToggleLogging);
+            var done=owner.ActionButton(settings,"Done   Ctrl+Shift+M",12,336,174,owner.EditHud,true);
+            foreach(var button in new[]{budget,corner,record,done}){button.Height=30;button.Font=bold;button.TabStop=false;}
+            LoadOptions();building=false;Configure(false);
         }
         protected override void Dispose(bool disposing){
             if(disposing){small.Dispose();bold.Dispose();medium.Dispose();number.Dispose();line.Dispose();grid.Dispose();}
@@ -85,11 +122,14 @@ partial class Dashboard {
             if(options[3].Checked)height+=24;
             if(options[4].Checked)height+=24;
             if(options[5].Checked)height+=48;
+            if(options[6].Checked)height+=48;
             return height;
         }
         void Arrange(){
             if(building)return;
             for(int i=1;i<options.Length;i++)options[i].Enabled=!Compact;
+            budget.Text="Guide    /    "+budgets[target]+" FPS";
+            budget.Enabled=!Compact && (options[2].Checked || options[6].Checked);
             corner.Text="Position   /   "+corners[position];
             int h=Compact?84:FullHeight();
             ClientSize=Editing?new Size(mainWidth+settingsWidth,Math.Max(h,settings.Height)):new Size(mainWidth,h);
@@ -117,7 +157,13 @@ partial class Dashboard {
             y+=20;
             for(int i=0;i<3;i++)g.DrawLine(grid,14,y+i*16,298,y+i*16);
             if(n<2)return;
-            double ceil=Math.Max(20,peak);float last=0;
+            double goal=1000.0/budgets[target];
+            double ceil=Math.Max(Math.Max(20,goal*1.25),peak);float last=0;
+            float guideY=y+32-(float)(goal*32/ceil);
+            using(var guide=new Pen(Color.FromArgb(141,152,158))){
+                guide.DashStyle=System.Drawing.Drawing2D.DashStyle.Dash;
+                g.DrawLine(guide,14,guideY,298,guideY);
+            }
             for(int i=0;i<n;i++){
                 float cy=y+32-(float)(f.Recent(i)*32/ceil);
                 float x=298-i*(284f/119);
@@ -139,6 +185,13 @@ partial class Dashboard {
             if(!Compact){
                 if(options[1].Checked){Row(g,y,"1% low",Rate(f.Low," FPS"),"0.1% low",Rate(f.VeryLow," FPS"));y+=26;}
                 if(options[2].Checked){Plot(g,f,y);y+=61;}
+                if(options[6].Checked){
+                    int n=Math.Min(f.Count,120),over=0;double limit=1000.0/budgets[target];
+                    for(int i=0;i<n;i++)if(f.Recent(i)>limit)over++;
+                    Row(g,y,"P95",Rate(f.P95," ms"),"P99",Rate(f.P99," ms"));y+=24;
+                    Ink(g,"Over "+Rate(limit," ms")+"   /   "+budgets[target]+" FPS",small,muted,14,y,194,22);
+                    Ink(g,n==0?"—":over+" / "+n,bold,over>n/4?red:white,205,y,93,22,true);y+=24;
+                }
                 g.DrawLine(grid,14,y,298,y);y+=7;
                 if(options[3].Checked){Row(g,y,owner.active==null?"GPU":"Game 3D",owner.active==null?owner.stats[0].Text:Percent(owner.gameGpu),"CPU",owner.stats[2].Text);y+=24;}
                 if(options[4].Checked){Row(g,y,"APU",owner.thermal.Text,"RAM",owner.stats[3].Text);y+=24;}
@@ -152,6 +205,8 @@ partial class Dashboard {
         }
         internal void CaptureTest(Action<bool,string> check,string output){
             if(!owner.preview)throw new InvalidOperationException();
+            check(Decode(Encode()) && !Decode(new byte[]{2,0,0,0}) && !Decode(new byte[]{1,4,0,0}) &&
+                !Decode(new byte[]{1,0,10,0}) && !Decode(new byte[]{1,0,0,128}) && !Decode(new byte[3]),"Bound overlay layout, options and frame pacing guide");
             Opacity=0;Configure(false);Show();
             check((CreateParams.ExStyle&0x08000020)==0x08000020 && ShowWithoutActivation,"HUD in play mode passes clicks and never activates");
             using(var bmp=new Bitmap(Width,Height)){DrawToBitmap(bmp,ClientRectangle);bmp.Save(output+".hud.png");}
@@ -174,6 +229,9 @@ partial class Dashboard {
         for(int i=0;i<2048;i++)frames.Push(50);
         for(int i=0;i<100;i++)frames.Push(10);
         frames.Compute();check(frames.Fps==100 && frames.Ms==10 && frames.Low==20 && frames.Recent(100)==50,"Live one-second FPS and rolling lows stay independent across wrap");
+        frames.Reset();for(int i=1;i<=100;i++)frames.Push(i);
+        frames.Compute(false);check(frames.P95==0 && frames.P99==0,"250 ms updates skip percentile sorting");
+        frames.Compute();check(frames.P95==95 && frames.P99==99,"Nearest rank frame time percentiles");
         frames.Reset();for(int i=0;i<1200;i++)frames.Push(i%49==0?26:16.6+Math.Sin(i*1.25));frames.Compute();
         try{using(var demo=new PerformanceHud(this)){demo.CaptureTest(check,output);}}
         finally{frames.Reset();}

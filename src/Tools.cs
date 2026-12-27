@@ -63,7 +63,7 @@ partial class Dashboard {
         if(!toolsStarted)return;toolsStarted=false;
         if(IsHandleCreated){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);UnregisterHotKey(Handle,3);}
         if(tray!=null){tray.Visible=false;tray.ContextMenuStrip.Dispose();tray.Dispose();}
-        if(hud!=null)hud.Dispose();if(cover.Image!=null)cover.Image.Dispose();
+        if(hud!=null && !hud.IsDisposed){hud.SaveOptions();hud.Dispose();}if(cover.Image!=null)cover.Image.Dispose();
         PowerCleanup(false);
         StopTrace();try{StopLog();}catch(IOException){}
         try{FinishGame();}catch(IOException){}

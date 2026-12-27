@@ -31,11 +31,11 @@ sealed class Chart:Control {
 // Rolling 2048 intervals. Lows are the reciprocal of the slowest tail's mean duration.
 internal sealed class FrameWindow {
     readonly double[] times=new double[2048],work=new double[2048];int count,index;
-    internal double Fps,Low,VeryLow,Ms;
+    internal double Fps,Low,VeryLow,Ms,P95,P99;
     internal int Count {get{return count;}}
     internal double Recent(int back){return back<0 || back>=count?0:times[(index+2047-back)%2048];}
     internal void Push(double ms){if(!(ms>0 && ms<10000))return;times[index]=ms;index=(index+1)%2048;if(count<2048)count++;}
-    internal void Reset(){count=index=0;Fps=Low=VeryLow=Ms=0;}
+    internal void Reset(){count=index=0;Fps=Low=VeryLow=Ms=P95=P99=0;}
     double Rate(int n){if(n==0)return 0;double sum=0;for(int i=0;i<n;i++)sum+=work[count-1-i];return 1000*n/sum;}
     internal void Compute(bool tails=true){
         // Respond to frame pacing changes within one second. The larger
@@ -46,6 +46,8 @@ internal sealed class FrameWindow {
         if(!tails)return;
         Array.Copy(times,work,count);Array.Sort(work,0,count);
         Low=Rate(count/100);VeryLow=Rate(count/1000);
+        P95=count>=20?work[count-1-count/20]:0;
+        P99=count>=100?work[count-1-count/100]:0;
     }
 }
 partial class Dashboard {
@@ -88,7 +90,8 @@ partial class Dashboard {
         try{ReadTiming(recentLoad,recentTemp,recentCpu);}
         catch(IOException){StopLog();}
         string label=frames.Count==0?"No complete timing window.":SourceName+"    /    "+frames.Count+" intervals    /    Last second "+Rate(frames.Fps," FPS")+
-            "    /    1% low "+Rate(frames.Low," FPS")+"    /    0.1% low "+Rate(frames.VeryLow," FPS");
+            "    /    1% low "+Rate(frames.Low," FPS")+"    /    0.1% low "+Rate(frames.VeryLow," FPS")+
+            "    /    P95 "+Rate(frames.P95," ms")+"    /    P99 "+Rate(frames.P99," ms");
         return "    "+label+"    /    Discarded "+(traceLost+(present==null?0:present.Lost));
     }
     [DllImport("LiverpoolGpu.dll")] static extern void ReadExtras(IntPtr m,out int gpu,out int mem,out int vram);
@@ -261,8 +264,14 @@ partial class Dashboard {
         if(live.Caps==0)return "Driver telemetry unavailable     /     Missing readings appear as dashes";
         return ((live.Caps&4)!=0?"WDDM":"Display only")+"     /     "+live.Presents+" adapter presents     /     "+((live.Caps&32)!=0?(live.Vram>>20)+" MiB VRAM":"VRAM unknown")+"     /     "+(live.Interrupt==2?"MSI":live.Interrupt==1?"Line IRQ":"IRQ unknown")+"     /     "+(live.Power>0?"D"+(live.Power-1):"Power unknown");
     }
+    readonly FrameCsv frameCsv=new FrameCsv();
     void WriteSample(long time,double ms,int gpu,int temp,int cpu){
-        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu,ms==0?"":SourceName)+(ms==0?DriverCsv():",,,,,,,,,,,,"));
+        if(ms>0){
+            frameCsv.Write(log,time,Stopwatch.Frequency,ms,gpu,temp,cpu,ram,live.Caps!=0,live.Presents,gpuClock,memClock,vram,gameGpu,SourceName);
+            return;
+        }
+        log.WriteLine(String.Format(inv,"{0},{1},,{2},{3},{4},{5},{6},{7},{8},{9},{10},",time,Stopwatch.Frequency,gpu,temp,cpu,ram,
+            live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu)+DriverCsv());
     }
     void StopLog(){if(log==null)return;var output=log;log=null;logging.Text="Record CSV   Ctrl+Shift+L";
         if(!HudActive && !capture.Checked)StopTrace();
@@ -271,7 +280,7 @@ partial class Dashboard {
         if(log!=null){StopLog();notice.Text="CSV recording stopped.";return;}
         var dir=Path.Combine(Path.GetDirectoryName(db),"Metrics");Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".csv");
-        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source"+DriverColumns);
+        log=new StreamWriter(path,false,Encoding.ASCII,16384);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source"+DriverColumns);
         SyncFrameCapture();if(HudActive)PaintHud();
         notice.Text="Recording   /   "+path;logging.Text="Stop CSV   Ctrl+Shift+L";
     }
