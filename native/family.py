@@ -16,6 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
+    fences=runpy.run_path(str(root/'native/fences.py'))
     blit=runpy.run_path(str(root/'native/blit.py'))
     stage=runpy.run_path(str(root/'native/stage.py'))
     for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['state_kernel.c','liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
@@ -350,18 +351,6 @@ BOOLEAN LiverpoolFrameCopy(''')
             code=replace(code,'        RowBytes > LVP_FRAME_COPY_CHUNK || Rows > 16384u || KeGetCurrentIrql() != PASSIVE_LEVEL)', '''        !hw->PagingStarted || RowBytes > LVP_FRAME_COPY_CHUNK || Rows > 16384u || KeGetCurrentIrql() != PASSIVE_LEVEL ||
         !Ps4CopyRange(Device,SourceMc,SourcePitch,RowBytes,Rows) ||
         !Ps4CopyRange(Device,DestinationMc,DestinationPitch,RowBytes,Rows))''')
-            # KeDelayExecutionThread may round a 250 us delay up to a timer tick.
-            # Bound the slow path by interrupt time as well as the iteration cap.
-            slow="""        for (; waited < LVP_FRAME_COPY_POLL_US && hw->WbData[LVP_WB_SDMA1_FENCE] != seq; waited += 250)
-            KeDelayExecutionThread(KernelMode, FALSE, &tick);"""
-            code=replace(code,slow,"""        for (; waited < LVP_FRAME_COPY_POLL_US && hw->WbData[LVP_WB_SDMA1_FENCE] != seq; waited += 250) {
-            if (KeQueryInterruptTime() - submitted >= (ULONGLONG)LVP_FRAME_COPY_POLL_US * 10ull) break;
-            KeDelayExecutionThread(KernelMode, FALSE, &tick);
-        }
-        if (waited >= LVP_FRAME_COPY_SPIN_US) {
-            const ULONGLONG elapsed = (KeQueryInterruptTime() - submitted) / 10ull;
-            if (elapsed > waited) waited = (ULONG)(elapsed > 0xffffffffull ? 0xffffffffull : elapsed);
-        }""")
             # A caller already waiting on the mutex can have passed the outer check
             # just before the previous submission timed out and closed this path.
             code=replace(code,'    // One sub-window packet and one wait', '''    if (g_FrameCopyClosed) {
@@ -503,7 +492,9 @@ static void WddmCopyColorRow(''')
             ((KeQueryInterruptTime()/10000u)<<16) | (ULONG)(S->TemperatureMc/100) : 0);
         S->LiverpoolThermalLimits = 1;""")
         code=blit['apply'](name,code,replace,pro)
-        if not pro: code=stage['harden'](name,code)
+        if not pro:
+            code=stage['harden'](name,code)
+            code=fences['apply'](name,code,replace)
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
     (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')

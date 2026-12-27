@@ -209,37 +209,18 @@ sequence=(b/'family/source/liverpool_hw.c').read_text()
 pro_sequence=(b/'pro3d/source/liverpool_hw.c').read_text()
 frame=(b/'family/source/liverpool_wddm.c').read_text()
 assert frame==(b/'pro3d/source/liverpool_wddm.c').read_text()
-# Run the generated fence wait against a range of host timer resolutions.
-start=frame.index('        const ULONGLONG submitted = KeQueryInterruptTime();',frame.index('static BOOLEAN LvpFrameCopyBatch('))
-end=frame.index('        if (hw->WbData[LVP_WB_SDMA1_FENCE] == seq)',start)
-wait=r'''
-#define LVP_WB_SDMA1_FENCE 0
-static ULONG testWait(ULONG quantum,ULONG done,BOOLEAN stopped){
-    struct {ULONG WbData[1];} wb={{0}},*hw=&wb;
-    struct {long long QuadPart;} tick;
-    ULONG waited=0,seq=1;
-    ULONGLONG clock=0;
-#define KeQueryInterruptTime() (stopped?0ull:clock*10ull)
-#define KeStallExecutionProcessor(us) do {clock+=(us);if(clock>=done)wb.WbData[0]=seq;} while(0)
-#define KeDelayExecutionThread(m,f,t) do {assert((t)->QuadPart==-2500);KeStallExecutionProcessor(quantum);} while(0)
-'''+''.join(line for line in frame.splitlines(True) if line.startswith(('#define LVP_FRAME_COPY_POLL_US','#define LVP_FRAME_COPY_SPIN_US')))+frame[start:end]+r'''
-    return waited;
-}
-int main(void){
-    assert(testWait(15625,42,0)==50);
-    assert(testWait(15625,12000,0)==23625);
-    assert(testWait(15625,0xffffffffu,0)==211125);
-    assert(testWait(250,0xffffffffu,0)==200000);
-    assert(testWait(1000,0xffffffffu,1)==200000);
-    puts("PASS SDMA fence fast completion, late fence, 15.625 ms tick, 250 us and stalled-clock timeout");
-'''
-program=program.replace('int main(void){',wait)
+assert 'Ps4WaitForFrame(&hw->WbData[LVP_WB_SDMA1_FENCE]' in frame
+assert 'if (Device->FullWddm && hw->IhSdmaTrap != traps) Ps4FrameSignal();' in sequence
+assert wddm.index('KeFlushQueuedDpcs();',wddm.index('void WddmStop(')) < wddm.index('WddmLiverpoolFlipCopyDrain();')
+assert 'ExWaitForRundownProtectionRelease(&g_LvpFlipReferences)' in wddm
+assert wddm.count('ExAcquireRundownProtection(&g_LvpFlipReferences)')==wddm.count('ExReleaseRundownProtection(&g_LvpFlipReferences)')==1
+assert 'Ps4FrameReset();' in frame and 'KeDelayExecutionThread' not in frame[frame.index('static BOOLEAN LvpFrameCopyBatch('):frame.index('// ---- page flip')]
 init='ExInitializeFastMutex(&g_FrameCopyMutex);'
 assert frame.count(init)==1 and 'g_FrameCopyMutexReady' not in frame
 assert frame.index('NTSTATUS LiverpoolGpuStartup(')<frame.index(init)<frame.index('hw->PagingStarted = TRUE;')
 assert wddm.index('status=GpuStartupInitialize(Device,startup);')<wddm.index('InterlockedExchangePointer(&Device->Wddm,wddm);')
 reset='InterlockedExchange(&g_FrameCopyClosed, 0);'
-assert frame.count(reset)==1 and frame.index('status = GfxLiverpoolStart(')<frame.index(init)<frame.index(reset)<frame.index('hw->PagingStarted = TRUE;')
+assert frame.count(reset)==2 and frame.index('status = GfxLiverpoolStart(')<frame.index(init)<frame.index(reset)<frame.index('hw->PagingStarted = TRUE;')
 assert 'return status;' in frame[frame.index('status = GfxLiverpoolStart('):frame.index(init)]
 assert '&& count == 1 && dstPitch == alloc->Pitch &&' in wddm and 'if (mirrorPost &&' in wddm
 assert 'count > 1 || Ps4FullRow' not in wddm and 'goto blitStats;' in wddm
@@ -270,6 +251,8 @@ sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.
 sp.run([b/'test-engine.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-I../native','-Ibase/driver/kmd','../native/test-frame-copy.c','-o','test-frame-copy.exe'],cwd=b,check=True)
 sp.run([b/'test-frame-copy.exe'],check=True)
+sp.run([clang,'-std=c11','-O2','-Wall','-Werror','-I../native','../native/test-fence.c','-o','test-fence.exe'],cwd=b,check=True)
+sp.run([b/'test-fence.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
 sp.run([b/'test-start.exe'],cwd=b,check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','../native/test-query.c','-o','test-query.exe'],cwd=b,check=True)
