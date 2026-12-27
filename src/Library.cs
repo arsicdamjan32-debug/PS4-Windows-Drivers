@@ -50,9 +50,11 @@ partial class Dashboard {
         var d=Card(pages[6],0,0,960,258);
         var signal=Card(pages[6],0,272,960,262);
         Caption(signal,"Refresh rate and desktop activity",22,16,870,42,15,white,true);
-        Caption(signal,"A reported 0 or 1 Hz means Windows did not supply a precise refresh rate. The panel looks for an active display signal first. Changes in desktop activity can affect the DWM frame count even at a fixed refresh rate.",22,66,900,85,10,muted);
+        scanStatus=Caption(signal,"",22,61,908,85,10,white);
+        Caption(signal,"0 or 1 Hz means unspecified. Firmware timing, display events and game FPS are separate measurements.",22,141,914,33,9,muted);
         ActionButton(signal,"Check driver health",22,187,200,delegate{SelectPage(5);});
         ActionButton(signal,"Graphics tests",234,187,180,delegate{SelectPage(7);},true);
+        ActionButton(signal,"Driver counters",427,187,190,delegate{Details("Driver counters",DriverReport());});
         Caption(d,"Display",20,12,230,42,17,white,true);
         modeLabel=Caption(d,"",22,56,901,38,12,white);
         Caption(d,"This driver inherits the firmware mode. Custom timings, scaling, sharpening, color controls and enhanced sync require additional hardware support.",22,101,904,58,10,muted);

@@ -203,6 +203,7 @@ partial class Dashboard:Form {
             if(active!=null)report.AppendLine(GameGpuSummary());
             report.AppendLine(HealthText());
             report.AppendLine(modeInfo);
+            report.AppendLine(DriverReport());
             for(int i=0;i<apiNames.Length;i++)if(outcomes[i]!=null)report.AppendLine(apiNames[i]+" test    "+outcomes[i]);
             if(lastGame!="")report.AppendLine("Last game launch    "+lastGame);
             if(Selected!=null){

@@ -351,6 +351,20 @@ internal static class Checks {
             unit.Ambiguous=true;check(!unit.CanRender && !unit.Edk && unit.Reason!="","Block ambiguous hardware "+did);
         }
         var d=Device.Scan();check(!d.Found,"Development PC has no PS4 GPU");
+        check(System.Runtime.InteropServices.Marshal.SizeOf(typeof(Dashboard.Diagnostics))==256,"ABI 2 wire size");
+        var a1=new Dashboard.Diagnostics{Start=1,Sample=501,Base=new Dashboard.Snapshot{Pci=0x99241002,Power=1,Caps=7},Flags=5,CopyBatches=50,CopyWaitUs=1000};
+        var a2=a1;a2.Sample+=10000000;a2.CopyBatches+=20;a2.CopyWaitUs+=460;
+        check(Dashboard.Interval(a1,a2)==1 && Dashboard.CopyWait(a1,a2)==23 && Dashboard.Delta(100,160,1)==60,"Driver rates and mean fence latency");
+        a2.Start++;check(Dashboard.Interval(a1,a2)<0 && Dashboard.CopyWait(a1,a2)<0,"Reject rates after a driver restart");
+        a2.Start--;a2.Base.Power=4;check(Dashboard.Interval(a1,a2)<0 && Dashboard.Delta(100,99,1)<0 && Dashboard.Delta(100,101,0)<0,"Suppress D3, rollback and zero intervals");
+        var fixture=Device.Identify(@"PCI\VEN_1002&DEV_9924");
+        var record2=new byte[64];Word(record2,0,0x50534801);Word(record2,4,unchecked((int)0x99241002));Word(record2,8,0x7ff);
+        Word(record2,16,2048);Word(record2,20,2200);Word(record2,24,1125);Word(record2,28,7680);Word(record2,36,2);
+        Word(record2,40,1920);Word(record2,44,1080);BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()).CopyTo(record2,48);Word(record2,56,7680);
+        fixture.ReadHandoff(record2);check(fixture.HandoffTiming && fixture.Handoff.Contains("MSI"),"This-boot EDK2 timing and MSI evidence");
+        Word(record2,20,2199);fixture.ReadHandoff(record2);check(!fixture.HandoffTiming,"No nominal refresh on wrong total");
+        Word(record2,20,2200);Word(record2,60,-1);fixture.ReadHandoff(record2);check(!fixture.HandoffTiming && fixture.Handoff.Contains("FFFFFFFF"),"Preserve failed start without reporting timing");
+        Word(record2,4,unchecked((int)0x99231002));fixture.ReadHandoff(record2);check(fixture.Handoff=="","Reject foreign handoff record");
         check(Gpu.OpenMonitor(0)==IntPtr.Zero,"No PS4 monitor attached to an unrelated card");
         var msg=new StringBuilder(512);check(Gpu.DrawTest(0,msg)==0,"Reject unrelated render device");
         check(File.Exists(Gpu.StageScript()),"Bundled stage script digests");

@@ -321,7 +321,9 @@ internal partial class Device {
                 if(key!=null) using(var drv=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+key)){
                     if(drv!=null)d.Version=Convert.ToString(drv.GetValue("DriverVersion"));
                     d.Bound=drv!=null && d.Healthy && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase);
-                    if(drv!=null && d.Bound)d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
+                    if(drv!=null && (d.Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) || d.Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase)))
+                        d.ReadHandoff(drv.GetValue("Ps4GpuHandoff") as byte[]);
+                    if(drv!=null && (d.Bound || d.LatestRender))d.ReadStart(drv.GetValue("Ps4DisplayStart") as byte[]);
                     if(drv!=null && d.Wddm && d.Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase)){
                         d.DriverKey=key;
                         object stage=drv.GetValue("Ps4GpuStage");

@@ -54,7 +54,6 @@ partial class Dashboard {
     }
     [StructLayout(LayoutKind.Sequential)] struct Memory {public uint Length,Load;public ulong Total,Free,Page,PageFree,Virtual,VirtualFree,Extended;}
     [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref Memory mem);
-    [DllImport("LiverpoolGpu.dll")] static extern int ReadSnapshot(IntPtr m,out Snapshot s);
     [DllImport("LiverpoolGpu.dll")] static extern IntPtr TraceFrames(int pid,out uint error);
     [DllImport("LiverpoolGpu.dll")] static extern void EndFrames(IntPtr t);
     [DllImport("LiverpoolGpu.dll")] static extern int ReadFrameEvents(IntPtr t,[Out] long[] ticks,int capacity,out uint lost,out uint source);
@@ -94,7 +93,7 @@ partial class Dashboard {
         Caption(bottom,"The HUD measures game presents in windowed or borderless mode. Live FPS uses the latest second. 1% and 0.1% lows need 100 and 1,000 intervals. Use D3D11 overlay in Gaming > Graphics if Windows blocks tracing.",16,87,923,48,9,muted);
     }
     void ClearSamples(){
-        live=new Snapshot();records=cursor=0;previous=0;frames.Reset();foreach(var c in graphs)c.Clear();foreach(var c in charts)c.Clear();
+        detail=new Diagnostics();live=new Snapshot();records=cursor=0;previous=0;frames.Reset();foreach(var c in graphs)c.Clear();foreach(var c in charts)c.Clear();
     }
     internal static bool WantsCapture(bool playing,bool clean,bool visible,bool keep,bool recording){
         return playing && (visible || (!clean && (keep || recording)));
@@ -165,7 +164,8 @@ partial class Dashboard {
         var mem=new Memory{Length=64};ram=GlobalMemoryStatusEx(ref mem)?(int)mem.Load:-1;
         ReadExtras(monitor,out gpuClock,out memClock,out vram);
         uint previousCaps=live.Caps,previousPower=live.Power;
-        Snapshot q;live=dev.Current && monitor!=IntPtr.Zero && ReadSnapshot(monitor,out q)!=0?q:new Snapshot();
+        SampleDriver();
+        if(temp<0 && live.Power==1 && (live.Caps&16)!=0)temp=(int)live.Temperature;
         if(previousCaps!=live.Caps || previousPower!=live.Power)UpdateBootLabels();
         if((live.Caps&2)!=0 && live.Power!=1){temp=load=gpuClock=memClock=vram=-1;}
         if(active==null || active.HasExited || !HardwareReady(dev,live))gameGpu=-1;
@@ -192,7 +192,7 @@ partial class Dashboard {
         return ((live.Caps&4)!=0?"WDDM":"Display only")+"     /     "+live.Presents+" adapter presents     /     "+((live.Caps&32)!=0?(live.Vram>>20)+" MiB VRAM":"VRAM unknown")+"     /     "+(live.Interrupt==2?"MSI":live.Interrupt==1?"Line IRQ":"IRQ unknown")+"     /     "+(live.Power>0?"D"+(live.Power-1):"Power unknown");
     }
     void WriteSample(long time,double ms,int gpu,int temp,int cpu){
-        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu,ms==0?"":SourceName));
+        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu,ms==0?"":SourceName)+(ms==0?DriverCsv():",,,,,,,,,,,,"));
     }
     void StopLog(){if(log==null)return;var output=log;log=null;logging.Text="Record CSV   Ctrl+Shift+L";
         if(!HudActive && !capture.Checked)StopTrace();
@@ -201,7 +201,7 @@ partial class Dashboard {
         if(log!=null){StopLog();notice.Text="CSV recording stopped.";return;}
         var dir=Path.Combine(Path.GetDirectoryName(db),"Metrics");Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".csv");
-        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source");
+        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source"+DriverColumns);
         SyncFrameCapture();if(HudActive)PaintHud();
         notice.Text="Recording   /   "+path;logging.Text="Stop CSV   Ctrl+Shift+L";
     }

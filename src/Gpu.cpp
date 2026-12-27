@@ -20,7 +20,7 @@ using Microsoft::WRL::ComPtr;
 
 #include "Display.h"
 #include "Frames.h"
-#include "../native/ps4gpu_ioctl.h"
+#include "Telemetry.h"
 API int VerifyStore(const unsigned char *data, unsigned int bytes, unsigned int pci) {
     return Ps4CheckStore(data,bytes,pci);
 }
@@ -138,7 +138,7 @@ struct DxSelection {
 
 struct Monitor {
     std::vector<BYTE> buffer;
-    unsigned pci{};
+    unsigned pci{},telemetryVersion{};
     PDH_HQUERY query{};
     PDH_HCOUNTER busy{},dedicated{};
     int gpuMHz=-1,memMHz=-1,used=-1,rpm=-1;
@@ -185,6 +185,14 @@ static int readSnapshot(Monitor* m,PS4GPU_QUERY* output,NTSTATUS* status){
 API int FanRpm(Monitor* m){return m?m->rpm:-1;}
 API int ReadSnapshot(Monitor* m,PS4GPU_QUERY* output){
     NTSTATUS status{};return readSnapshot(m,output,&status);
+}
+API int ReadDiagnostics(Monitor* m,PS4GPU_DIAGNOSTICS* output,UINT bytes,NTSTATUS* status){
+    if(!status)return 0;
+    *status=NTSTATUS(0xc000000du);
+    if(!output || bytes!=sizeof(*output))return 0;
+    *output={};
+    if(!m || !m->adapter || !m->pci)return 0;
+    return LiverpoolTelemetry::query(m->adapter,m->pci,m->telemetryVersion,*output,*status);
 }
 API void ReadExtras(Monitor* m,int* gpu,int* mem,int* vram){
     *gpu=m?m->gpuMHz:-1;*mem=m?m->memMHz:-1;*vram=m?m->used:-1;
