@@ -63,9 +63,9 @@ AddReg       = Ps4Gpu_Stage, Ps4Gpu_Router
 HKR,, Ps4GpuStage, 0x00010001, 0
 ; The D3D user-mode drivers of the full table (level 8; the display-only table never reads this). D3D9, D3D10 and
 ; D3D11, a REG_MULTI_SZ of full paths into the driver store, as upstream registers them. D3D9 is the D3D11.1 shell's
-; D3D9 DDI on DXVK's D3D9 engine (OpenAdapter, docs/d3d9-ddi.md). D3D10/11 is upstream's router (umd/build-router.sh). Zink is not shipped (removed 2026-12-02: it
-; hung GFX7 under DWM). DWM gets no UMD of this adapter (DwmForceCpu 2), every other process the CPU UMD
-; bc250d3d.dll (softpipe). The router loads them from its own directory.
+; D3D9 DDI on DXVK's D3D9 engine (OpenAdapter, docs/d3d9-ddi.md). D3D10/11 is upstream's router (umd/build-router.sh).
+; DWM prefers the RadeonSI UMD on Fat and Slim. Applications prefer DXVK with hosted RADV.
+; The router can fall back to its CPU UMD when opening a GPU adapter fails.
 ; D3D12 (fourth entry): upstream's native D3D12 UMD (OpenAdapter12) on an inline vkd3d-proton engine and hosted RADV
 ; (umd/d3d12/build.sh; amdgpu_wddm_vkd3d.dll, amdgpu_wddm_radv_d3d12.dll next to it). 64-bit only so far.
 HKR,, UserModeDriverName, 0x00010000, %13%\amdgpu_wddm_d3d11.dll, %13%\bc250d3d_router.dll, %13%\bc250d3d_router.dll, %13%\amdgpu_wddm_d3d12.dll
