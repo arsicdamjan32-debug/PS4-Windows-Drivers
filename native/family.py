@@ -16,6 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
+    counters=runpy.run_path(str(root/'native/counters.py'))
     fences=runpy.run_path(str(root/'native/fences.py'))
     blit=runpy.run_path(str(root/'native/blit.py'))
     stage=runpy.run_path(str(root/'native/stage.py'))
@@ -496,6 +497,7 @@ static void WddmCopyColorRow(''')
         if not pro:
             code=stage['harden'](name,code)
             code=fences['apply'](name,code,replace)
+        code=counters['apply'](name,code,replace,pro)
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
     (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')

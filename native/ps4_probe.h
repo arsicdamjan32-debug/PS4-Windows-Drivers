@@ -24,4 +24,4 @@ typedef struct PS4GPU_PROBE {
 #pragma pack(pop)
 typedef char PS4GPU_PROBE_SIZE[sizeof(PS4GPU_PROBE)==28?1:-1];
 
-extern PS4GPU_PROBE Ps4Probe;
+

@@ -59,7 +59,7 @@ int main(void){
     Ps4DisplayStats.Frames=581;Ps4DisplayStats.Regions=1020;Ps4DisplayStats.Copies=724;
     Ps4DisplayStats.Bytes=0x100000004ULL;
     Ps4RecordStart(&dev,Ps4Presented,0);
-    assert(!Ps4DisplayStats.Collect && result[1]==dev.PciId && result[2]==3 && !result[4]);
+    assert(Ps4DisplayStats.Collect && result[1]==dev.PciId && result[2]==3 && !result[4]);
     assert(result[5]==1920 && result[7]==7680 && result[10]==581 && result[12]==1020);
     assert(result[14]==724 && result[16]==4 && result[17]==1);
     FILE *file=fopen("ps4-start.bin","wb");assert(file && fwrite(result,sizeof(result),1,file)==1);fclose(file);

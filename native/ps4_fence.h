@@ -6,7 +6,7 @@
 static KEVENT Ps4FrameWake;
 static volatile LONG Ps4FrameWaiting;
 static ULONG Ps4FrameMisses;
-static volatile LONG64 Ps4FrameWaits, Ps4FrameSignals, Ps4FrameTimeouts, Ps4FrameWaitUs;
+#include "ps4_counters.h"
 
 _IRQL_requires_(PASSIVE_LEVEL)
 static void Ps4FrameReset(void)
@@ -14,10 +14,10 @@ static void Ps4FrameReset(void)
     KeInitializeEvent(&Ps4FrameWake, SynchronizationEvent, FALSE);
     InterlockedExchange(&Ps4FrameWaiting, 0);
     Ps4FrameMisses = 0;
-    InterlockedExchange64(&Ps4FrameWaits, 0);
-    InterlockedExchange64(&Ps4FrameSignals, 0);
-    InterlockedExchange64(&Ps4FrameTimeouts, 0);
-    InterlockedExchange64(&Ps4FrameWaitUs, 0);
+    InterlockedExchange64(&Ps4Stats.Sleeps, 0);
+    InterlockedExchange64(&Ps4Stats.Signals, 0);
+    InterlockedExchange64(&Ps4Stats.Timeouts, 0);
+    InterlockedExchange64(&Ps4Stats.CopyWaitUs, 0);
 }
 
 // Called after LvpIhDrain released IhLock. No MMIO, ring access or logging.
@@ -48,7 +48,7 @@ static BOOLEAN Ps4WaitForFrame(volatile ULONG* Slot, ULONG Sequence, BOOLEAN Tra
     for (us = 0; us < spin && *Slot != Sequence; us += 2u) KeStallExecutionProcessor(2);
     if (*Slot != Sequence) {
         LARGE_INTEGER tick;
-        InterlockedIncrement64(&Ps4FrameWaits);
+        InterlockedIncrement64(&Ps4Stats.Sleeps);
         KeClearEvent(&Ps4FrameWake);
         InterlockedExchange(&Ps4FrameWaiting, 1);
         armed = TRUE;
@@ -68,11 +68,11 @@ static BOOLEAN Ps4WaitForFrame(volatile ULONG* Slot, ULONG Sequence, BOOLEAN Tra
     if (done) KeMemoryBarrier();
     elapsed = (Ps4Now100ns() - start) / 10u;
     *Waited = elapsed > 0x7fffffffu ? 0x7fffffffu : (ULONG)elapsed;
-    InterlockedAdd64(&Ps4FrameWaitUs, *Waited);
-    if (!done) InterlockedIncrement64(&Ps4FrameTimeouts);
+    InterlockedAdd64(&Ps4Stats.CopyWaitUs, *Waited);
+    if (!done) InterlockedIncrement64(&Ps4Stats.Timeouts);
     else if (armed && signalled) {
         Ps4FrameMisses = 0;
-        InterlockedIncrement64(&Ps4FrameSignals);
+        InterlockedIncrement64(&Ps4Stats.Signals);
     } else if (armed && timeouts && Ps4FrameMisses < 2u) ++Ps4FrameMisses;
     return done;
 }

@@ -400,10 +400,11 @@
  
      // The durable state first, as on the BC-250: nothing below may run on an unpublished generation (pnp.c).
      status = DriverStateActivateDevice(Device->PhysicalDeviceObject);
-@@ -438,26 +510,16 @@
+@@ -438,26 +510,17 @@
          GuardLog("liverpool: start refused, state activation 0x%08X", (ULONG)status);
          return status;
      }
++    RtlZeroMemory(&Ps4Stats,sizeof(Ps4Stats));
 +    Ps4ProbeBegin();
 +    g_CrtcHTotal = g_CrtcVTotal = 0;
      GuardStage(StageStartEnter);
@@ -430,7 +431,7 @@
      }
      GuardStage(StageStartGuardPassed);
  
-@@ -514,30 +576,54 @@
+@@ -514,30 +577,54 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -498,7 +499,7 @@
      }
      Device->DisplayStart = Bc250DisplayStartClassify(status, Device->Post.Width, Device->Post.Height,
                                                       Device->Post.Pitch, (ULONGLONG)Device->Post.PhysicAddress.QuadPart);
-@@ -552,15 +638,18 @@
+@@ -552,15 +639,18 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -519,7 +520,7 @@
  
      // The one mode: the POST geometry with unspecified frequencies, the display-only form (FullWddm is FALSE, so
      // this reads no register), and modeset.c's software state for it: one source mode, identity, no EDID.
-@@ -568,30 +657,22 @@
+@@ -568,30 +658,22 @@
      status = DisplayPrepareInheritedTiming(Device);
      if (!NT_SUCCESS(status)) goto failed;
      ModesetStart(Device);
@@ -559,7 +560,7 @@
      return STATUS_SUCCESS;
  
  failed:
-@@ -602,6 +683,8 @@
+@@ -602,6 +684,8 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -568,7 +569,7 @@
      return status;
  }
  
-@@ -610,7 +693,10 @@
+@@ -610,7 +694,10 @@
      BOOLEAN wasStarted;
  
      if (Device->StopDone) return STATUS_SUCCESS;
@@ -579,7 +580,7 @@
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -678,13 +764,20 @@
+@@ -678,13 +765,20 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {
@@ -700,7 +701,7 @@
          RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy no-MMIO display-only fallback
      }
      if (NT_SUCCESS(status))
-@@ -2222,30 +2230,146 @@
+@@ -2222,30 +2230,150 @@
      if (Rect.right > (LONG)Device->Post.Width) Rect.right = (LONG)Device->Post.Width;
      if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
      if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
@@ -850,6 +851,10 @@
 -    for (i = 0; i < Present->NumMoves; i++) CopyRect(device, Present, Present->pMoves[i].DestRect);
 -    for (i = 0; i < Present->NumDirtyRects; i++) CopyRect(device, Present, Present->pDirtyRect[i]);
 +    CopyUpdates(device, Present);
++    // The DOD DDI has a single writer. Publish once per frame, never per row.
++    InterlockedExchange64(&Ps4Stats.DamageRects,Ps4DisplayStats.Regions);
++    InterlockedExchange64(&Ps4Stats.CopyRects,Ps4DisplayStats.Copies);
++    InterlockedExchange64(&Ps4Stats.CopyBytes,Ps4DisplayStats.Bytes);
 +    InterlockedIncrement64(&Ps4Presents);
      g_Presents++;
  

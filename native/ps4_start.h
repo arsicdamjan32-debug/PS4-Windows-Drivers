@@ -50,7 +50,7 @@ static void Ps4RecordStart(BC250_DEVICE* device, ULONG state, NTSTATUS status)
     const LVP_HW* hw = (const LVP_HW*)device->LiverpoolHw;
     ULONG data[18] = {0};
     if (state == Ps4Starting) RtlZeroMemory(&Ps4DisplayStats,sizeof(Ps4DisplayStats));
-    Ps4DisplayStats.Collect = state == Ps4Started && !device->FullWddm;
+    Ps4DisplayStats.Collect = !device->FullWddm && (state == Ps4Started || state == Ps4Presented || state == Ps4GuardFailed);
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !device->PhysicalDeviceObject ||
         (!Ps4Liverpool(device->PciId) && device->PciId != 0x99241002u)) return;
     data[0]=0x50533401u;

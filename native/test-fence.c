@@ -32,6 +32,7 @@ static void advanceClock(ULONG us){timeUs+=us;if(timeUs>=finishUs)slot=123;}
 static void clearEvent(KEVENT* p){*p=0;if(race)slot=123;}
 static int waitEvent(KEVENT* p,LARGE_INTEGER *tick);
 #include "ps4_fence.h"
+PS4_COUNTERS Ps4Stats;
 static int waitEvent(KEVENT* p,LARGE_INTEGER *tick){
     assert(Ps4FrameWaiting && tick->QuadPart<0 && tick->QuadPart>=-10000 && p==&Ps4FrameWake);
     ++waits;
@@ -55,7 +56,7 @@ static ULONG run(ULONG done,ULONG quantum,int trap,int hit,int expected){
 int main(void){
     Ps4FrameReset();Ps4FrameSignal();assert(!Ps4FrameWake);
     assert(run(8,15625,1,1,1)==8 && !waits);
-    assert(run(42,15625,1,1,1)==42 && waits==1 && Ps4FrameSignals==1);
+    assert(run(42,15625,1,1,1)==42 && waits==1 && Ps4Stats.Signals==1);
     assert(run(8000,15625,1,1,1)==8000 && waits==1);
     spurious=17;
     assert(run(777,15625,1,1,1)==777 && waits==18);
@@ -69,12 +70,12 @@ int main(void){
     stopped=1;assert(!run(ULONG_MAX,1000,1,0,0) && waits==200);
     storm=1;assert(!run(ULONG_MAX,1000,1,1,0) && waits==8192);
     storm=stopped=0;
-    assert(Ps4FrameTimeouts==3 && Ps4FrameWaitUs>0);
-    Ps4FrameReset();assert(!Ps4FrameWaitUs && !Ps4FrameSignals && !Ps4FrameMisses);
+    assert(Ps4Stats.Timeouts==3 && Ps4Stats.CopyWaitUs>0);
+    Ps4FrameReset();assert(!Ps4Stats.CopyWaitUs && !Ps4Stats.Signals && !Ps4FrameMisses);
     for(ULONG i=1;i<=100000;i++){
         spurious=i%13;
         ULONG t=run(i,(i&1)?15625:1000,1,1,1);
-        assert(t>=i && t<=i+1 && !Ps4FrameTimeouts);
+        assert(t>=i && t<=i+1 && !Ps4Stats.Timeouts);
     }
     puts("PASS 100000 interrupt fence schedules, early and late completion, shared traps, missing MSI, coarse ticks, clock stall and storm");
     return 0;
