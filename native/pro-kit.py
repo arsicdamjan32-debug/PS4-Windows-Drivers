@@ -1,4 +1,4 @@
-"""Build the PS4 Pro-only distribution from the verified v0.8.4 driver binaries."""
+"""Build the PS4 Pro-only distribution from the verified v0.9.0 driver binaries."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.8.4-test.1.zip'
-output = root / 'Liverpool-PS4-Pro-ONLY-v0.8.4-pro.1.zip'
+source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.9.0-test.1.zip'
+output = root / 'Liverpool-PS4-Pro-ONLY-v0.9.0-pro.1.zip'
 
 
 
@@ -34,7 +34,7 @@ def package():
         for name in base.namelist():
             if name.startswith(('ps4gpu/licenses/', 'Panel/Vulkan/', 'Panel/Win32/', 'SoftwareGL/')) or name in (
                 'Panel/LiverpoolGpu.dll', 'ps4gpu/set-stage.cmd', 'THIRD-PARTY.md',
-                'native/SOURCES.md', 'native/gladius-gl.patch', 'native/gladius-radv.patch',
+                'native/SOURCES.md', 'native/ps4_frame_channel.h', 'native/gladius-gl.patch', 'native/gladius-radv.patch',
                 'ps4gpu/NOTICE.txt', 'ps4gpu/NOTICE', 'ps4gpu/LICENSE.md', 'ps4gpu/THIRD-PARTY.md'):
                 files[name] = base.read(name)
         files['ps4gpu/set-stage.ps1'] = pro_stage(base.read('ps4gpu/set-stage.ps1'))
