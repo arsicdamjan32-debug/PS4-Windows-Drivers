@@ -182,6 +182,7 @@ partial class Dashboard {
         }finally{db=original;}
     }
     void ResetProfiles(){
+        ResetClockChoice();PowerCleanup(true);
         if(File.Exists(db))File.Copy(db,db+".before-reset",true);
         foreach(string id in cpuIds)SaveCpuPolicy(id,new CpuPolicy());
         if(page==9)UpdateCpu();
@@ -408,7 +409,7 @@ partial class Dashboard {
         }finally{File.Delete(extra);File.Delete(file);Directory.Delete(fixture);}
     }
     string ProfileStamp(Game g){
-        return String.Join("/",g.Options)+"/"+String.Join("/",g.Render)+"/"+String.Join("/",ApiSettings)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
+        return nextPowerId+"/"+nextPowerMode+"/"+String.Join("/",g.Options)+"/"+String.Join("/",g.Render)+"/"+String.Join("/",ApiSettings)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
             g.Priority+"/"+g.ReserveCpu+"/"+ReadCpuPolicy(dev.Id).Summary+"/"+(g==Selected?args.Text:g.Arguments);
     }
     async Task<bool> CheckLaunchGpu(Game g,Device source,int routes,bool usePrivate,ProcessStartInfo info){
@@ -480,6 +481,8 @@ partial class Dashboard {
         }
         if(HasSoftwareReceipt(g.Exe))warning+="Local CPU OpenGL files were added to this folder. Use Check game to undo.\n";
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
+        int powerMode=unmodified?0:nextPowerMode;
+        if(powerMode!=0)warning+="Temporary Windows plan for all apps on AC until game exit    /    "+GamePower.Options[powerMode]+"\n";
         if(!unmodified)warning+=RenderOptions.Describe(info)+"\n";
         string prompt=unmodified?"Start without saved arguments or profile? A visible HUD still measures presents.":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
@@ -497,11 +500,13 @@ partial class Dashboard {
         if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
         try{
             if(usePrivate)gameLoader=UsePrivateLoader(info,wow?WowLoaderFolder:LoaderFolder,wow);
+            ApplyGamePower(current,powerMode);
             launchedUtc=DateTime.UtcNow;
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");
             try{launchedUtc=active.StartTime.ToUniversalTime();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         }catch(Exception ex){
+            PowerCleanup(powerMode!=0);
             if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
             var win=ex as System.ComponentModel.Win32Exception;
             lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
@@ -515,6 +520,7 @@ partial class Dashboard {
     }
     void FinishGame(){
         if(active==null)return;
+        PowerCleanup(false);
         if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
         StopTrace();elapsed.Stop();playing.Seconds+=(long)elapsed.Elapsed.TotalSeconds;
         bool exited=active.HasExited;

@@ -279,8 +279,10 @@ partial class Dashboard {
     }
     void BuildCpu(){
         var p=pages[9];
-        Caption(p,"CPU scheduling",0,0,326,40,16,white,true);
-        cpuRestore=ActionButton(p,"Reset CPU settings",448,3,175,delegate{SetCpu(new CpuPolicy());});
+        Caption(p,"CPU scheduling",0,0,264,40,16,white,true);
+        clocksButton=ActionButton(p,"Clocks",276,3,161,OpenClocks);
+        tips.SetToolTip(clocksButton,"View each logical CPU, Windows frequency limits and one-launch power options.");
+        cpuRestore=ActionButton(p,"Reset CPU settings",448,3,175,delegate{ResetClockChoice();PowerCleanup(true);SetCpu(new CpuPolicy());});
         ActionButton(p,"Game profiles",633,3,142,delegate{SelectPage(1);});
         cpuCheck=ActionButton(p,"Test settings",785,3,175,CpuTest,true);
         tips.SetToolTip(cpuCheck,"Verify the selected game's settings on a temporary Liverpool process, independent of the GPU.");
@@ -384,7 +386,8 @@ partial class Dashboard {
         cpuLogical.Text=CpuList(cpuAllowed);
         cpuGroup.Text=cpuL2!=0?CpuList(cpuAllowed^cpuL2)+"   /   "+CpuList(cpuL2):"Unavailable";
         cpuModel.Text=enabled?dev.Name+"    /    AMD Jaguar    /    PCI 1002:"+id+(preview?"    /    Simulated preview":"    /    Saved per console model"):"Use Liverpool on a supported PS4 with 42EDK II to edit CPU settings.";
-        cpuRestore.Enabled=enabled && !cpuSelection.Stock;
+        clocksButton.Enabled=enabled;
+        cpuRestore.Enabled=enabled && (!cpuSelection.Stock || nextPowerMode!=0 || powerSession!=null);
         bool overrides=HasCpuOverride(Selected);
         cpuInherit.Enabled=enabled && overrides;cpuLastButton.Enabled=enabled && cpuLast.Length!=0;
         var effective=EffectiveCpuPolicy(Selected,cpuSelection);

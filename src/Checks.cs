@@ -396,6 +396,7 @@ internal static class Checks {
             check(GameCheck.Scan(exe).Contains("opengl32.dll"),"Read graphics imports for "+(x64?"x64":"x86"));
             Word(image,524,-1);File.WriteAllBytes(exe,image);check(GameCheck.Scan(exe).StartsWith("Unable"),"Reject invalid import range");
         }
+        PowerChecks.Run(root,check);
         var previous=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Game>(@"{""Exe"":""D:\\Games\\demo.exe"",""Options"":[6,1,1,2,2,1]}");
         previous.Validate();
         check(Array.TrueForAll(previous.Render,x=>x==0) && RenderOptions.Parse(new string[7]).Length==7,"Load earlier game and global graphics profiles");
@@ -475,7 +476,7 @@ internal static class Checks {
             }
             CheckSetupDialog(form.RenderEditor(advanced),output+".game-options.png","Inherit all",check);
             form.CheckNavigation(check);Capture(form,bmp,output+".8.png");
-            form.SelectPage(9);form.CheckCpu(check);Capture(form,bmp,output+".9.png");form.CheckHud(check,output);
+            form.SelectPage(9);CheckSetupDialog(form.ClockEditor(pro),output+".clocks.png","Use next launch",check);form.CheckCpu(check);Capture(form,bmp,output+".9.png");form.CheckHud(check,output);
             check(Dashboard.BriefResult(0,"OpenGL 1.1 GDI Generic").Contains("CPU OpenGL") && Dashboard.BriefResult(1,"vkEnumeratePhysicalDevices -3").Contains("discovery"),"Explain display-only OpenGL and Vulkan errors");
             form.ExportReport(output+".zip","fixture");
             using(var file=File.OpenRead(output+".zip"))using(var zip=new System.IO.Compression.ZipArchive(file))check(zip.Entries.Count==4,"Diagnostics ZIP");

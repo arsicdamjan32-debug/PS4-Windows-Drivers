@@ -59,8 +59,12 @@ partial class Dashboard:Form {
         Text=Device.ProOnly?"Liverpool   /   PS4 Pro only":"Liverpool   /   PS4 Graphics";BackColor=bg;ForeColor=white;FitWindow(preview && compactPreview);
         StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.None;
         AutoScaleMode=AutoScaleMode.None;Font=new Font("Segoe UI",9);
-        entries=preview?new List<Game>():Game.Load(db);
         this.preview=preview;
+        // Restore a prior plan before any profile parsing or UI setup that can
+        // fail on a stripped image. Self-tests never touch real power policy.
+        if(!preview && File.Exists(PowerFile))try{powerStatus=GamePower.Recover(plans,PowerFile);}
+        catch(Exception e){powerStatus="Check Power Options. Temporary plan recovery failed. "+e.Message;}
+        entries=preview?new List<Game>():Game.Load(db);
         BuildShell();
         foreach(var g in entries)games.Items.Add(g);
         if(entries.Count>0) games.SelectedIndex=0;else LoadGame();
@@ -69,6 +73,7 @@ partial class Dashboard:Form {
             if(recover)ResetProfiles();
             RefreshDevice();timer.Tick+=delegate{Tick();};timer.Start();StartTray();
             if(recover)notice.Text="Previous launch interrupted. Restored driver defaults. Profile backup retained.";
+            if(powerStatus.Length>0)notice.Text=powerStatus;
         }
     }
     void RefreshDevice(){
@@ -78,6 +83,7 @@ partial class Dashboard:Form {
     internal void DisplayDevice(Device detected){
         if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service || dev.Stage!=detected.Stage || dev.StartUtc!=detected.StartUtc)
             {lastDraw="";ClearTests();ClearSamples();}
+        if(nextPowerMode!=0 && (dev==null || dev.Instance!=detected.Instance || !CanEditCpu(detected) || detected.Id!=nextPowerId))ResetClockChoice();
         dev=detected;purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
         run.Visible=clean.Visible=!dev.Excluded;
@@ -198,7 +204,7 @@ partial class Dashboard:Form {
             if(lastDraw!="")report.AppendLine("Last draw test this session    "+lastDraw);
             if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
             report.AppendLine("CPU   "+values[2].Text);
-            report.AppendLine(CpuReport());
+            clocks.Read();report.AppendLine(CpuReport());report.AppendLine(PowerReport());
             report.AppendLine(CoolingStatus());
             if(active!=null)report.AppendLine(GameGpuSummary());
             report.AppendLine(HealthText());
@@ -227,6 +233,7 @@ partial class Dashboard:Form {
             if(total!=0 && delta>0)cpu=(int)Math.Max(0,Math.Min(100,100.0*(delta-i+idle)/delta));
             total=k+u;idle=i;
         }
+        if(page==9 || powerSession!=null)clocks.Read();
         DesktopSample();
         SampleMetrics(load,temp,cpu);
     }
