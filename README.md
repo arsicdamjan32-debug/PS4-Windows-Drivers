@@ -1,21 +1,21 @@
 # PS4 Windows Drivers
 
-**Liverpool v0.8.3 prerelease for PS4 Fat, Slim and Pro**
+**Liverpool v0.8.4 development build for PS4 Fat, Slim and Pro**
 
 Liverpool is an experimental Windows graphics driver and control panel for PlayStation 4 consoles running [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects the console model and offers the matching driver, game profiles, graphics tests and diagnostic reports.
 
-This release updates the display drivers on all models and adds guided GPU setup on eligible Pro consoles. The new panel distinguishes a saved Stage 8 request from a confirmed queue and a live GPU. Hardware acceleration and game compatibility still need console testing.
+The development build updates the display drivers on all models and offers Install + Stage 8 on eligible Pro consoles. The new panel distinguishes a saved Stage 8 request from a confirmed queue and a live GPU. Hardware acceleration and game compatibility still need console testing.
 
-## Download v0.8.3 for Windows x64
+## Previous v0.8.3 downloads for Windows x64
 
-Choose one complete driver ZIP. Each includes the launcher and a setup guide.
+These download links are for the previous build. Choose one complete ZIP and follow its included setup guide.
 
 | Console | Download | Release notes and checksums |
 | --- | --- | --- |
 | PS4 Pro (CUH-7xxx) | [Pro-only ZIP, 33.1 MB](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.3-pro.1/Liverpool-PS4-Pro-ONLY-v0.8.3-pro.1.zip) | [v0.8.3-pro.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.3-pro.1) |
 | PS4 Fat, Slim or Pro | [All-model ZIP, 101.4 MB](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.3-test.1/Liverpool-v0.8.3-test.1.zip) | [v0.8.3-test.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.3-test.1) |
 
-**Already seeing Requested 8 on Pro?** The previous panel shows your saved choice. Extract the new kit and open **Panel/Liverpool.exe** to check **Graphics Tests > Startup details**. You can check ps4gpu 1.1.0.5 without reinstalling. Do not repeat an outstanding request. Follow the [Pro startup and recovery guide](PS4-PRO.md#checking-an-existing-installation). Return to **Stage 0**, restart and confirm a stable desktop before updating an existing WDDM driver.
+**Already seeing Requested 8 on Pro?** The previous panel shows your saved choice. Extract the new kit and open **Panel/Liverpool.exe** to check **Graphics Tests > Startup details**. The development panel can also check ps4gpu 1.1.0.5 and 1.1.0.6 without reinstalling. Do not repeat an outstanding request. Follow the [Pro startup and recovery guide](PS4-PRO.md#checking-an-existing-installation). Return to **Stage 0**, restart and confirm a stable desktop before updating an existing WDDM driver.
 
 See the [all-model guide](ACCELERATION.md), [build instructions](native/SOURCES.md) and [driver audit](ENGINEERING.md).
 
@@ -24,17 +24,25 @@ Both kits include a CPU OpenGL test. The optional [standalone software OpenGL x6
 > [!WARNING]
 > No physical PS4 has been tested with this build. A display driver failure can leave Windows without video. Back up your system first and make sure you can reach Safe Mode.
 
-## Model support in v0.8.3
+## Model support in v0.8.4
 
 | Console | PCI device | Driver | Graphics support |
 | --- | --- | --- | --- |
-| Fat (Phat) CUH-10xx and 11xx | 1002:9920 | ps4gpu 1.0.11.0 | Display and experimental WDDM acceleration |
-| Fat (Phat) CUH-12xx | 1002:9922 | ps4gpu 1.0.11.0 | Display and experimental WDDM acceleration |
-| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.11.0 | Display and experimental WDDM acceleration |
-| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.9 | 1080p display and optional SDMA test for desktop moves and fills |
-| Pro CUH-7xxx (opt-in) | 1002:9924 | ps4gpu 1.1.0.6 | Experimental x64 D3D11 via DXVK and RADV, Vulkan and OpenGL |
+| Fat (Phat) CUH-10xx and 11xx | 1002:9920 | ps4gpu 1.0.12.0 | Display and experimental WDDM acceleration |
+| Fat (Phat) CUH-12xx | 1002:9922 | ps4gpu 1.0.12.0 | Display and experimental WDDM acceleration |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.12.0 | Display and experimental WDDM acceleration |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.10 | 1080p display and optional SDMA test for desktop moves and fills |
+| Pro CUH-7xxx (opt-in) | 1002:9924 | ps4gpu 1.1.0.7 | Experimental x64 D3D11 via DXVK and RADV, Vulkan and OpenGL |
 
 The Pro display driver remains the default. The optional 3D package targets 64-bit Direct3D 11, Vulkan and OpenGL. There is no Pro hardware path here for 32-bit applications or Direct3D 12. The kit does not include AMD Software Adrenalin or firmware.
+
+## Changes in v0.8.4
+
+- **Home > GPU setup** shows firmware, Windows device status, startup progress and the next action. **Install + Stage 8** can save the request on a verified first Pro installation. An existing WDDM installation uses a confirmed Stage 0 desktop before an update. Only restart a second time when the panel confirms a stable queue.
+- **CPU > Test settings** checks priority, boost, power preference and affinity on a child process. A supported GPU driver is optional for this test. [Simulated CPU preview](docs/previews/cpu-v0.8.4.png)
+- **Ctrl+Shift+O** toggles the FPS overlay, **Ctrl+Shift+M** opens its settings and **Ctrl+Shift+L** controls CSV. WDDM presents can supply frame timing for games that skip DXGI. [Simulated HUD preview](docs/previews/hud-v0.8.4.png)
+- **Cooling** provides a reference curve, sensor readings when available and the firmware fan test guide. Change real fan settings in 42EDK II Setup.
+- The drivers validate SDMA copy ranges, improve partial screen updates and limit stalled fence waits. The Pro desktop still defaults to CPU composition. No console performance results are available yet.
 
 ## Changes in v0.8.3
 
