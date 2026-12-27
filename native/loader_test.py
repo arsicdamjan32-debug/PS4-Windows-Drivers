@@ -34,7 +34,7 @@ def test(folder, gpu):
     exe = folder/'check.exe'
     subprocess.run(['cl', '/nologo', '/W4', '/WX', '/std:c++17', '/O2', '/MT', '/EHsc',
                     '/I'+str(ROOT/'src'), '/I'+str(ROOT/'build/base/driver/kmd'),
-                    '/I'+str(ROOT/'build/mesa-pro/mesa/include'), str(harness), 'advapi32.lib'],
+                    '/I'+str(ROOT/'build/mesa-pro/mesa/include'), str(harness), 'advapi32.lib','user32.lib'],
                    cwd=folder, check=True)
     loader = WORK/'panel/vulkan-1.dll'
     pin = bytes(int(x,16) for x in re.findall(r'0x([\da-f]{2})', (ROOT/'native/loader_hash.h').read_text()))
@@ -63,10 +63,10 @@ def test(folder, gpu):
     check(1,'is missing','verification failed')
     shutil.copyfile(loader,local)
     if gpu:
-        check(0,'Panel-only loader','GPU readback passed','Windows 126','Runtime for games',host=True)
+        check(0,'Panel-only loader','GPU readback passed','4 draws and presents / 230400 pixels verified','Windows 126','Runtime for games',host=True)
         shutil.copyfile(loader,path)
         local.write_bytes(b'wrong format')
-        check(0,'GPU readback passed',host=True)
+        check(0,'GPU readback passed','4 draws and presents / 230400 pixels verified',host=True)
     print('PASS Vulkan loader diagnostics, pin and search path')
 
 

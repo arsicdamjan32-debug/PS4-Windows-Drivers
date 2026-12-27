@@ -14,6 +14,7 @@
 #include <cstring>
 
 namespace {
+#include "VulkanDraw.h"
 // Keep the loader and its directory open without delete/write sharing while
 // verifying and loading it. Never search PATH, the working directory or games.
 struct ScopedLoaderFile {
@@ -260,7 +261,7 @@ struct VulkanProbe {
         // GPU and validate every word on the CPU, including non-coherent heaps.
         constexpr uint32_t bytes=4096, pattern=0x9a37de15;
         VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bc.size=bytes;
+        bc.size=VulkanDraw::bytes;
         bc.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         VkBuffer newBuffer{};
         CHECK(vkCreateBuffer(device,&bc,nullptr,&newBuffer));
@@ -322,7 +323,9 @@ struct VulkanProbe {
                 return 0;
             }
         }
-        swprintf_s(msg,512,L"Vulkan %u.%u.%u on %hs (%04X:%04X). Win32 support and 4 KiB GPU readback passed.",
+        VulkanDraw draw(instance,device,msg);
+        if(!draw.run(*this,gpu,family,queue,range))return 0;
+        swprintf_s(msg,512,L"Vulkan %u.%u.%u on %.110hs (%04X:%04X). 4 KiB GPU readback passed. 4 draws and presents / 230400 pixels verified.",
             VK_API_VERSION_MAJOR(props.apiVersion),VK_API_VERSION_MINOR(props.apiVersion),VK_API_VERSION_PATCH(props.apiVersion),
             props.deviceName,props.vendorID,props.deviceID);
         return 1;

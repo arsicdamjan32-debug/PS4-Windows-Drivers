@@ -49,7 +49,7 @@ partial class Dashboard {
         ActionButton(p,"Save report",796,4,164,Report);
         bootLabel=Caption(p,"",1,41,954,25,10,white);
         assist=Caption(p,"",1,65,954,22,9,muted);
-        string[] details={"Installed WGL / GLSL","GPU buffer readback","Draw + 12 presents","Draw + readback","CPU comparison","Bundled softpipe"};
+        string[] details={"Installed WGL / GLSL","Draw + 4 presents","Draw + 12 presents","Draw + readback","CPU comparison","Bundled softpipe"};
         for(int i=0;i<apiNames.Length;i++){
             int id=i;
             var line=Card(p,0,92+60*i,960,55);
@@ -91,7 +91,7 @@ partial class Dashboard {
     static bool ProbeSucceeded(int i,string value){
         if(i==0)return value.StartsWith("Pixel readback and swap calls passed",StringComparison.Ordinal) && value.Contains("PS4 ICD loaded True");
         if(!value.StartsWith("Passed    ",StringComparison.Ordinal))return false;
-        if(i==1)return value.Contains("GPU readback passed");
+        if(i==1)return value.Contains("GPU readback passed") && value.Contains("4 draws and presents / 230400 pixels verified");
         if(i==2)return value.Contains("D3D11 via DXVK + RADV") && value.Contains("1843200 pixels") && value.Contains("accepted 12 presents");
         if(i==3)return value.Contains("D3D12 via VKD3D + RADV") && value.Contains("230400 pixels verified");
         return i>=HardwareTests && i<apiNames.Length;

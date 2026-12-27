@@ -359,7 +359,8 @@ partial class Dashboard {
         check(!ProbeSucceeded(3,"Passed    Host D3D12 / 230400 pixels verified") && !ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV") &&
             ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV / 230400 pixels verified"),"Require D3D12 hardware modules and pixels");
         check(ProbeSucceeded(0,"Pixel readback and swap calls passed (GLSL)    OpenGL x64 / PS4 ICD loaded True") &&
-            ProbeSucceeded(1,"Passed    Panel-only loader in use. 4 KiB GPU readback passed."),"Allow the expected hardware GL and Vulkan probe results");
+            !ProbeSucceeded(1,"Passed    4 KiB GPU readback passed.") &&
+            ProbeSucceeded(1,"Passed    Panel-only loader in use. 4 KiB GPU readback passed. 4 draws and presents / 230400 pixels verified."),"Allow the expected hardware GL and Vulkan probe results");
         var unit=new Device{Id="9924",Service="ps4gpu",Version="1.1.0.6",Marker="MCFG",Bound=true,Healthy=true,Stage="8"};
         var sample=new Snapshot{Caps=7,Power=1,Pci=0x99241002};
         check(HardwareReady(unit,sample),"Live WDDM in D0 with matching PCI ID");
