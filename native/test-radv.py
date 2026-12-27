@@ -65,4 +65,17 @@ exercise('radv_wddm2_caps.c', 'test-radv.c', 'test-radv')
 # The GL checkout shares the caps harness but does not build Vulkan WSI.
 if '--wsi' in sys.argv:
     exercise('wsi_common_win32.cpp', 'test-radv.cpp', 'test-wsi', wsi=True)
-    standalone_icd()
+    if '--wow' not in sys.argv:
+        standalone_icd()
+
+if '--wow' in sys.argv:
+    # A 64-bit build host cannot map a 32-bit DLL via ctypes. Invoke a real
+    # 32-bit client so calling conventions and exports are checked as well.
+    tester = Path('../../test-umd32.exe').resolve()
+    if '--wsi' in sys.argv:
+        args = ['vulkan', 'src/amd/vulkan/vulkan_radeon.dll',
+                '../../../../PS4-Windows-Drivers/ps4gpu/amdgpu_wddm_radv_d3d1132.dll']
+    else:
+        args = ['gl', 'src/gallium/targets/wgl/ps4gpu_gl32.dll',
+                'src/gallium/targets/d3d10umd/bc250d3d_radeonsi32.dll']
+    sp.run([tester, *args], check=True, timeout=30)

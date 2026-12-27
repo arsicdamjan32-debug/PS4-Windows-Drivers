@@ -70,6 +70,17 @@ int main(int argc, char** argv)
     const bool overrideInterval = intervalLength == 1 && intervalText[0] == '0';
     CHECK(!interval(-1));
     CHECK(interval(9) && getInterval() == (overrideInterval ? 0 : 4));
+    HWND second = CreateWindowW(cls.lpszClassName, L"Splash", WS_POPUP, 0, 0, 31, 31, nullptr, nullptr, cls.hInstance, nullptr);
+    CHECK(second);
+    HDC dc2 = GetDC(second);
+    CHECK(dc2 && set(dc2, format, &pfd));
+    CHECK(wglMakeCurrent(dc2, ctx));
+    CHECK(getInterval() == (overrideInterval ? 0 : 1));
+    CHECK(interval(2) && getInterval() == (overrideInterval ? 0 : 2));
+    CHECK(wglMakeCurrent(dc, ctx) && getInterval() == (overrideInterval ? 0 : 4));
+    CHECK(ReleaseDC(second, dc2));
+    CHECK(DestroyWindow(second));
+    std::puts("PASS independent per-window swap intervals");
     GLuint program = createProgram();
     GLuint vs = createShader(0x8b31), fs = createShader(0x8b30);
     const char* vertex = "#version 110\nvoid main() { gl_Position = gl_Vertex; }";
@@ -83,6 +94,7 @@ int main(int argc, char** argv)
     link(program);
     use(program);
     CHECK(glGetError() == GL_NO_ERROR);
+    ULONGLONG start = GetTickCount64();
     for (int i = 0; i < 12; ++i) {
         if (i == 0 || i == 6) CHECK(interval(i == 0 ? 1 : 0));
         CHECK(getInterval() == (overrideInterval || i >= 6 ? 0 : 1));
@@ -96,6 +108,11 @@ int main(int argc, char** argv)
         glReadPixels(32, 31, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
         CHECK(glGetError() == GL_NO_ERROR && pixel[0] == 255 && pixel[1] == 0 && pixel[2] == 0);
         CHECK(swap(dc));
+    }
+    char limit[4];
+    if (GetEnvironmentVariableA("PS4_GL_FPS", limit, sizeof(limit)) == 2 && !std::strcmp(limit, "40")) {
+        CHECK(GetTickCount64() - start >= 245); // eleven 25 ms periods, allow timer granularity
+        std::puts("PASS 40 FPS cap with swap interval zero");
     }
     CHECK(wglMakeCurrent(nullptr, nullptr));
     CHECK(wglDeleteContext(ctx));

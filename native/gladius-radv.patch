@@ -26,36 +26,6 @@
        break;
     /* 2 SEs / 8 RBs */
     case CHIP_TAHITI:
---- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
-+++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
-@@ -11,6 +11,7 @@
- #include <stdio.h>
- #include <string.h>
- 
-+#include <stdlib.h>
- #include "radv_wddm2_caps.h"
- #include "radv_wddm2_bc250.h"
- #include "common/ac_gpu_info.h"
-@@ -114,6 +115,9 @@
-    info->mec_fw_version = bc250_rd32(blob, BC250_OFF_FW_MEC);
-    info->mec_fw_feature = bc250_rd32(blob, BC250_OFF_FW_MEC + 4);
- 
-+   if (dev->device_id == 0x9924 && (dev->num_shader_engines != 4 || dev->num_shader_arrays_per_engine != 1 ||
-+                                    dev->num_rb_pipes != 8 || dev->enabled_rb_pipes_mask != 0xff))
-+      return false;
-    if (!ac_identify_chip(info, dev)) {
-       fprintf(stderr, "radv-wddm2: ac_identify_chip refused the caps blob\n");
-       return false;
---- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
-+++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
-@@ -900,6 +900,7 @@
-        * name is not in that query. The Linux ICD reports AMD BC-250.
-        */
-       snprintf(ws->gpu_info.marketing_name, sizeof(ws->gpu_info.marketing_name), "%s",
-+               ws->gpu_info.pci_id == 0x9924 ? "AMD Gladius (PlayStation 4 Pro)" :
-                ws->gpu_info.family == CHIP_LIVERPOOL ? "AMD Liverpool (PlayStation 4)" : "AMD BC-250");
-    } else if (!NT_SUCCESS(status)) {
-       amdgpu_wddm_log("Can't query marketing name\n");
 --- a/src/amd/vulkan/radv_wsi.c
 +++ b/src/amd/vulkan/radv_wsi.c
 @@ -98,6 +98,13 @@
@@ -72,6 +42,198 @@
  
     VkResult result =
        wsi_device_init(&pdev->wsi_device, radv_physical_device_to_handle(pdev), radv_wsi_proc_addr, &instance->vk.alloc,
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
+@@ -11,6 +11,7 @@
+ #include <stdio.h>
+ #include <string.h>
+ 
++#include <stdlib.h>
+ #include "radv_wddm2_caps.h"
+ #include "radv_wddm2_bc250.h"
+ #include "common/ac_gpu_info.h"
+@@ -65,8 +66,9 @@
+     * 40-byte record. The fields below are copied from those kernel offsets.
+     */
+ 
+-   if (blob_size < RADV_WDDM2_CAPS_SIZE_V3 || bc250_rd32(blob, 0) != BC250_CAPS_MAGIC ||
+-       bc250_rd32(blob, 4) < 3 || bc250_rd32(blob, 8) < RADV_WDDM2_CAPS_SIZE_V3)
++   if (!blob || !info || !dev || !mem || !node_mask || blob_size < RADV_WDDM2_CAPS_SIZE_V3 ||
++       bc250_rd32(blob, 0) != BC250_CAPS_MAGIC || bc250_rd32(blob, 4) != 3 ||
++       bc250_rd32(blob, 8) != RADV_WDDM2_CAPS_SIZE_V3)
+       return false;
+ 
+    memcpy(dev, blob + BC250_OFF_DEVICE, sizeof(*dev));
+@@ -89,6 +91,12 @@
+     * COMPUTE IP only then (upstream amdgpu-wddm). */
+    info->has_bc250_compute_node = (bc250_rd32(blob, BC250_OFF_NODE_MASK) & (1u << BC250_NODE_COMPUTE)) != 0;
+    mask = bc250_rd32(blob, BC250_OFF_HW_IP_MASK);
++   /* LiverpoolUmdCaps in the pinned ps4gpu KMD publishes a single graphics
++    * node. The KMD owns SDMA. Never synthesize an unadvertised queue. */
++   if (mask != 7 || bc250_rd32(blob, BC250_OFF_NODE_MASK) != (1u << BC250_NODE_GFX) ||
++       bc250_rd32(blob, BC250_OFF_HW_IP) != 7 || bc250_rd32(blob, BC250_OFF_HW_IP + 24) != 1 ||
++       bc250_rd32(blob, BC250_OFF_HW_IP_INST) != 1)
++      return false;
+    for (i = 0; i < 10 && i < AMD_NUM_IP_TYPES; i++) {
+       struct drm_amdgpu_info_hw_ip ip;
+       uint32_t base;
+@@ -114,6 +122,44 @@
+    info->mec_fw_version = bc250_rd32(blob, BC250_OFF_FW_MEC);
+    info->mec_fw_feature = bc250_rd32(blob, BC250_OFF_FW_MEC + 4);
+ 
++   /* ps4gpu exports one array per engine. Reject a stale adapter blob
++    * before indexing CU masks or selecting model-specific raster state. */
++   const bool pro = dev->device_id == 0x9924;
++   const bool base = dev->device_id == 0x9920 || dev->device_id == 0x9922 || dev->device_id == 0x9923;
++   /* AMDGPU_FAMILY_KV and CapsAddrConfig, from liverpool_caps.c and
++    * liverpool_constants.c (including the four-engine Pro overlay). */
++   if ((!pro && !base) || dev->family != 125 ||
++       bc250_rd32(blob, BC250_OFF_GB_ADDR) != (pro ? 0x12012003u : 0x12011003u))
++      return false;
++   const unsigned engines = pro ? 4 : 2;
++   const unsigned rb_mask = pro ? 0xff : 0x0f;
++   if (dev->num_shader_engines != engines || dev->num_shader_arrays_per_engine != 1 ||
++       dev->num_rb_pipes != 2 * engines || !dev->enabled_rb_pipes_mask ||
++       (dev->enabled_rb_pipes_mask & ~rb_mask) || dev->num_tcc_blocks != 2 * engines ||
++       (pro && (dev->enabled_rb_pipes_mask != rb_mask || dev->cu_active_number != 36)) ||
++       !dev->cu_active_number || dev->cu_active_number > 10 * engines)
++      return false;
++   for (unsigned s = 0; s < 4; ++s) {
++      for (unsigned a = 0; a < 4; ++a) {
++         if (dev->cu_bitmap[s][a] != dev->cu_ao_bitmap[s][a] ||
++             ((s >= engines || a) && dev->cu_bitmap[s][a]))
++            return false;
++      }
++   }
++   unsigned active = 0, max_per_sh = 0;
++   for (unsigned s = 0; s < engines; ++s) {
++      unsigned bits = dev->cu_bitmap[s][0];
++      if (!bits || (bits & ~0x3ffu))
++         return false;
++      unsigned count = 0;
++      for (; bits; bits &= bits - 1) ++count;
++      if (pro && count != 9)
++         return false;
++      active += count;
++      max_per_sh = MAX2(max_per_sh, count);
++   }
++   if (active != dev->cu_active_number || max_per_sh != dev->num_cu_per_sh)
++      return false;
+    if (!ac_identify_chip(info, dev)) {
+       fprintf(stderr, "radv-wddm2: ac_identify_chip refused the caps blob\n");
+       return false;
+@@ -157,11 +203,7 @@
+    info->has_vm_always_valid = true;
+    info->has_timeline_syncobj = true;
+    info->spi_cu_en = ~0u;
+-   /* PS4 (Liverpool): PS4_CU_EN=<hex> is the compute unit mask of COMPUTE_STATIC_THREAD_MGMT and the SPI CU
+-    * enables, to try the mask the kernel driver reads from the fuses (0x3EF: ten CUs a shader engine, CU 4
+-    * inactive) against the all-ones default. */
+-   if (info->family == CHIP_LIVERPOOL && getenv("PS4_CU_EN"))
+-      info->spi_cu_en = (uint32_t)strtoul(getenv("PS4_CU_EN"), NULL, 16);
++   /* Fuse masks belong to the kernel. Ignore the upstream debug mask. */
+    info->pcie_gen = dev->pcie_gen;
+    info->pcie_num_lanes = dev->pcie_num_lanes;
+    info->max_gflops = (info->gfx_level >= GFX11 ? 256 : 128) * info->num_cu * info->max_gpu_freq_mhz / 1000;
+@@ -169,14 +211,8 @@
+    info->instr_prefetch_distance = !info->has_graphics && info->family >= CHIP_MI200 ? 16 :
+                                    info->gfx_level >= GFX10 ? 3 : 0;
+ 
+-   /* Queues a UMD may open (contract v3, ADR 0013): node 0 GFX always, node 2 one MEC compute
+-    * queue when bit 2 is set, node 1 (SDMA) never. Whatever hw_ip[] says, a queue family RADV
+-    * exposes must have a node behind it, so clamp the IP table to the node mask. */
+-   *node_mask = bc250_rd32(blob, BC250_OFF_NODE_MASK) | (1u << BC250_NODE_GFX);
+-   if (!(*node_mask & (1u << BC250_NODE_COMPUTE)))
+-      info->ip[AMD_IP_COMPUTE].num_queues = 0;
+-   else
+-      info->ip[AMD_IP_COMPUTE].num_queues = MIN2(info->ip[AMD_IP_COMPUTE].num_queues, 1);
++   *node_mask = 1u << BC250_NODE_GFX;
++   info->ip[AMD_IP_COMPUTE].num_queues = 0;
+    info->ip[AMD_IP_SDMA].num_queues = 0;
+ 
+    return true;
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
+@@ -900,7 +900,8 @@
+        * name is not in that query. The Linux ICD reports AMD BC-250.
+        */
+       snprintf(ws->gpu_info.marketing_name, sizeof(ws->gpu_info.marketing_name), "%s",
+-               ws->gpu_info.family == CHIP_LIVERPOOL ? "AMD Liverpool (PlayStation 4)" : "AMD BC-250");
++               ws->gpu_info.pci_id == 0x9924 ? "AMD Gladius (PlayStation 4 Pro)" :
++               ws->gpu_info.pci_id == 0x9923 ? "AMD Liverpool (PlayStation 4 Slim)" : "AMD Liverpool (PlayStation 4)");
+    } else if (!NT_SUCCESS(status)) {
+       amdgpu_wddm_log("Can't query marketing name\n");
+       result = VK_ERROR_INITIALIZATION_FAILED;
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -3593,10 +3593,15 @@
+    if (result != VK_SUCCESS)
+       return result;
+ 
+-   result = wsi->MapMemory(chain->device, image->memory,
+-                           0, VK_WHOLE_SIZE, 0, &image->cpu_map);
+-   if (result != VK_SUCCESS)
+-      return result;
++#ifdef _WIN32
++   if (!info->defer_map)
++#endif
++   {
++      result = wsi->MapMemory(chain->device, image->memory,
++                              0, VK_WHOLE_SIZE, 0, &image->cpu_map);
++      if (result != VK_SUCCESS)
++         return result;
++   }
+ 
+    image->num_planes = 1;
+    image->sizes[0] = reqs.size;
+@@ -3617,6 +3622,10 @@
+    if (result != VK_SUCCESS)
+       return result;
+ 
++#ifdef _WIN32
++   if (info->defer_map)
++      return VK_SUCCESS;
++#endif
+    result = chain->wsi->MapMemory(chain->device, image->blit.memory,
+                                   0, VK_WHOLE_SIZE, 0, &image->cpu_map);
+    if (result != VK_SUCCESS)
+@@ -3676,6 +3685,12 @@
+    }
+ 
+    info->alloc_shm = params->alloc_shm;
++#ifdef _WIN32
++   info->defer_map = params->defer_map && !params->alloc_shm;
++   info->bridge_only = info->defer_map && params->bridge_only;
++   if (info->bridge_only && chain->blit.type == WSI_SWAPCHAIN_BUFFER_BLIT)
++      info->select_blit_dst_memory_type = wsi_select_device_memory_type;
++#endif
+ 
+    return VK_SUCCESS;
+ }
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -59,6 +59,10 @@
+    struct wsi_base_image_params base;
+ 
+    uint8_t *(*alloc_shm)(struct wsi_image *image, unsigned size);
++#ifdef _WIN32
++   bool defer_map;    /* Win32 composition bridge may never need a CPU mapping. */
++   bool bridge_only;  /* No CPU transport, prefer a device-local blit target. */
++#endif
+ };
+ 
+ struct wsi_drm_image_params {
+@@ -125,6 +129,10 @@
+    wsi_memory_type_select_cb select_blit_dst_memory_type;
+ 
+    uint8_t *(*alloc_shm)(struct wsi_image *image, unsigned size);
++#ifdef _WIN32
++   bool defer_map;    /* Win32 composition bridge may never need a CPU mapping. */
++   bool bridge_only;  /* No CPU transport, prefer a device-local blit target. */
++#endif
+ 
+    VkResult (*create_mem)(const struct wsi_swapchain *chain,
+                           const struct wsi_image_info *info,
 --- a/src/vulkan/wsi/wsi_common_win32.cpp
 +++ b/src/vulkan/wsi/wsi_common_win32.cpp
 @@ -29,6 +29,7 @@
@@ -118,15 +280,76 @@
           fprintf(stderr, "wsi: [%llu] %s: %llu ms\n", t0 % 100000, what, ms);
     }
  };
-@@ -133,6 +143,7 @@
+@@ -133,6 +143,8 @@
     HWND wnd;
     VkFormat format;
     bool retired;
-+   uint64_t bridge_retry_ms; /* Zero until a bridge failure on this swapchain. */
++   bool bridge_only;
++   alignas(8) uint64_t bridge_retry_ms; /* Zero until a bridge failure on this swapchain. */
     ID3D12Fence              **d3d12_blit_fences;
     struct wsi_win32_image     images[0];
  };
-@@ -805,26 +816,37 @@
+@@ -437,6 +449,13 @@
+    return vk_outarray_status(&out);
+ }
+ 
++/* The PS4 WindowBridge worker calls Present(0,0). Let the application
++ * choose FIFO (paced once through DwmFlush) or IMMEDIATE (no added wait).
++ * DWM still controls final scanout. There is no mailbox emulation here. */
++static const VkPresentModeKHR present_modes_bridge[] = {
++   VK_PRESENT_MODE_FIFO_KHR,
++   VK_PRESENT_MODE_IMMEDIATE_KHR,
++};
+ static const VkPresentModeKHR present_modes_gdi[] = {
+    VK_PRESENT_MODE_FIFO_KHR,
+ };
+@@ -454,7 +473,10 @@
+ {
+    const VkPresentModeKHR *array;
+    size_t array_size;
+-   if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
++   if (wsi_device->win32.get_memory_va) {
++      array = present_modes_bridge;
++      array_size = ARRAY_SIZE(present_modes_bridge);
++   } else if (wsi_device->sw || !wsi_device->win32.get_d3d12_command_queue) {
+       array = present_modes_gdi;
+       array_size = ARRAY_SIZE(present_modes_gdi);
+    } else {
+@@ -556,6 +578,7 @@
+                                             out_handle);
+       if (hr != S_OK) {
+          win32_image->dxgi.blit_res->Release();
++         win32_image->dxgi.blit_res = NULL;
+          return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+       }
+    }
+@@ -572,7 +595,6 @@
+    ID3D12Resource *src = win32_image->dxgi.blit_res;
+    ID3D12Resource *dst = win32_image->dxgi.swapchain_res;
+    HRESULT hr;
+-   VkResult result;
+ 
+    d3d12_device = (ID3D12Device *)wsi_device->win32.get_d3d12_device(chain->base.device);
+    hr = d3d12_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
+@@ -585,6 +607,7 @@
+                                         IID_PPV_ARGS(&win32_image->dxgi.cmd_list));
+    if (FAILED(hr)) {
+       win32_image->dxgi.cmd_alloc->Release();
++      win32_image->dxgi.cmd_alloc = NULL;
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+ 
+@@ -615,7 +638,8 @@
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    cmd_list->ResourceBarrier(1, &barrier);
+ 
+-   cmd_list->Close();
++   if (FAILED(cmd_list->Close()))
++      return VK_ERROR_INITIALIZATION_FAILED;
+ 
+    return VK_SUCCESS;
+ }
+@@ -805,26 +829,37 @@
     chain->wnd = win32_surface->hwnd;
     image->chain = chain;
  
@@ -175,7 +398,79 @@
     return VK_SUCCESS;
  }
  
-@@ -1073,9 +1095,15 @@
+@@ -833,6 +868,9 @@
+                        const VkAllocationCallbacks *allocator,
+                        struct wsi_win32_image *image)
+ {
++   wsi_dxgi_destroy_blit_context(chain, image);
++   if (image->dxgi.blit_res)
++      image->dxgi.blit_res->Release();
+    if (image->dxgi.swapchain_res)
+       image->dxgi.swapchain_res->Release();
+ 
+@@ -885,39 +923,32 @@
+    return &chain->images[image_index].base;
+ }
+ 
+-static void
+-wsi_win32_set_image_idle(struct wsi_win32_swapchain *chain,
+-                         struct wsi_win32_image *image)
+-{
+-   if (!chain->dxgi)
+-      mtx_lock(&chain->acquire_mutex);
+-
+-   image->state = WSI_IMAGE_IDLE;
+-
+-   if (!chain->dxgi) {
+-      u_cnd_monotonic_broadcast(&chain->acquire_cond);
+-      mtx_unlock(&chain->acquire_mutex);
+-   }
+-}
+-
+ static VkResult
+ wsi_win32_release_images(struct wsi_swapchain *drv_chain,
+                          uint32_t count, const uint32_t *indices)
+ {
+-   struct wsi_win32_swapchain *chain =
+-      (struct wsi_win32_swapchain *)drv_chain;
+-
+-   if (chain->status == VK_ERROR_SURFACE_LOST_KHR)
+-      return chain->status;
+-
+-   for (uint32_t i = 0; i < count; i++) {
+-      uint32_t index = indices[i];
+-      assert(index < chain->base.image_count);
+-      assert(chain->images[index].state == WSI_IMAGE_DRAWING);
+-      wsi_win32_set_image_idle(chain, &chain->images[index]);
+-   }
+-
+-   return VK_SUCCESS;
++   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *)drv_chain;
++   /* Validate the whole request before publishing any image as available.
++    * A device-lost present may still own the linear address. */
++   mtx_lock(&chain->acquire_mutex);
++   VkResult result = chain->status;
++   if (result == VK_SUCCESS && ((count && !indices) || count > chain->base.image_count))
++      result = VK_ERROR_OUT_OF_DATE_KHR;
++   for (uint32_t i = 0; result == VK_SUCCESS && i < count; i++) {
++      uint32_t idx = indices[i];
++      if (idx >= chain->base.image_count || chain->images[idx].state != WSI_IMAGE_DRAWING)
++         result = VK_ERROR_OUT_OF_DATE_KHR;
++      for (uint32_t j = 0; j < i; ++j)
++         if (indices[j] == idx)
++            result = VK_ERROR_OUT_OF_DATE_KHR;
++   }
++   if (result == VK_SUCCESS && count) {
++      for (uint32_t i = 0; i < count; i++)
++         chain->images[indices[i]].state = WSI_IMAGE_IDLE;
++      u_cnd_monotonic_broadcast(&chain->acquire_cond);
++   }
++   mtx_unlock(&chain->acquire_mutex);
++   return result;
+ }
+ 
+ static bool
+@@ -1073,9 +1104,17 @@
   */
  static VkResult
  wsi_win32_complete_present(struct wsi_win32_swapchain *chain,
@@ -186,21 +481,23 @@
 +   /* Publish the image and status together so acquire cannot observe an idle
 +    * image with the previous success status after a failed presentation. */
     mtx_lock(&chain->acquire_mutex);
-+   if (chain->status == VK_ERROR_DEVICE_LOST)
-+      result = VK_ERROR_DEVICE_LOST;
++   if (chain->status == VK_ERROR_DEVICE_LOST ||
++       (result != VK_ERROR_DEVICE_LOST && (chain->status == VK_ERROR_SURFACE_LOST_KHR ||
++        (result == VK_SUCCESS && chain->status == VK_ERROR_OUT_OF_DATE_KHR))))
++      result = chain->status;
 +   if (released && result != VK_ERROR_DEVICE_LOST)
 +      released->state = WSI_IMAGE_IDLE;
     chain->status = result;
     if (result == VK_SUCCESS && present_id > chain->completed_present_id)
        chain->completed_present_id = present_id;
-@@ -1138,50 +1166,66 @@
+@@ -1138,50 +1177,66 @@
  typedef long (*wsi_win32_bridge_fn)(void *, unsigned long long, unsigned, unsigned, unsigned, unsigned, unsigned);
  
  static wsi_win32_bridge_fn
 +wsi_win32_find_bridge(void)
 +{
 +   const char *setting = getenv("PS4_WSI_BRIDGE");
-+   if (setting && setting[0] == '0')
++   if (setting && !strcmp(setting, "0"))
 +      return NULL;
 +
 +   /* Only use the sibling UMD from this driver package. A basename lookup
@@ -296,7 +593,7 @@
     switch (chain->format) {
     case VK_FORMAT_B8G8R8A8_UNORM:
     case VK_FORMAT_B8G8R8A8_SRGB:
-@@ -1192,87 +1236,46 @@
+@@ -1192,87 +1247,46 @@
        format = 1;
        break;
     default:
@@ -415,7 +712,7 @@
           for (unsigned x = 0; x < chain->extent.width; x++) {
              dptr[x * 4 + 0] = ptr[x * 4 + 2];
              dptr[x * 4 + 1] = ptr[x * 4 + 1];
-@@ -1280,11 +1283,20 @@
+@@ -1280,11 +1294,46 @@
              dptr[x * 4 + 3] = ptr[x * 4 + 3];
           }
        } else {
@@ -427,22 +724,59 @@
     }
 +}
 +
++/* CPU visibility is needed only if the bridge was unavailable. Map at
++ * most once, after the existing image-ready fence. The common image teardown
++ * checks cpu_map, so it never unmaps an image that used only the GPU path. */
++static VkResult
++wsi_win32_map_fallback(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
++{
++   if (chain->bridge_only)
++      return VK_ERROR_SURFACE_LOST_KHR;
++   if (image->base.cpu_map)
++      return VK_SUCCESS;
++   VkDeviceMemory memory = image->base.blit.buffer ? image->base.blit.memory : image->base.memory;
++   if (!memory || !chain->wsi->wsi->MapMemory)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   void *map = NULL;
++   VkResult result = chain->wsi->wsi->MapMemory(chain->base.device, memory, 0, VK_WHOLE_SIZE, 0, &map);
++   if (result != VK_SUCCESS)
++      return result;
++   if (!map)
++      return VK_ERROR_MEMORY_MAP_FAILED;
++   image->base.cpu_map = map;
++   return VK_SUCCESS;
++}
++
 +static VkResult
 +wsi_win32_present_gdi(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
 +{
-+   VkResult result = wsi_win32_ensure_dib(chain, image);
++   VkResult result = wsi_win32_map_fallback(chain, image);
++   if (result != VK_SUCCESS)
++      return result;
++   result = wsi_win32_ensure_dib(chain, image);
 +   if (result != VK_SUCCESS)
 +      return result;
 +   wsi_win32_copy_to_dib(chain, image);
  
     HDC window_dc = GetDC(chain->wnd);
     HDC memory_dc = window_dc ? CreateCompatibleDC(window_dc) : NULL;
-@@ -1302,11 +1314,53 @@
+@@ -1302,11 +1351,62 @@
        DeleteDC(memory_dc);
     if (window_dc)
        ReleaseDC(chain->wnd, window_dc);
 -   if (result == VK_SUCCESS && FAILED(DwmFlush()))
 +   return result;
++}
++
++static bool
++wsi_win32_linear_fits(const struct wsi_win32_swapchain *chain, const struct wsi_win32_image *image)
++{
++   const uint32_t pitch = image->base.row_pitches[0];
++   const uint64_t bytes = (uint64_t)chain->extent.width * 4;
++   if (!bytes || !chain->extent.height || bytes > pitch || (pitch & 3) || image->base.offsets[0])
++      return false;
++   const uint64_t end = (uint64_t)pitch * (chain->extent.height - 1) + bytes;
++   return end <= image->base.sizes[0] && end <= SIZE_MAX;
 +}
 +
 +static VkResult
@@ -453,7 +787,8 @@
 +{
 +   wsi_win32_timed timed("queue_present");
 +   struct wsi_win32_swapchain *chain = (struct wsi_win32_swapchain *) drv_chain;
-+   assert(image_index < chain->base.image_count);
++   if (image_index >= chain->base.image_count)
++      return VK_ERROR_OUT_OF_DATE_KHR;
 +   struct wsi_win32_image *image = &chain->images[image_index];
 +
 +   assert(image->state == WSI_IMAGE_DRAWING);
@@ -476,10 +811,7 @@
 +            (uint32_t)(rect.bottom - rect.top) != chain->extent.height)
 +      result = VK_ERROR_OUT_OF_DATE_KHR;
 +   if (result == VK_SUCCESS) {
-+      const size_t row_bytes = (size_t)chain->extent.width * 4;
-+      const uint64_t extent = (uint64_t)image->base.row_pitches[0] * (chain->extent.height - 1) + row_bytes;
-+      if (!image->base.cpu_map || !row_bytes || !chain->extent.height ||
-+          row_bytes > image->base.row_pitches[0] || extent > image->base.sizes[0]) {
++      if (!wsi_win32_linear_fits(chain, image)) {
 +         result = VK_ERROR_SURFACE_LOST_KHR;
 +      } else {
 +         result = chain->wsi->wsi->win32.get_memory_va ?
@@ -495,3 +827,81 @@
  }
  
  static VkResult
+@@ -1361,11 +1461,12 @@
+       desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
+ 
+    IDXGISwapChain1 *swapchain1;
+-   if (FAILED(factory->CreateSwapChainForComposition(queue, &desc, NULL, &swapchain1)) ||
+-       FAILED(swapchain1->QueryInterface(&chain->dxgi)))
++   if (FAILED(factory->CreateSwapChainForComposition(queue, &desc, NULL, &swapchain1)))
+       return VK_ERROR_INITIALIZATION_FAILED;
+-
++   HRESULT query_hr = swapchain1->QueryInterface(&chain->dxgi);
+    swapchain1->Release();
++   if (FAILED(query_hr))
++      return VK_ERROR_INITIALIZATION_FAILED;
+ 
+    if (!surface->target &&
+        FAILED(wsi->dxgi.dcomp->CreateTargetForHwnd(surface->base.hwnd, false, &surface->target)))
+@@ -1387,6 +1488,8 @@
+    chain->d3d12_blit_fences = (ID3D12Fence**)vk_zalloc(&chain->base.alloc,
+          create_info->minImageCount * sizeof(ID3D12Fence *),
+          8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!chain->d3d12_blit_fences)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
+    for (unsigned i = 0; i < create_info->minImageCount; i++) {
+       const VkSemaphoreTypeCreateInfo type_info = {
+          VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+@@ -1416,7 +1519,9 @@
+          chain->base.blit.semaphores[i],
+          VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT,
+       };
+-      wsi->wsi->GetSemaphoreWin32HandleKHR(device, &get_info, &handle);
++      result = wsi->wsi->GetSemaphoreWin32HandleKHR(device, &get_info, &handle);
++      if (result != VK_SUCCESS)
++         return result;
+       hr = d3d12_device->OpenSharedHandle(handle,
+                                           IID_PPV_ARGS(&chain->d3d12_blit_fences[i]));
+       CloseHandle(handle);
+@@ -1453,6 +1558,12 @@
+ 
+    const unsigned num_images = create_info->minImageCount;
+    struct wsi_win32_swapchain *chain;
++   if (!num_images)
++      return VK_ERROR_INITIALIZATION_FAILED;
++#if SIZE_MAX == UINT32_MAX
++   if (num_images > (SIZE_MAX - sizeof(*chain)) / sizeof(chain->images[0]))
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++#endif
+    size_t size = sizeof(*chain) + num_images * sizeof(chain->images[0]);
+ 
+    chain = (wsi_win32_swapchain *)vk_zalloc(allocator, size,
+@@ -1484,6 +1595,19 @@
+    struct wsi_cpu_image_params cpu_image_params = {
+       { WSI_IMAGE_TYPE_CPU },
+    };
++
++   if (wsi_device->win32.get_memory_va) {
++      const char *mode = getenv("PS4_WSI_BRIDGE");
++      cpu_image_params.defer_map = true;
++      cpu_image_params.bridge_only = mode && !strcmp(mode, "only");
++      chain->bridge_only = cpu_image_params.bridge_only;
++      if (chain->bridge_only && !wsi_win32_bridge()) {
++         u_cnd_monotonic_destroy(&chain->acquire_cond);
++         mtx_destroy(&chain->acquire_mutex);
++         vk_free(allocator, chain);
++         return VK_ERROR_INITIALIZATION_FAILED;
++      }
++   }
+ 
+    bool supports_dxgi = wsi->dxgi.factory &&
+                         wsi->dxgi.dcomp &&
+@@ -1535,7 +1659,7 @@
+    return VK_SUCCESS;
+ 
+ fail:
+-   if (surface->visual) {
++   if (surface->visual && surface->current_swapchain == chain) {
+       surface->visual->SetContent(NULL);
+       surface->current_swapchain = NULL;
+       wsi->dxgi.dcomp->Commit();

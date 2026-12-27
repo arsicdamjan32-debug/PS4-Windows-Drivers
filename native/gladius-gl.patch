@@ -1,3 +1,61 @@
+--- a/src/amd/common/ac_barrier.c
++++ b/src/amd/common/ac_barrier.c
+@@ -46,12 +46,16 @@
+    if (flags & AC_BARRIER_PIPELINESTAT_START) {
+       if (!is_mec) {
+          ac_cmdbuf_event_write(V_028A90_PIPELINESTAT_START);
++         if (gfx_level == GFX7) /* Liverpool (PS4) pipelinestat */
++            ac_cmdbuf_set_sh_reg(R_00B828_COMPUTE_PIPELINESTAT_ENABLE, S_00B828_PIPELINESTAT_ENABLE(1));
+       } else {
+          ac_cmdbuf_set_sh_reg(R_00B828_COMPUTE_PIPELINESTAT_ENABLE, S_00B828_PIPELINESTAT_ENABLE(1));
+       }
+    } else if (flags & AC_BARRIER_PIPELINESTAT_STOP) {
+       if (!is_mec) {
+          ac_cmdbuf_event_write(V_028A90_PIPELINESTAT_STOP);
++         if (gfx_level == GFX7) /* Liverpool (PS4) pipelinestat */
++            ac_cmdbuf_set_sh_reg(R_00B828_COMPUTE_PIPELINESTAT_ENABLE, S_00B828_PIPELINESTAT_ENABLE(0));
+       } else {
+          ac_cmdbuf_set_sh_reg(R_00B828_COMPUTE_PIPELINESTAT_ENABLE, S_00B828_PIPELINESTAT_ENABLE(0));
+       }
+--- a/src/amd/common/ac_cmdbuf_cp.c
++++ b/src/amd/common/ac_cmdbuf_cp.c
+@@ -277,6 +277,12 @@
+ ac_emit_cp_set_predication(struct ac_cmdbuf *cs, enum amd_gfx_level gfx_level,
+                            uint64_t va, uint32_t op)
+ {
++   /* Liverpool (PS4) predication: the CP microcode of retail consoles only implements the ZPASS
++    * (occlusion) operation; BOOL64/BOOL32/PRIMCOUNT make the PFP wait forever for occlusion results.
++    * Turn those into CLEAR: the draws run unconditionally, which is a valid result. */
++   if (gfx_level == GFX7 && ((op >> 16) & 0x7) >= 2)
++      op &= ~(0x7u << 16);
++
+    ac_cmdbuf_begin(cs);
+    if (gfx_level >= GFX9) {
+       ac_cmdbuf_emit(PKT3(PKT3_SET_PREDICATION, 2, 0));
+@@ -429,6 +435,23 @@
+       ac_cmdbuf_end();
+    } else {
+       const bool is_mec = gfx_level >= GFX7 && ip_type == AMD_IP_COMPUTE;
++
++      /* Liverpool (PS4): with any DEST_BASE enable bit in CP_COHER_CNTL, the ME of the retail CP
++       * microcode issues CS/PS/VS partial flushes inside SURFACE_SYNC and waits for each, which stalls
++       * the pipeline (and can deadlock against the PFP). Flush and invalidate the CB/DB caches with
++       * an event first, and send SURFACE_SYNC without the DEST_BASE bits: the same result on both
++       * kit and retail microcode. */
++      if (gfx_level == GFX7 && !is_mec && (gcr_cntl & 0x287fc3)) {
++         if (gcr_cntl & ((1u << 25) | (1u << 26))) { /* CB_ACTION_ENA | DB_ACTION_ENA */
++            ac_cmdbuf_begin(cs);
++            ac_cmdbuf_emit(PKT3(PKT3_EVENT_WRITE, 0, 0));
++            ac_cmdbuf_emit(0x16); /* CACHE_FLUSH_AND_INV_EVENT, EVENT_INDEX 0 */
++            ac_cmdbuf_end();
++         }
++         gcr_cntl &= ~0x287fc3u;
++         if (!(gcr_cntl & 0x7fffffff))
++            gcr_cntl |= 1u << 23; /* TC_ACTION_ENA: keep the packet meaningful */
++      }
+ 
+       /* This seems problematic with gfx7 (see #4764) */
+       if (gfx_level != GFX7)
 --- a/src/amd/common/ac_gpu_info.c
 +++ b/src/amd/common/ac_gpu_info.c
 @@ -692,10 +692,10 @@
@@ -24,16 +82,115 @@
     case CHIP_TAHITI:
 --- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
 +++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_caps.c
-@@ -111,6 +111,9 @@
+@@ -65,8 +65,9 @@
+     * 40-byte record. The fields below are copied from those kernel offsets.
+     */
+ 
+-   if (blob_size < RADV_WDDM2_CAPS_SIZE_V3 || bc250_rd32(blob, 0) != BC250_CAPS_MAGIC ||
+-       bc250_rd32(blob, 4) < 3 || bc250_rd32(blob, 8) < RADV_WDDM2_CAPS_SIZE_V3)
++   if (!blob || !info || !dev || !mem || !node_mask || blob_size < RADV_WDDM2_CAPS_SIZE_V3 ||
++       bc250_rd32(blob, 0) != BC250_CAPS_MAGIC || bc250_rd32(blob, 4) != 3 ||
++       bc250_rd32(blob, 8) != RADV_WDDM2_CAPS_SIZE_V3)
+       return false;
+ 
+    memcpy(dev, blob + BC250_OFF_DEVICE, sizeof(*dev));
+@@ -86,6 +87,12 @@
+    info->userq_ip_mask = 0;
+ 
+    mask = bc250_rd32(blob, BC250_OFF_HW_IP_MASK);
++   /* LiverpoolUmdCaps in the pinned ps4gpu KMD publishes a single graphics
++    * node. The KMD owns SDMA. Never synthesize an unadvertised queue. */
++   if (mask != 7 || bc250_rd32(blob, BC250_OFF_NODE_MASK) != (1u << BC250_NODE_GFX) ||
++       bc250_rd32(blob, BC250_OFF_HW_IP) != 7 || bc250_rd32(blob, BC250_OFF_HW_IP + 24) != 1 ||
++       bc250_rd32(blob, BC250_OFF_HW_IP_INST) != 1)
++      return false;
+    for (i = 0; i < 10 && i < AMD_NUM_IP_TYPES; i++) {
+       struct drm_amdgpu_info_hw_ip ip;
+       uint32_t base;
+@@ -111,6 +118,44 @@
     info->mec_fw_version = bc250_rd32(blob, BC250_OFF_FW_MEC);
     info->mec_fw_feature = bc250_rd32(blob, BC250_OFF_FW_MEC + 4);
  
-+   if (dev->device_id == 0x9924 && (dev->num_shader_engines != 4 || dev->num_shader_arrays_per_engine != 1 ||
-+                                    dev->num_rb_pipes != 8 || dev->enabled_rb_pipes_mask != 0xff))
++   /* ps4gpu exports one array per engine. Reject a stale adapter blob
++    * before indexing CU masks or selecting model-specific raster state. */
++   const bool pro = dev->device_id == 0x9924;
++   const bool base = dev->device_id == 0x9920 || dev->device_id == 0x9922 || dev->device_id == 0x9923;
++   /* AMDGPU_FAMILY_KV and CapsAddrConfig, from liverpool_caps.c and
++    * liverpool_constants.c (including the four-engine Pro overlay). */
++   if ((!pro && !base) || dev->family != 125 ||
++       bc250_rd32(blob, BC250_OFF_GB_ADDR) != (pro ? 0x12012003u : 0x12011003u))
++      return false;
++   const unsigned engines = pro ? 4 : 2;
++   const unsigned rb_mask = pro ? 0xff : 0x0f;
++   if (dev->num_shader_engines != engines || dev->num_shader_arrays_per_engine != 1 ||
++       dev->num_rb_pipes != 2 * engines || !dev->enabled_rb_pipes_mask ||
++       (dev->enabled_rb_pipes_mask & ~rb_mask) || dev->num_tcc_blocks != 2 * engines ||
++       (pro && (dev->enabled_rb_pipes_mask != rb_mask || dev->cu_active_number != 36)) ||
++       !dev->cu_active_number || dev->cu_active_number > 10 * engines)
++      return false;
++   for (unsigned s = 0; s < 4; ++s) {
++      for (unsigned a = 0; a < 4; ++a) {
++         if (dev->cu_bitmap[s][a] != dev->cu_ao_bitmap[s][a] ||
++             ((s >= engines || a) && dev->cu_bitmap[s][a]))
++            return false;
++      }
++   }
++   unsigned active = 0, max_per_sh = 0;
++   for (unsigned s = 0; s < engines; ++s) {
++      unsigned bits = dev->cu_bitmap[s][0];
++      if (!bits || (bits & ~0x3ffu))
++         return false;
++      unsigned count = 0;
++      for (; bits; bits &= bits - 1) ++count;
++      if (pro && count != 9)
++         return false;
++      active += count;
++      max_per_sh = MAX2(max_per_sh, count);
++   }
++   if (active != dev->cu_active_number || max_per_sh != dev->num_cu_per_sh)
 +      return false;
     if (!ac_identify_chip(info, dev)) {
        fprintf(stderr, "radv-wddm2: ac_identify_chip refused the caps blob\n");
        return false;
+@@ -154,23 +199,13 @@
+    info->has_vm_always_valid = true;
+    info->has_timeline_syncobj = true;
+    info->spi_cu_en = ~0u;
+-   /* PS4 (Liverpool): PS4_CU_EN=<hex> is the compute unit mask of COMPUTE_STATIC_THREAD_MGMT and the SPI CU
+-    * enables, to try the mask the kernel driver reads from the fuses (0x3EF: ten CUs a shader engine, CU 4
+-    * inactive) against the all-ones default. */
+-   if (info->family == CHIP_LIVERPOOL && getenv("PS4_CU_EN"))
+-      info->spi_cu_en = (uint32_t)strtoul(getenv("PS4_CU_EN"), NULL, 16);
++   /* Fuse masks belong to the kernel. Ignore the upstream debug mask. */
+    info->pcie_gen = dev->pcie_gen;
+    info->pcie_num_lanes = dev->pcie_num_lanes;
+    info->max_gflops = (info->gfx_level >= GFX11 ? 256 : 128) * info->num_cu * info->max_gpu_freq_mhz / 1000;
+ 
+-   /* Queues a UMD may open (contract v3, ADR 0013): node 0 GFX always, node 2 one MEC compute
+-    * queue when bit 2 is set, node 1 (SDMA) never. Whatever hw_ip[] says, a queue family RADV
+-    * exposes must have a node behind it, so clamp the IP table to the node mask. */
+-   *node_mask = bc250_rd32(blob, BC250_OFF_NODE_MASK) | (1u << BC250_NODE_GFX);
+-   if (!(*node_mask & (1u << BC250_NODE_COMPUTE)))
+-      info->ip[AMD_IP_COMPUTE].num_queues = 0;
+-   else
+-      info->ip[AMD_IP_COMPUTE].num_queues = MIN2(info->ip[AMD_IP_COMPUTE].num_queues, 1);
++   *node_mask = 1u << BC250_NODE_GFX;
++   info->ip[AMD_IP_COMPUTE].num_queues = 0;
+    info->ip[AMD_IP_SDMA].num_queues = 0;
+ 
+    return true;
+--- a/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
++++ b/src/gallium/drivers/radeonsi/gfx/si_gfx_screen.c
+@@ -874,8 +874,7 @@
+       (sscreen->info.family >= CHIP_POLARIS10) ||
+       (sscreen->info.gfx_level == GFX8 && sscreen->info.pfp_fw_version >= 121 &&
+        sscreen->info.me_fw_version >= 87) ||
+-      (sscreen->info.gfx_level == GFX7 && sscreen->info.pfp_fw_version >= 211 &&
+-       sscreen->info.me_fw_version >= 173) ||
++      /* Liverpool (PS4): no DRAW_INDIRECT_MULTI on GFX7, see ps4patch.py */
+       (sscreen->info.gfx_level == GFX6 && sscreen->info.pfp_fw_version >= 79 &&
+        sscreen->info.me_fw_version >= 142);
+ 
 --- a/src/gallium/frontends/d3d10umd/Device.cpp
 +++ b/src/gallium/frontends/d3d10umd/Device.cpp
 @@ -137,11 +137,18 @@
@@ -527,14 +684,52 @@
  };
 --- a/src/gallium/frontends/wgl/stw_ext_swapinterval.c
 +++ b/src/gallium/frontends/wgl/stw_ext_swapinterval.c
-@@ -49,7 +49,7 @@
+@@ -34,6 +34,8 @@
+ #include <GL/wglext.h>
+ #include "util/u_debug.h"
+ #include "stw_device.h"
++#include "stw_context.h"
++#include "stw_framebuffer.h"
+ 
+ 
+ /**
+@@ -48,8 +50,22 @@
+       SetLastError(ERROR_INVALID_DATA);
        return false;
     }
-    if (stw_dev && !os_get_option("WGL_SWAP_INTERVAL")) {
+-   if (stw_dev && !os_get_option("WGL_SWAP_INTERVAL")) {
 -      stw_dev->swap_interval = interval;
-+      stw_dev->swap_interval = interval > 4 ? 4 : interval;
++   struct stw_context *ctx = stw_dev ? stw_current_context() : NULL;
++   struct stw_framebuffer *fb = ctx ? ctx->current_framebuffer : NULL;
++   if (!fb) {
++      SetLastError(ERROR_INVALID_HANDLE);
++      return false;
++   }
++   /* WGL_EXT_swap_control stores the setting on the current drawable.
++    * A launcher changing its splash window must not uncap the game. */
++   if (!os_get_option("WGL_SWAP_INTERVAL")) {
++      stw_framebuffer_lock(fb);
++      const int value = interval > 4 ? 4 : interval;
++      if (value != fb->swap_interval) {
++         fb->swap_interval = value;
++         fb->prev_swap_time = 0;
++      }
++      stw_framebuffer_unlock(fb);
     }
     return true;
+ }
+@@ -58,5 +74,11 @@
+ WINGDIAPI int APIENTRY
+ wglGetSwapIntervalEXT(void)
+ {
+-   return stw_dev ? stw_dev->swap_interval : 0;
++   struct stw_context *ctx = stw_dev ? stw_current_context() : NULL;
++   struct stw_framebuffer *fb = ctx ? ctx->current_framebuffer : NULL;
++   if (!fb) return 0;
++   stw_framebuffer_lock(fb);
++   int interval = fb->swap_interval < 0 ? stw_dev->swap_interval : fb->swap_interval;
++   stw_framebuffer_unlock(fb);
++   return interval;
  }
 --- a/src/gallium/frontends/wgl/stw_framebuffer.c
 +++ b/src/gallium/frontends/wgl/stw_framebuffer.c
@@ -547,7 +742,26 @@
     DeleteCriticalSection(&fb->mutex);
  
     FREE( fb );
-@@ -701,38 +703,37 @@
+@@ -356,6 +358,18 @@
+ 
+    /* A -1 means defer to the global stw_dev->swap_interval */
+    fb->swap_interval = -1;
++   /* Parse once. Reject partial, signed and out-of-range frame limits. */
++   char cap[4];
++   DWORD digits = GetEnvironmentVariableA("PS4_GL_FPS", cap, sizeof(cap));
++   if (digits >= 2 && digits < sizeof(cap) && cap[0] != '0') {
++      unsigned fps = 0;
++      for (DWORD i = 0; i < digits; ++i) {
++         if (cap[i] < '0' || cap[i] > '9') { fps = 0; break; }
++         fps = fps * 10 + (cap[i] - '0');
++      }
++      if (fps >= 24 && fps <= 240)
++         fb->minimum_frame_us = (1000000 + fps - 1) / fps;
++   }
+ 
+    /*
+     * Windows can be sometimes have zero width and or height, but we ensure
+@@ -701,38 +715,39 @@
  }
  
  
@@ -589,7 +803,9 @@
 -
 -   fb->prev_swap_time = cur_time;
 +   const int64_t now = os_time_get_nano() / 1000;
-+   const int64_t period = 1000000LL * CLAMP(interval, 1, 4) / stw_dev->refresh_rate;
++   const int64_t refresh_us = 1000000LL * CLAMP(interval, 0, 4) / stw_dev->refresh_rate;
++   /* One deadline for both limits. Never add a second sleep to VSync. */
++   const int64_t period = MAX2(refresh_us, fb->minimum_frame_us);
 +   const int64_t deadline = fb->prev_swap_time + period;
 +   if (!fb->prev_swap_time || now >= deadline || now < fb->prev_swap_time) {
 +      fb->prev_swap_time = now;
@@ -614,12 +830,25 @@
  }
  
  BOOL
+@@ -763,8 +778,10 @@
+    }
+ 
+    int interval = fb->swap_interval == -1 ? stw_dev->swap_interval : fb->swap_interval;
+-   if (interval != 0 && !fb->winsys_framebuffer) {
++   if ((interval != 0 || fb->minimum_frame_us) && !fb->winsys_framebuffer) {
+       wait_swap_interval(fb, interval);
++   } else {
++      fb->prev_swap_time = 0;
+    }
+ 
+    return stw_st_swap_framebuffer_locked(ctx ? ctx->st : NULL, hdc, fb->drawable);
 --- a/src/gallium/frontends/wgl/stw_framebuffer.h
 +++ b/src/gallium/frontends/wgl/stw_framebuffer.h
-@@ -132,6 +132,7 @@
+@@ -132,6 +132,8 @@
     /* For WGL_EXT_swap_control */
     int swap_interval;
     int64_t prev_swap_time;
++   int64_t minimum_frame_us;
 +   HANDLE swap_timer;
  
  #ifdef _GAMING_XBOX
@@ -647,10 +876,19 @@
  #include "amdgpu/wddm/amdgpu_wddm_public.h"
  #include "util/u_inlines.h"
  #include "util/simple_mtx.h"
-@@ -87,34 +88,36 @@
- #define PS4_UMD_DLL "bc250d3d_radeonsi32.dll"
- #endif
+@@ -82,39 +83,43 @@
+                               unsigned pitch_bytes, unsigned format, unsigned sync_interval);
  
+ #ifdef _WIN64
+-#define PS4_UMD_DLL "bc250d3d_radeonsi.dll"
++#define PS4_UMD_DLL L"bc250d3d_radeonsi.dll"
+ #else
+-#define PS4_UMD_DLL "bc250d3d_radeonsi32.dll"
+-#endif
+-
++#define PS4_UMD_DLL L"bc250d3d_radeonsi32.dll"
++#endif
++
 +// Only use the matching driver-store bridge. Serialize first use and retain
 +// the module reference while the asynchronous presenter can call it.
  static wgl_bridge_fn
@@ -668,7 +906,7 @@
 -      char path[MAX_PATH + 32];
 +   simple_mtx_lock(&lock);
 +   if (!tried) {
-+      char path[MAX_PATH + sizeof(PS4_UMD_DLL)];
++      wchar_t path[MAX_PATH + ARRAY_SIZE(PS4_UMD_DLL)];
        HMODULE self = NULL;
 +      tried = true;
 +      if (debug_get_bool_option("PS4_GL_GDI", false)) {
@@ -680,15 +918,17 @@
 -          GetModuleFileNameA(self, path, MAX_PATH)) {
 -         char *slash = strrchr(path, '\\');
 +                             (LPCSTR)(void *)&radeonsi_wddm_bridge, &self)) {
-+         DWORD n = GetModuleFileNameA(self, path, MAX_PATH);
-+         char *slash = n && n < MAX_PATH ? strrchr(path, '\\') : NULL;
++         DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
++         wchar_t *slash = n && n < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
           if (slash) {
 -            strcpy(slash + 1, PS4_UMD_DLL);
 -            umd = LoadLibraryExA(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
 +            memcpy(slash + 1, PS4_UMD_DLL, sizeof(PS4_UMD_DLL));
-+            HMODULE umd = LoadLibraryExA(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-+            if (umd)
++            HMODULE umd = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
++            if (umd) {
 +               fn = (wgl_bridge_fn)(void *)GetProcAddress(umd, "WindowBridgePresentLinear");
++               if (!fn) FreeLibrary(umd);
++            }
           }
        }
     }
@@ -701,10 +941,36 @@
     return fn;
  }
  
-@@ -145,8 +148,53 @@
+@@ -126,12 +131,17 @@
+  * processor could not start the next frame while the GPU drew this one, so a frame cost the sum of the two instead
+  * of the larger. Minecraft ran at about 30 frames a second with the GPU 42 % busy and no core full.
+  *
+- * Now SwapBuffers copies the frame into one of two stage textures, submits, and hands texture and fence to the
+- * presenter thread, which waits for the fence and calls the bridge. Two frames may be on their way; a third waits
+- * for the oldest (the semaphore), so the application is never more than two frames ahead of the screen. A stage
+- * texture is reused only after its frame was presented, and a size change waits for both to be idle first: the
+- * bridge reads a stage by its GPU address, which must not go away under it. */
+-#define WDDM_STAGES 2
++ * The producer and consumer advance in the same order. Acquiring one idle
++ * token guarantees the oldest slot is safe to reuse, including on a resize.
++ * Leave every other stage pinned until the corresponding present finishes.
++ * Bound the cursors explicitly so depth three stays correct on wraparound. */
++#define WDDM_STAGES 3
++static unsigned
++wddm_queue_depth(void)
++{
++   const char *value = debug_get_option("PS4_GL_QUEUE", "");
++   return value[0] >= '1' && value[0] <= '3' && !value[1] ? value[0] - '0' : 2;
++}
+ struct wddm_frame {
+    struct pipe_resource *stage;
+    struct pipe_fence_handle *fence;
+@@ -144,9 +154,54 @@
+    wgl_bridge_fn bridge;
     struct pipe_resource *stage[WDDM_STAGES];
     struct wddm_frame queue[WDDM_STAGES];
-    unsigned produced, consumed;
+-   unsigned produced, consumed;
++   unsigned produced, consumed, depth;
 +   volatile LONG failed;
     HANDLE idle, work, thread;      /* idle: stage textures free to fill; work: frames queued */
  } wddm_presenter;
@@ -755,18 +1021,20 @@
  
  static DWORD WINAPI
  radeonsi_wddm_presenter(void *unused)
-@@ -157,13 +205,37 @@
+@@ -157,14 +212,38 @@
     for (;;) {
        struct wddm_frame *f;
  
 -      WaitForSingleObject(wddm_presenter.work, INFINITE);
-+      if (WaitForSingleObject(wddm_presenter.work, INFINITE) != WAIT_OBJECT_0) return 1;
-       f = &wddm_presenter.queue[wddm_presenter.consumed % WDDM_STAGES];
+-      f = &wddm_presenter.queue[wddm_presenter.consumed % WDDM_STAGES];
 -      if (f->fence) {
 -         wddm_presenter.screen->fence_finish(wddm_presenter.screen, NULL, f->fence, 2000ull * 1000 * 1000);
 -         wddm_presenter.screen->fence_reference(wddm_presenter.screen, &f->fence, NULL);
 -      }
 -      wddm_presenter.bridge(f->window, f->va, f->stage->width0, f->stage->height0, f->pitch, 0, 0);
+-      wddm_presenter.consumed++;
++      if (WaitForSingleObject(wddm_presenter.work, INFINITE) != WAIT_OBJECT_0) return 1;
++      f = &wddm_presenter.queue[wddm_presenter.consumed];
 +      // Never hand an unfinished texture to the D3D context or recycle it
 +      // after a failed wait. Leave outstanding resources owned until exit.
 +      if (!f->fence || !wddm_presenter.screen->fence_finish(wddm_presenter.screen, NULL, f->fence, 2000ull * 1000 * 1000)) {
@@ -796,10 +1064,17 @@
 +            }
 +         }
 +      }
-       wddm_presenter.consumed++;
++      if (++wddm_presenter.consumed == wddm_presenter.depth) wddm_presenter.consumed = 0;
        ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
     }
-@@ -181,10 +253,10 @@
+    return 0;
+@@ -176,25 +255,41 @@
+    static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
+    static struct pipe_context *own;
+    HWND window = WindowFromDC(hDC);
+-   wgl_bridge_fn bridge = radeonsi_wddm_bridge();
++   wgl_bridge_fn bridge;
+    struct pipe_fence_handle *fence = NULL;
     struct pipe_resource *stage;
     struct pipe_blit_info blit;
     struct wddm_frame *frame;
@@ -810,15 +1085,20 @@
 +   uint64_t va = 0;
 +   unsigned pitch = 0, slot;
 +
-+   if (!window || !res)
++   if (!window || !res || !res->width0 || !res->height0 || IsIconic(window))
        return;
     simple_mtx_lock(&lock);
     if (!wddm_presenter.thread) {
-@@ -192,9 +264,23 @@
-       wddm_presenter.bridge = bridge;
-       wddm_presenter.idle = CreateSemaphoreA(NULL, WDDM_STAGES, WDDM_STAGES, NULL);
-       wddm_presenter.work = CreateSemaphoreA(NULL, 0, WDDM_STAGES, NULL);
+       wddm_presenter.screen = screen;
+-      wddm_presenter.bridge = bridge;
+-      wddm_presenter.idle = CreateSemaphoreA(NULL, WDDM_STAGES, WDDM_STAGES, NULL);
+-      wddm_presenter.work = CreateSemaphoreA(NULL, 0, WDDM_STAGES, NULL);
 -      wddm_presenter.thread = CreateThread(NULL, 0, radeonsi_wddm_presenter, NULL, 0, NULL);
++      const unsigned depth = wddm_queue_depth();
++      wddm_presenter.depth = depth;
++      wddm_presenter.bridge = radeonsi_wddm_bridge();
++      wddm_presenter.idle = CreateSemaphoreA(NULL, depth, depth, NULL);
++      wddm_presenter.work = CreateSemaphoreA(NULL, 0, depth, NULL);
 +      // The worker persists for the process lifetime. Its code must remain mapped.
 +      HMODULE owner;
 +      if (wddm_presenter.idle && wddm_presenter.work &&
@@ -839,31 +1119,33 @@
        simple_mtx_unlock(&lock);
        return;
     }
-@@ -204,13 +290,22 @@
+@@ -203,17 +298,17 @@
+          own = screen->context_create(screen, NULL, 0);
        ctx = own;
     }
-    /* A stage texture to fill: at most WDDM_STAGES frames are outstanding. */
+-   /* A stage texture to fill: at most WDDM_STAGES frames are outstanding. */
 -   WaitForSingleObject(wddm_presenter.idle, INFINITE);
+-   slot = wddm_presenter.produced % WDDM_STAGES;
++   bridge = wddm_presenter.bridge;
 +   if (WaitForSingleObject(wddm_presenter.idle, 2500) != WAIT_OBJECT_0 ||
 +       InterlockedCompareExchange(&wddm_presenter.failed, 0, 0)) {
 +      simple_mtx_unlock(&lock);
 +      return;
 +   }
-    slot = wddm_presenter.produced % WDDM_STAGES;
++   slot = wddm_presenter.produced;
     stage = wddm_presenter.stage[slot];
     if (stage && (stage->width0 != res->width0 || stage->height0 != res->height0)) {
-       /* The size changed: every outstanding frame first (the other tokens), then the textures go. */
-       for (unsigned i = 1; i < WDDM_STAGES; i++)
+-      /* The size changed: every outstanding frame first (the other tokens), then the textures go. */
+-      for (unsigned i = 1; i < WDDM_STAGES; i++)
 -         WaitForSingleObject(wddm_presenter.idle, INFINITE);
-+         if (WaitForSingleObject(wddm_presenter.idle, 2500) != WAIT_OBJECT_0 ||
-+             InterlockedCompareExchange(&wddm_presenter.failed, 0, 0)) {
-+            ReleaseSemaphore(wddm_presenter.idle, i, NULL);
-+            simple_mtx_unlock(&lock);
-+            return;
-+         }
-       for (unsigned i = 0; i < WDDM_STAGES; i++)
-          pipe_resource_reference(&wddm_presenter.stage[i], NULL);
-       ReleaseSemaphore(wddm_presenter.idle, WDDM_STAGES - 1, NULL);
+-      for (unsigned i = 0; i < WDDM_STAGES; i++)
+-         pipe_resource_reference(&wddm_presenter.stage[i], NULL);
+-      ReleaseSemaphore(wddm_presenter.idle, WDDM_STAGES - 1, NULL);
++      /* No full queue drain or orphaned resources on resize. */
++      pipe_resource_reference(&wddm_presenter.stage[slot], NULL);
+       stage = NULL;
+    }
+    if (!stage) {
 @@ -229,10 +324,12 @@
        templ.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_LINEAR;
        stage = wddm_presenter.stage[slot] = screen->resource_create(screen, &templ);
@@ -879,6 +1161,15 @@
        u_box_2d(0, 0, res->width0, res->height0, &blit.src.box);
        blit.dst.resource = stage;
        blit.dst.format = stage->format;
+@@ -249,7 +346,7 @@
+       frame->window = window;
+       frame->va = va;
+       frame->pitch = pitch;
+-      wddm_presenter.produced++;
++      if (++wddm_presenter.produced == wddm_presenter.depth) wddm_presenter.produced = 0;
+       ReleaseSemaphore(wddm_presenter.work, 1, NULL);
+    } else {
+       ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
 @@ -312,7 +409,12 @@
     UNUSED bool sw_only = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
  
@@ -893,7 +1184,20 @@
        struct amdgpu_wddm_adapter adapter = {0};       /* LUID 0: the first adapter of this driver */
        struct pipe_screen_config config = {0};
        struct pipe_screen *screen = radeonsi_screen_create_wddm(&adapter, &config);
-@@ -330,7 +432,7 @@
+@@ -325,12 +427,20 @@
+    }
+ #endif
+ 
++#ifdef GALLIUM_RADEONSI_WDDM
++   /* A hardware-only game profile must fail clearly on a missing ICD.
++    * The private recovery pair stays intentionally software-only. */
++   if (!sw_only && debug_get_bool_option("PS4_GL_REQUIRE_GPU", false)) {
++      OutputDebugStringA("PS4 OpenGL: hardware renderer unavailable. Check the active WDDM stage.\n");
++      return NULL;
++   }
++#endif
+    winsys = gdi_create_sw_winsys(gdi_sw_acquire_hdc_by_value, gdi_sw_release_hdc_by_value);
+    if (!winsys)
        return NULL;
  
     const char *const drivers[] = {
@@ -908,18 +1212,19 @@
        fprintf(stderr, "amdgpu-wddm: caps blob refused\n");
        goto fail;
     }
-+   /* Only for the Pro WDDM package. */
-+   if (ws->info.pci_id != 0x9924 || ws->info.gfx_level != GFX7 || ws->info.num_cu != 36)
++   /* The WDDM caps decoder above verifies the physical PS4 model and CU bitmap. */
++   if (ws->info.family != CHIP_LIVERPOOL || ws->info.gfx_level != GFX7)
 +      goto fail;
     /* GTT: the caps blob's GTT word is 0 on this KMD by design (wddm.c VramPatchCaps: "the winsys
      * must use GETSEGMENTSIZE's SharedSystemMemorySize"), as RADV's fill_gpu_info does. Liverpool is
      * an APU, so ac_fill_memory_info took max_heap_size_kb from that 0 too. */
-@@ -201,7 +204,7 @@
+@@ -201,7 +204,8 @@
     ws->info.valid_luid = true;
     memcpy(ws->info.luid, &ws->luid, sizeof(ws->info.luid));
     snprintf(ws->info.marketing_name, sizeof(ws->info.marketing_name), "%s",
 -            ws->info.family == CHIP_LIVERPOOL ? "AMD Radeon (PS4 Liverpool)" : "AMD BC-250");
-+            "AMD Gladius (PlayStation 4 Pro)");
++            ws->info.pci_id == 0x9924 ? "AMD Gladius (PlayStation 4 Pro)" :
++            ws->info.pci_id == 0x9923 ? "AMD Liverpool (PlayStation 4 Slim)" : "AMD Liverpool (PlayStation 4)");
  
     ws->va_top = ws->info.gfx_level >= GFX9 ? AMDGPU_WDDM_GFX9_VM_TOP : AMDGPU_WDDM_GFX6_VM_TOP;
  

@@ -56,4 +56,7 @@ with tempfile.TemporaryDirectory(dir=Path.cwd()) as temp:
             env["WGL_SWAP_INTERVAL"] = "0"
         else:
             env.pop("WGL_SWAP_INTERVAL", None)
+        # A strict GPU profile cannot turn the explicit recovery pair back into a GPU ICD.
+        env["PS4_GL_REQUIRE_GPU"] = "1"
+        env["PS4_GL_FPS"] = "40" if mode == "direct" else "9x"
         subprocess.run([str(Path(temp) / "test-gl.exe"), mode], cwd=temp, check=True, timeout=20, env=env)

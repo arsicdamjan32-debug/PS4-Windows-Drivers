@@ -5,6 +5,49 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"WSI check failed at line %d: %s\n",__LINE__,#expr); return 1; } } while (0)
 
+static unsigned maps;
+static unsigned char mapped[32];
+static VKAPI_ATTR VkResult VKAPI_CALL map_fake(VkDevice, VkDeviceMemory memory, VkDeviceSize offset,
+                                              VkDeviceSize size, VkMemoryMapFlags flags, void **data)
+{
+   ++maps;
+   if (memory != (VkDeviceMemory)(uintptr_t)0x2000 || offset || size != VK_WHOLE_SIZE || flags)
+      return VK_ERROR_MEMORY_MAP_FAILED;
+   *data = mapped;
+   return VK_SUCCESS;
+}
+
+static int release_test()
+{
+   auto *chain = (wsi_win32_swapchain *)calloc(1, sizeof(wsi_win32_swapchain) + 3 * sizeof(wsi_win32_image));
+   CHECK(chain);
+   chain->base.image_count = 3;
+   CHECK(mtx_init(&chain->acquire_mutex, mtx_plain) == thrd_success);
+   CHECK(u_cnd_monotonic_init(&chain->acquire_cond) == thrd_success);
+   const uint32_t valid[] = {0,1,2}, bad[] = {0,3}, dupe[] = {1,1};
+   uint32_t index = 0;
+   VkAcquireNextImageInfoKHR acq{};
+   for (unsigned n = 0; n < 10000; n++) {
+      for (unsigned i = 0; i < 3; i++) {
+         CHECK(wsi_win32_acquire_idle_cpu_image(chain, &acq, &index) == VK_SUCCESS);
+         CHECK(index == i);
+      }
+      CHECK(wsi_win32_acquire_idle_cpu_image(chain, &acq, &index) == VK_NOT_READY);
+      CHECK(wsi_win32_release_images(&chain->base, 2, bad) == VK_ERROR_OUT_OF_DATE_KHR);
+      CHECK(wsi_win32_release_images(&chain->base, 2, dupe) == VK_ERROR_OUT_OF_DATE_KHR);
+      CHECK(wsi_win32_release_images(&chain->base, 3, valid) == VK_SUCCESS);
+   }
+   CHECK(wsi_win32_acquire_idle_cpu_image(chain, &acq, &index) == VK_SUCCESS);
+   CHECK(wsi_win32_complete_present(chain,1,VK_ERROR_DEVICE_LOST,&chain->images[index]) == VK_ERROR_DEVICE_LOST);
+   CHECK(wsi_win32_release_images(&chain->base, 1, &index) == VK_ERROR_DEVICE_LOST);
+   CHECK(chain->images[index].state == WSI_IMAGE_DRAWING);
+   CHECK(wsi_win32_acquire_idle_cpu_image(chain, &acq, &index) == VK_ERROR_DEVICE_LOST);
+   u_cnd_monotonic_destroy(&chain->acquire_cond);
+   mtx_destroy(&chain->acquire_mutex);
+   free(chain);
+   return 0;
+}
+
 static unsigned calls;
 static long result;
 static uint64_t address;
@@ -21,7 +64,9 @@ static long bridge(void *, unsigned long long va, unsigned, unsigned, unsigned, 
 
 int main()
 {
+   CHECK(!release_test());
    wsi_device dev{};
+   dev.MapMemory = map_fake;
    dev.win32.get_memory_va = [](VkDevice, VkDeviceMemory mem) { return (uint64_t)(uintptr_t)mem; };
    wsi_win32 wsi{};
    wsi.wsi = &dev;
@@ -34,6 +79,24 @@ int main()
    image.base.row_pitches[0] = 12;
    image.base.memory = (VkDeviceMemory)(uintptr_t)0x1000;
    image.base.blit.memory = (VkDeviceMemory)(uintptr_t)0x2000;
+   uint32_t count = 0;
+   VkPresentModeKHR modes[2]{};
+   CHECK(wsi_win32_surface_get_present_modes(nullptr,&dev,&count,nullptr) == VK_SUCCESS && count == 2);
+   count = 1;
+   CHECK(wsi_win32_surface_get_present_modes(nullptr,&dev,&count,modes) == VK_INCOMPLETE && count == 1);
+   count = 2;
+   CHECK(wsi_win32_surface_get_present_modes(nullptr,&dev,&count,modes) == VK_SUCCESS);
+   CHECK(modes[0] == VK_PRESENT_MODE_FIFO_KHR && modes[1] == VK_PRESENT_MODE_IMMEDIATE_KHR);
+   image.base.sizes[0] = 19;
+   CHECK(!wsi_win32_linear_fits(&a,&image));
+   image.base.sizes[0] = 20;
+   CHECK(wsi_win32_linear_fits(&a,&image));
+   a.extent.width = 0x40000001;
+   CHECK(!wsi_win32_linear_fits(&a,&image));
+   a.extent.width = 2;
+   image.base.offsets[0] = 1;
+   CHECK(!wsi_win32_linear_fits(&a,&image));
+   image.base.offsets[0] = 0;
    result = E_FAIL;
    CHECK(wsi_win32_present_by_bridge(&a,&image,bridge) == VK_NOT_READY);
    CHECK(calls == 1 && a.bridge_retry_ms && !b.bridge_retry_ms && address == 0x2000 && !seen_format);
@@ -61,6 +124,16 @@ int main()
    CHECK(!a.completed_present_id && image.state != WSI_IMAGE_IDLE);
    u_cnd_monotonic_destroy(&a.acquire_cond);
    mtx_destroy(&a.acquire_mutex);
+   CHECK(!maps && !image.base.cpu_map);
+   b.bridge_only = true;
+   CHECK(wsi_win32_map_fallback(&b,&image) == VK_ERROR_SURFACE_LOST_KHR && !maps);
+   b.bridge_only = false;
+   CHECK(wsi_win32_map_fallback(&b,&image) == VK_ERROR_MEMORY_MAP_FAILED && maps == 1 && !image.base.cpu_map);
+   image.base.blit.buffer = (VkBuffer)(uintptr_t)1;
+   image.base.blit.memory = (VkDeviceMemory)(uintptr_t)0x2000;
+   CHECK(wsi_win32_map_fallback(&b,&image) == VK_SUCCESS && maps == 2 && image.base.cpu_map == mapped);
+   CHECK(wsi_win32_map_fallback(&b,&image) == VK_SUCCESS && maps == 2);
+   puts("PASS 30,000 acquisitions, atomic release, device loss, FIFO/Immediate, lazy mapping and strict GPU transport");
    CHECK(!image.sw.bmp && wsi_win32_ensure_dib(&a,&image) == VK_SUCCESS);
    HBITMAP bitmap = image.sw.bmp;
    CHECK(bitmap && wsi_win32_ensure_dib(&a,&image) == VK_SUCCESS && bitmap == image.sw.bmp);
