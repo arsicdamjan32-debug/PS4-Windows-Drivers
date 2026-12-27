@@ -11,7 +11,7 @@ copy=family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250Pr
 gmc=(b/'family/source/liverpool_gmc.c').read_text().split('NTSTATUS LvpGmcVerify(')[1]
 assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpUcodeLoad(Hw)')<gmc.index('LvpDirtyStartReset(Hw)')
 wddm=(b/'family/source/wddm.c').read_text()
-color=wddm[wddm.index('static void WddmCopyColorRow('):wddm.index('static int WddmPresentTranslate(')]
+color=wddm[wddm.index('static BOOLEAN Ps4FullRow('):wddm.index('static int WddmPresentTranslate(')]
 program=r'''
 #include <assert.h>
 #include <string.h>
@@ -50,6 +50,9 @@ int main(void){
         }
         copies=0; Ps4CopyPixels(b,a,7680,1);assert(!copies && !memcmp(a,b,7680));
         copies=0;Ps4CopyPixels(b+4,a+4,7620,1);assert(!copies && !memcmp(a+4,b+4,7620));
+        copies=0;Ps4CopyPixels(b+4,a,7620,1);assert(!copies && !memcmp(a,b+4,7620));
+        copies=0;Ps4CopyPixels(b+4,a+4,60,1);assert(!copies && !memcmp(a+4,b+4,60));
+        copies=0;Ps4CopyPixels(b,a,124,1);assert(!copies && !memcmp(a,b,124));
         puts("PASS WC, odd-pixel aligned body, unaligned and fallback rows including tail canaries");
         copies=0;assert(WddmCopyScanoutRows(b,8192,256,a,8192,256,64,32));
         assert(copies==1 && !memcmp(a,b,8192));
@@ -66,13 +69,21 @@ int main(void){
     {
         unsigned char a[300],b[300],ref[300];
         for(int i=0;i<300;i++)a[i]=(unsigned char)(i*31);
-        for(int swap=0;swap<2;swap++)for(int s=0;s<4;s++)for(int d=0;d<4;d++){
+        for(int swap=0;swap<2;swap++)for(int s=0;s<8;s++)for(int d=0;d<8;d++)
+        for(int n=0;n<=260;n++){
             memset(b,0xaa,sizeof(b));memset(ref,0xaa,sizeof(ref));
-            for(int i=0;i<256;i++)ref[d+i]=a[s+(swap && !(i&1)?(i^2):i)];
-            WddmCopyColorRow(b+d,a+s,256,swap);assert(!memcmp(b,ref,sizeof(b)));
+            for(int i=0;i<(swap?(n&~3):n);i++)ref[d+i]=a[s+(swap && !(i&1)?(i^2):i)];
+            WddmCopyColorRow(b+d,a+s,n,swap);assert(!memcmp(b,ref,sizeof(b)));
         }
         puts("PASS WDDM pixel channel order and row guards");
     }
+    assert(Ps4FullRow(0,1920,0,1920,1920,1920,7680));
+    assert(!Ps4FullRow(400,416,0,1920,1920,1920,7680));
+    assert(!Ps4FullRow(0,1920,4,1920,1920,1920,7680));
+    assert(!Ps4FullRow(0,1920,0,1920,1920,1920,7684));
+    assert(!Ps4FullRow(0,1920,0,1920,1920,1919,7680));
+    assert(!Ps4FullRow(0,-1,0,1920,1920,1920,7680));
+    puts("PASS isolated partial or clipped rows and padding excluded from bulk-copy optimization");
     assert(Ps4FullTiming(1920,1080,2200,1125));
     assert(!Ps4FullTiming(1920,1080,2199,1125) && !Ps4FullTiming(1920,1080,2200,1126));
     assert(!Ps4FullTiming(1280,1080,2200,1125) && !Ps4FullTiming(1920,720,2200,1125));
@@ -198,22 +209,56 @@ sequence=(b/'family/source/liverpool_hw.c').read_text()
 pro_sequence=(b/'pro3d/source/liverpool_hw.c').read_text()
 frame=(b/'family/source/liverpool_wddm.c').read_text()
 assert frame==(b/'pro3d/source/liverpool_wddm.c').read_text()
+# Run the generated fence wait against a range of host timer resolutions.
+start=frame.index('        const ULONGLONG submitted = KeQueryInterruptTime();',frame.index('static BOOLEAN LvpFrameCopyBatch('))
+end=frame.index('        if (hw->WbData[LVP_WB_SDMA1_FENCE] == seq)',start)
+wait=r'''
+#define LVP_WB_SDMA1_FENCE 0
+static ULONG testWait(ULONG quantum,ULONG done,BOOLEAN stopped){
+    struct {ULONG WbData[1];} wb={{0}},*hw=&wb;
+    struct {long long QuadPart;} tick;
+    ULONG waited=0,seq=1;
+    ULONGLONG clock=0;
+#define KeQueryInterruptTime() (stopped?0ull:clock*10ull)
+#define KeStallExecutionProcessor(us) do {clock+=(us);if(clock>=done)wb.WbData[0]=seq;} while(0)
+#define KeDelayExecutionThread(m,f,t) do {assert((t)->QuadPart==-2500);KeStallExecutionProcessor(quantum);} while(0)
+'''+''.join(line for line in frame.splitlines(True) if line.startswith(('#define LVP_FRAME_COPY_POLL_US','#define LVP_FRAME_COPY_SPIN_US')))+frame[start:end]+r'''
+    return waited;
+}
+int main(void){
+    assert(testWait(15625,42,0)==50);
+    assert(testWait(15625,12000,0)==23625);
+    assert(testWait(15625,0xffffffffu,0)==211125);
+    assert(testWait(250,0xffffffffu,0)==200000);
+    assert(testWait(1000,0xffffffffu,1)==200000);
+    puts("PASS SDMA fence fast completion, late fence, 15.625 ms tick, 250 us and stalled-clock timeout");
+'''
+program=program.replace('int main(void){',wait)
 init='ExInitializeFastMutex(&g_FrameCopyMutex);'
 assert frame.count(init)==1 and 'g_FrameCopyMutexReady' not in frame
 assert frame.index('NTSTATUS LiverpoolGpuStartup(')<frame.index(init)<frame.index('hw->PagingStarted = TRUE;')
 assert wddm.index('status=GpuStartupInitialize(Device,startup);')<wddm.index('InterlockedExchangePointer(&Device->Wddm,wddm);')
-(b/'frame-copy.inc').write_text(frame[frame.index('BOOLEAN LiverpoolFrameCopy('):frame.index('// The frame copies since')])
+reset='InterlockedExchange(&g_FrameCopyClosed, 0);'
+assert frame.count(reset)==1 and frame.index('status = GfxLiverpoolStart(')<frame.index(init)<frame.index(reset)<frame.index('hw->PagingStarted = TRUE;')
+assert 'return status;' in frame[frame.index('status = GfxLiverpoolStart('):frame.index(init)]
+assert '(count > 1 || Ps4FullRow(rects[0].left' in wddm and 'if (mirrorPost &&' in wddm
+(b/'frame-copy.inc').write_text(frame[frame.index('static BOOLEAN Ps4CopyRange('):frame.index('// The frame copies since')])
+(b/'frame-reset.inc').write_text(frame[frame.index(init):frame.index('    // Node 0:',frame.index(init))])
 def extract(signature):
     pos=sequence.index(signature)
     return sequence[pos:sequence.index(chr(10)+'}',pos)+2]+chr(10)
 (b/'engine-sequence.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
     extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
 sequence=pro_sequence
-(b/'engine-pro.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
+activation=(b/'pro3d/tree/driver/kmd/state_kernel.c').read_text()
+factory=activation[activation.index('BOOLEAN Ps4FactoryPending('):activation.index('NTSTATUS DriverStateRawNumber(')]
+(b/'engine-pro.inc').write_text(factory+extract('static NTSTATUS g_QueueStatus;')+
     extract('BOOLEAN LiverpoolEntryFullTable(')+extract('static ULONG FullTableFollow(')+
-    extract('void Ps4CancelQueue(')+extract('void Ps4FinishQueue(')+extract('void Ps4ConfirmQueue(')+extract('void LiverpoolStageRun('))
+    extract('static BOOLEAN Ps4ConsumeFactoryStart(')+extract('void Ps4CancelQueue(')+extract('void Ps4FinishQueue(')+extract('void Ps4ConfirmQueue(')+extract('void LiverpoolStageRun('))
 assert 'FullTableFollow(requested, arm)' not in extract('void LiverpoolStagePrepare(').split('g_PendingArm = arm;')[0]
 probe=(b/'pro3d/source/liverpool.c').read_text()
+assert probe.index('DriverStateActivateDevice(')<probe.index('LiverpoolStagePrepare(')<probe.index('GuardCheckAndCountStart(')
+assert extract('void LiverpoolStagePrepare(').index('Ps4ConsumeFactoryStart(')<extract('void LiverpoolStagePrepare(').index('g_PendingArm = arm;')
 assert probe.index('GuardConfirmStartDurable();') < probe.index('Ps4ConfirmQueue(Device, confirmed);') < probe.index('Ps4RecordStart(Device, NT_SUCCESS(confirmed)')
 assert 'FullTableFollow(' not in extract('void Ps4FinishQueue(')
 assert probe.index('probeStatus = LiverpoolProbe(')<probe.index('Ps4FinishQueue(Device,')<probe.index('LiverpoolStageRun(Device,')

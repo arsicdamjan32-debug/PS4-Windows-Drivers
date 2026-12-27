@@ -9,11 +9,11 @@ static __inline void Ps4CopyPixels(UCHAR *dst, const UCHAR *src, SIZE_T bytes, i
     // Odd x offsets on a 32-bpp desktop move both row pointers four bytes
     // off the 64-bit boundary. Copy the leading pixel once, then use the
     // aligned WC path. Never assume an unaligned source is safe to widen.
-    if (wc && bytes >= 132 && ((SIZE_T)dst & 7u)==4 && ((SIZE_T)src & 7u)==4) {
+    if (wc && bytes >= 68 && ((SIZE_T)dst & 7u)==4 && ((SIZE_T)src & 7u)==4) {
         *(volatile ULONG*)dst=*(const ULONG*)src;
         dst+=4; src+=4; bytes-=4;
     }
-    if (wc && bytes >= 128 && !(((SIZE_T)dst | (SIZE_T)src) & 7u)) {
+    if (wc && bytes >= 64 && !(((SIZE_T)dst | (SIZE_T)src) & 7u)) {
         volatile ULONGLONG *out = (volatile ULONGLONG *)dst;
         const ULONGLONG *in = (const ULONGLONG *)src;
         do {
@@ -24,6 +24,15 @@ static __inline void Ps4CopyPixels(UCHAR *dst, const UCHAR *src, SIZE_T bytes, i
         if (!bytes) return;
         dst=(UCHAR *)out;
         src=(const UCHAR *)in;
+    }
+    // Short dirty rows, tails and rows with different 64-bit phases still
+    // have whole, aligned pixels. Avoid the byte-copy CRT on WC mappings.
+    if (wc && !(((SIZE_T)dst | (SIZE_T)src) & 3u)) {
+        while (bytes >= 4) {
+            *(volatile ULONG*)dst=*(const ULONG*)src;
+            dst+=4; src+=4; bytes-=4;
+        }
+        if (!bytes) return;
     }
     RtlCopyMemory(dst,src,bytes);
 }

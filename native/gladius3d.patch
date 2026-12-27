@@ -1,3 +1,22 @@
+--- a/driver/kmd/state_kernel.c
++++ b/driver/kmd/state_kernel.c
+@@ -626,6 +626,16 @@
+ }
+ // liverpool_hw.c: a REG_DWORD of the active generation's Data key that is not a catalog value, read only. Works from
+ // DriverEntry on (after DriverStateInit), which is where the choice of the DDI table needs it.
++BOOLEAN Ps4FactoryPending(void)
++{
++    BOOLEAN fresh;
++    if (!Acquire()) return FALSE;
++    fresh = FactoryPrepared && Candidate && !HasActive && !Data &&
++            AcceptedTransfer.origin == AMDGPU_TRANSFER_FRESH;
++    Release();
++    return fresh;
++}
++
+ NTSTATUS DriverStateRawNumber(PCWSTR name,ULONG *value)
+ {
+     NTSTATUS status;
 --- a/driver/kmd/liverpool_hw.c
 +++ b/driver/kmd/liverpool_hw.c
 @@ -221,7 +221,7 @@
@@ -30,7 +49,7 @@
  }
  
  static NTSTATUS RecordWrite(ULONG Level, ULONG Arm)
-@@ -308,11 +314,21 @@
+@@ -308,11 +314,22 @@
  // of the levels: a full-table start writes it before it touches anything, and a DriverEntry that finds it under the
  // armed arm value stays on the display-only table, at every load, until set-stage.cmd arms a new attempt.
  static BOOLEAN g_EntryFullTable;
@@ -38,7 +57,8 @@
 +static NTSTATUS g_RequestStatus;
 +static ULONG g_PendingArm;
 +static ULONG g_ValidatedArm;
-+static BOOLEAN g_EntryClear;
++static BOOLEAN g_EntryClear, g_FactoryPending;
++extern BOOLEAN Ps4FactoryPending(void);
 +#define LVP_PRO_UNCONFIRMED L"UnconfirmedStarts"
  static NTSTATUS g_QueueStatus;
  static BOOLEAN g_QueueAttempt;
@@ -52,7 +72,7 @@
      Ps4RecordEngine(Device,g_QueueAttempt ? 9u : 0u,g_QueueAttempt ? g_QueueStatus : STATUS_SUCCESS);
  }
  
-@@ -336,18 +352,28 @@
+@@ -336,18 +353,30 @@
  {
      ULONG arm = 0, recordLevel = 0, recordArm = 0;
      const NTSTATUS armStatus = DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm);
@@ -73,7 +93,9 @@
 +    // Only a confirmed previous desktop may select the full DDI table.
 +    ULONG unconfirmed = 0;
 +    const NTSTATUS countStatus = DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &unconfirmed);
-+    g_EntryClear = clean && NT_SUCCESS(countStatus) && unconfirmed == 0;
++    g_FactoryPending = Ps4FactoryPending();
++    g_EntryClear = !g_FactoryPending && clean && NT_SUCCESS(countStatus) && unconfirmed == 0 &&
++                   (wanted || armStatus == STATUS_OBJECT_NAME_NOT_FOUND);
 +    g_EntryFullTable = wanted && LVP_FULL_TABLE_BUILT && g_EntryClear;
 +    if (wanted && !NT_SUCCESS(countStatus))
 +        GuardLog("gladius: entry: guard count unavailable 0x%08X", (ULONG)countStatus);
@@ -88,7 +110,7 @@
               NT_SUCCESS(armStatus) ? "the armed attempt died: display-only table" : "display-only table");
      return g_EntryFullTable;
  }
-@@ -360,14 +386,39 @@
+@@ -360,14 +389,39 @@
      ULONG armed = 0;
      NTSTATUS status;
  
@@ -132,10 +154,25 @@
                   (ULONG)status);
      } else if (Requested != LVP_STAGE_FULL_TABLE && NT_SUCCESS(status)) {
          DeleteValue(key, LVP_VALUE_FULL_ARM);
-@@ -376,6 +427,61 @@
+@@ -376,6 +430,76 @@
      }
      ZwClose(key);
      return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
++}
++
++// Only a newly activated, untouched factory generation can start without
++// a prior desktop. This can *only* permit the display-only preflight. It
++// never changes the DDI table or writes the request on behalf of a user.
++static BOOLEAN Ps4ConsumeFactoryStart(void)
++{
++    ULONG value;
++    if (!g_FactoryPending) return FALSE;
++    g_FactoryPending = FALSE;
++    return !g_EntryFullTable &&
++           DriverStateRawNumber(LVP_VALUE_FULL_ARM, &value) == STATUS_OBJECT_NAME_NOT_FOUND &&
++           DriverStateRawNumber(LVP_VALUE_TRYING, &value) == STATUS_OBJECT_NAME_NOT_FOUND &&
++           DriverStateRawNumber(LVP_VALUE_TRYING_ARM, &value) == STATUS_OBJECT_NAME_NOT_FOUND &&
++           DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &value) == STATUS_OBJECT_NAME_NOT_FOUND;
 +}
 +
 +void Ps4CancelQueue(NTSTATUS Reason)
@@ -194,7 +231,7 @@
  }
  
  // ---- the level sequence ------------------------------------------------------------------------------------------
-@@ -418,17 +524,19 @@
+@@ -418,17 +542,22 @@
  
      if (hw != NULL) hw->Level = 0;
      g_QueueAttempt = FALSE;
@@ -210,6 +247,9 @@
 -        requested = LVP_STAGE_FULL_TABLE;
 -    } else requested = FullTableFollow(requested, arm);
 +    g_PendingArm = g_ValidatedArm = 0;
++    // DriverStateActivateDevice has completed. Check the new generation
++    // before GuardCheckAndCountStart creates its first durable count.
++    if (g_FactoryPending) g_EntryClear = Ps4ConsumeFactoryStart();
 +    g_RequestStatus = ReadRequest(Device, &requested, &arm);
 +    if (!NT_SUCCESS(g_RequestStatus)) return;
 +    // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.

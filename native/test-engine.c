@@ -74,7 +74,11 @@ static int badReadback;
 #define LVP_PRO_UNCONFIRMED 4
 #define STATUS_GRAPHICS_INVALID_FREQUENCY -14
 static ULONG g_ValidatedArm,g_PendingArm,mockLevel=8,mockToken=123;
-static BOOLEAN g_EntryClear;
+static BOOLEAN g_EntryClear,g_FactoryPending,FactoryPrepared,Candidate,HasActive,Data,canRead=TRUE;
+static struct {int origin;} AcceptedTransfer;
+#define AMDGPU_TRANSFER_FRESH 1
+#define Acquire() canRead
+#define Release() ((void)0)
 static NTSTATUS countError;
 static NTSTATUS ReadRequest(BC250_DEVICE *dev,ULONG *level,ULONG *request){
     *level=mockLevel;*request=mockToken;return 0;
@@ -118,6 +122,27 @@ int main(void){
     flushStatus=-7;FullTableFollow(8,123);assert(!arm && g_QueueStatus==-7);flushStatus=0;
     arm=123;FullTableFollow(8,125);assert(arm==123 && g_QueueStatus==STATUS_INVALID_DEVICE_STATE);
     g_RequestStatus=-8;Ps4ReportQueue(&dev);assert(step==12 && code==-8);g_RequestStatus=0;
+    arm=0;readError=-5;assert(!LiverpoolEntryFullTable() && !g_EntryClear);readError=0;
+    for(int reason=0;reason<7;reason++) {
+        canRead=reason!=0;FactoryPrepared=reason!=1;Candidate=reason!=2;
+        HasActive=reason==3;Data=reason==4;AcceptedTransfer.origin=reason==5?0:AMDGPU_TRANSFER_FRESH;
+        assert(Ps4FactoryPending()==(reason==6));
+    }
+    for(int reason=0;reason<7;reason++) {
+        arm=0;countError=STATUS_INVALID_DEVICE_STATE;
+        assert(!LiverpoolEntryFullTable() && !g_EntryClear && g_FactoryPending);
+        arm=reason==0?123:0;trying=reason==1?0:STATUS_OBJECT_NAME_NOT_FOUND;
+        token=reason==2?0:STATUS_OBJECT_NAME_NOT_FOUND;readError=reason==3?-7:0;
+        countError=reason==4?0:reason==5?-8:STATUS_OBJECT_NAME_NOT_FOUND;
+        g_EntryClear=Ps4ConsumeFactoryStart();
+        assert(g_EntryClear==(reason==6) && !Ps4ConsumeFactoryStart());
+    }
+    FactoryPrepared=Candidate=FALSE;countError=0;mockUnconfirmed=1;g_PendingArm=123;
+    Ps4FinishQueue(&dev,bar,sizeof(page),TRUE,TRUE,TRUE);
+    assert(!arm && g_ValidatedArm==123 && code==STATUS_PENDING && !g_EntryFullTable);
+    mockUnconfirmed=0;Ps4ConfirmQueue(&dev,0);
+    assert(arm==123 && !code && !g_EntryFullTable && LiverpoolEntryFullTable());
+    puts("PASS pristine factory start queues once after desktop confirmation, rejects stale or unreadable state");
     arm=0;assert(!LiverpoolEntryFullTable() && g_EntryClear);
     mockUnconfirmed=1;
     for(int reason=0;reason<10;reason++){

@@ -20,6 +20,20 @@ def generate(root, src, folder):
 
     # The Pro package can be installed separately. A display-only start must never
     # turn a missing token or failed durable write into an apparent Stage 8 queue.
+    # At first DriverEntry there may be no Data key until StartDevice publishes
+    # the candidate. Ask the state owner directly, never infer this from a failed
+    # registry read. Existing, imported and damaged generations cannot qualify.
+    edit('state_kernel.c',('NTSTATUS DriverStateRawNumber(PCWSTR name,ULONG *value)', '''BOOLEAN Ps4FactoryPending(void)
+{
+    BOOLEAN fresh;
+    if (!Acquire()) return FALSE;
+    fresh = FactoryPrepared && Candidate && !HasActive && !Data &&
+            AcceptedTransfer.origin == AMDGPU_TRANSFER_FRESH;
+    Release();
+    return fresh;
+}
+
+NTSTATUS DriverStateRawNumber(PCWSTR name,ULONG *value)'''))
     edit('liverpool_hw.c',
         ('static void ReadRequest(', 'static NTSTATUS ReadRequest('),
         ('        (void)ReadValue(key, LVP_VALUE_ARM, Arm);','''        if (NT_SUCCESS(levelStatus) && *Level != 0) {
@@ -35,7 +49,8 @@ static ULONG g_EntryArm;
 static NTSTATUS g_RequestStatus;
 static ULONG g_PendingArm;
 static ULONG g_ValidatedArm;
-static BOOLEAN g_EntryClear;
+static BOOLEAN g_EntryClear, g_FactoryPending;
+extern BOOLEAN Ps4FactoryPending(void);
 #define LVP_PRO_UNCONFIRMED L"UnconfirmedStarts"'''),
         ('    Ps4RecordEngine(Device,g_QueueAttempt ?', '''    if (!NT_SUCCESS(g_RequestStatus)) {
         Ps4RecordEngine(Device,12u,g_RequestStatus);
@@ -55,7 +70,9 @@ static BOOLEAN g_EntryClear;
     // Only a confirmed previous desktop may select the full DDI table.
     ULONG unconfirmed = 0;
     const NTSTATUS countStatus = DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &unconfirmed);
-    g_EntryClear = clean && NT_SUCCESS(countStatus) && unconfirmed == 0;
+    g_FactoryPending = Ps4FactoryPending();
+    g_EntryClear = !g_FactoryPending && clean && NT_SUCCESS(countStatus) && unconfirmed == 0 &&
+                   (wanted || armStatus == STATUS_OBJECT_NAME_NOT_FOUND);
     g_EntryFullTable = wanted && LVP_FULL_TABLE_BUILT && g_EntryClear;
     if (wanted && !NT_SUCCESS(countStatus))
         GuardLog("gladius: entry: guard count unavailable 0x%08X", (ULONG)countStatus);'''),
@@ -118,6 +135,21 @@ static BOOLEAN g_EntryClear;
         ('    return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;\n}', '''    return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
 }
 
+// Only a newly activated, untouched factory generation can start without
+// a prior desktop. This can *only* permit the display-only preflight. It
+// never changes the DDI table or writes the request on behalf of a user.
+static BOOLEAN Ps4ConsumeFactoryStart(void)
+{
+    ULONG value;
+    if (!g_FactoryPending) return FALSE;
+    g_FactoryPending = FALSE;
+    return !g_EntryFullTable &&
+           DriverStateRawNumber(LVP_VALUE_FULL_ARM, &value) == STATUS_OBJECT_NAME_NOT_FOUND &&
+           DriverStateRawNumber(LVP_VALUE_TRYING, &value) == STATUS_OBJECT_NAME_NOT_FOUND &&
+           DriverStateRawNumber(LVP_VALUE_TRYING_ARM, &value) == STATUS_OBJECT_NAME_NOT_FOUND &&
+           DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &value) == STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
 void Ps4CancelQueue(NTSTATUS Reason)
 {
     g_PendingArm = g_ValidatedArm = 0;
@@ -173,6 +205,9 @@ void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
     Ps4ReportQueue(Device);
 }'''),
         ('    ReadRequest(Device, &requested, &arm);','''    g_PendingArm = g_ValidatedArm = 0;
+    // DriverStateActivateDevice has completed. Check the new generation
+    // before GuardCheckAndCountStart creates its first durable count.
+    if (g_FactoryPending) g_EntryClear = Ps4ConsumeFactoryStart();
     g_RequestStatus = ReadRequest(Device, &requested, &arm);
     if (!NT_SUCCESS(g_RequestStatus)) return;
     // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.
@@ -255,7 +290,7 @@ def package(root,out):
         if s.startswith('HKR,, ') and 'Wow,' in s: continue
         if re.match(r'^[\w.]+\.(dll|sys|config|json)\b',s) and s.split()[0] not in files:continue
         s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
-        s=s.replace('1.0.11.0','1.1.0.6').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
+        s=s.replace('1.0.12.0','1.1.0.7').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
         s=s.replace(r', %13%\amdgpu_wddm_d3d12.dll','')
         if s.startswith('HKLM,') and ', Allow,' in s:continue
         lines.append(s)

@@ -316,15 +316,50 @@ void Ps4RecordEngine(BC250_DEVICE* device,ULONG step,NTSTATUS status)
             code=replace(code,'''static FAST_MUTEX g_FrameCopyMutex;
 static volatile LONG g_FrameCopyMutexReady;
 ''','')
+            code=replace(code,'static volatile LONG g_FrameCopyClosed, g_FrameCopySeq,',
+                         'static volatile LONG g_FrameCopySeq,')
             code=replace(code,'NTSTATUS LiverpoolGpuStartup(','''static FAST_MUTEX g_FrameCopyMutex;
+static volatile LONG g_FrameCopyClosed;
 
 NTSTATUS LiverpoolGpuStartup(''')
             code=replace(code,'    hw->PagingStarted = TRUE;', '''    // Single adapter. WddmStart publishes Device->Wddm only after this returns.
     ExInitializeFastMutex(&g_FrameCopyMutex);
+    // A missing fence closes this start. Only a new, successful paging-node
+    // startup may reopen the path. Keep the sequence across restarts.
+    InterlockedExchange(&g_FrameCopyClosed, 0);
     hw->PagingStarted = TRUE;''')
             lazy='    if (InterlockedCompareExchange(&g_FrameCopyMutexReady, 1, 0) == 0) ExInitializeFastMutex(&g_FrameCopyMutex);'+chr(10)
             if code.count(lazy)!=2: raise ValueError('Unexpected SDMA frame copy lock sites')
             code=code.replace(lazy,'')
+            # Check both GPU address spans before issuing either form of copy.
+            # A strided last row must fit the aperture including its last byte.
+            code=replace(code,'BOOLEAN LiverpoolFrameCopy(','''static BOOLEAN Ps4CopyRange(const BC250_DEVICE* device, ULONGLONG start, ULONG pitch, ULONG bytes, ULONG rows)
+{
+    const ULONGLONG base = device->VramMcBase, length = device->VramLength;
+    ULONGLONG span;
+    if (!bytes || !rows || bytes > pitch || start < base) return FALSE;
+    span = (ULONGLONG)(rows - 1) * pitch + bytes;
+    return span <= length && start - base <= length - span && start <= ~(ULONGLONG)0 - (span - 1);
+}
+
+BOOLEAN LiverpoolFrameCopy(''')
+            code=replace(code,'        Bytes > 16u * LVP_FRAME_COPY_CHUNK || KeGetCurrentIrql() != PASSIVE_LEVEL)', '''        !hw->PagingStarted || Bytes > 16u * LVP_FRAME_COPY_CHUNK || KeGetCurrentIrql() != PASSIVE_LEVEL ||
+        !Ps4CopyRange(Device,SourceMc,Bytes,Bytes,1) || !Ps4CopyRange(Device,DestinationMc,Bytes,Bytes,1))''')
+            code=replace(code,'        RowBytes > LVP_FRAME_COPY_CHUNK || Rows > 16384u || KeGetCurrentIrql() != PASSIVE_LEVEL)', '''        !hw->PagingStarted || RowBytes > LVP_FRAME_COPY_CHUNK || Rows > 16384u || KeGetCurrentIrql() != PASSIVE_LEVEL ||
+        !Ps4CopyRange(Device,SourceMc,SourcePitch,RowBytes,Rows) ||
+        !Ps4CopyRange(Device,DestinationMc,DestinationPitch,RowBytes,Rows))''')
+            # KeDelayExecutionThread may round a 250 us delay up to a timer tick.
+            # Bound the slow path by interrupt time as well as the iteration cap.
+            slow="""        for (; waited < LVP_FRAME_COPY_POLL_US && hw->WbData[LVP_WB_SDMA1_FENCE] != seq; waited += 250)
+            KeDelayExecutionThread(KernelMode, FALSE, &tick);"""
+            code=replace(code,slow,"""        for (; waited < LVP_FRAME_COPY_POLL_US && hw->WbData[LVP_WB_SDMA1_FENCE] != seq; waited += 250) {
+            if (KeQueryInterruptTime() - submitted >= (ULONGLONG)LVP_FRAME_COPY_POLL_US * 10ull) break;
+            KeDelayExecutionThread(KernelMode, FALSE, &tick);
+        }
+        if (waited >= LVP_FRAME_COPY_SPIN_US) {
+            const ULONGLONG elapsed = (KeQueryInterruptTime() - submitted) / 10ull;
+            if (elapsed > waited) waited = (ULONG)(elapsed > 0xffffffffull ? 0xffffffffull : elapsed);
+        }""")
             # A caller already waiting on the mutex can have passed the outer check
             # just before the previous submission timed out and closed this path.
             code=replace(code,'    // One sub-window packet and one wait', '''    if (g_FrameCopyClosed) {
@@ -402,6 +437,32 @@ NTSTATUS LiverpoolGpuStartup(''')
             code=replace(code,'    Bc250EscapeCommandsUnique();','    if (!device || !Escape) return STATUS_INVALID_PARAMETER;'+chr(10)+'    Bc250EscapeCommandsUnique();')
             code=replace(code,'    g_Presents++;','    InterlockedIncrement64(&Ps4Presents);'+chr(10)+'    g_Presents++;')
         if name=='wddm.c':
+            # The one-rectangle fast path previously expanded a cursor-sized
+            # update across the full pitch. Use the exact rectangular SDMA path
+            # below for a partial row or padded surface. Retain DWM batching.
+            code=replace(code,'static void WddmCopyColorRow(','''static BOOLEAN Ps4FullRow(LONG left, LONG right, LONG targetLeft, LONG targetRight,
+                          ULONG width, ULONG sourceWidth, ULONG pitch)
+{
+    return width && width <= sourceWidth && width * 4ull == pitch &&
+           left == 0 && right == (LONG)width && targetLeft == 0 && targetRight == (LONG)width;
+}
+
+static void WddmCopyColorRow(''')
+            code=replace(code,'        dx == 0 && dy == 0 && count != 0 && dstPitch == alloc->Pitch &&', '''        dx == 0 && dy == 0 && count != 0 && dstPitch == alloc->Pitch &&
+        (count > 1 || Ps4FullRow(rects[0].left, rects[0].right, Present->DstRect.left, Present->DstRect.right,
+                                dstWidth, alloc->Width, dstPitch)) &&''')
+            # A flip being enabled does not mean a flip has reached the display.
+            # Match the whole-frame mirror policy while still scanning the GOP.
+            code=replace(code,'            const BOOLEAN mirror = destinationPrimary && !device->VidPnFlipEnabled;',
+                         '            const BOOLEAN mirror = mirrorPost;')
+            code=replace(code,'        // Liverpool: the rectangle on SDMA1,', '''        const BOOLEAN mirrorPost = destinationPrimary &&
+            (device->Liverpool && device->FullWddm ? LiverpoolFlipScanned() == 0 : !device->VidPnFlipEnabled);
+        // Liverpool: the rectangle on SDMA1,''')
+            code=replace(code,'            if (destinationPrimary && !device->VidPnFlipEnabled &&',
+                         '            if (mirrorPost &&')
+            code=replace(code,'                cpuPhysical - (ULONGLONG)device->VramPhysical.QuadPart <= device->VramLength - d->Size)',
+                         '''                d->Size <= device->VramLength &&
+                cpuPhysical - (ULONGLONG)device->VramPhysical.QuadPart <= device->VramLength - d->Size)''')
             # DcnSurfaceBytes already validated both pitches and full extents.
             # A packed frame is contiguous. Padding must remain untouched.
             code=replace(code,"""    for (row=0;row<Height;row++)
@@ -411,8 +472,20 @@ NTSTATUS LiverpoolGpuStartup(''')
     }
     for (row=0;row<Height;row++)
         RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,""")
-            # Write one complete pixel instead of four byte stores on the ABGR path.
+            # Exchange R/B in pairs for naturally aligned ABGR scanout rows.
+            # Single and odd trailing pixels still use one whole-pixel store.
             code=replace(code,'    if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }',"""    if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }
+    // An incomplete source pixel has no valid B/G/R/A layout. Never touch it.
+    Bytes &= ~(SIZE_T)3;
+    if (!(((SIZE_T)Dst | (SIZE_T)Src) & 7u)) {
+        const ULONGLONG red = 0x000000ff000000ffull;
+        while (Bytes >= 8) {
+            const ULONGLONG pair = *(const ULONGLONG*)Src;
+            *(volatile ULONGLONG*)Dst = (pair & 0xff00ff00ff00ff00ull) |
+                                        ((pair & red) << 16) | ((pair >> 16) & red);
+            Dst += 8; Src += 8; Bytes -= 8;
+        }
+    }
     if (!(((SIZE_T)Dst | (SIZE_T)Src | Bytes) & 3u)) {
         for (i=0; i<Bytes; i+=4) {
             ULONG color = *(const ULONG*)(Src+i);
@@ -439,11 +512,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.9'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.10'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.11.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/27/2026,1.0.12.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
