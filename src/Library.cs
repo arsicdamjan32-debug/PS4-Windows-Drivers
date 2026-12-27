@@ -211,7 +211,7 @@ partial class Dashboard {
     internal static string LocalGraphics(string exe){
         var found=new List<string>();
         string dir=Path.GetDirectoryName(exe);
-        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d9.dll","libEGL.dll","libGLESv2.dll"})
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll","d3d9.dll","libEGL.dll","libGLESv2.dll"})
             if(File.Exists(Path.Combine(dir,dll)))found.Add(dll);
         return found.Count==0?"None detected":String.Join(", ",found);
     }
@@ -269,7 +269,7 @@ partial class Dashboard {
     }
     // The order matches the hardware rows in GraphicsTests. A game may import
     // multiple APIs. Don't infer the API from its title or an unrelated DLL.
-    const int GlRoute=1,VkRoute=2,DxRoute=4;
+    const int GlRoute=1,VkRoute=2,DxRoute=4,Dx12Route=8;
     static int DirectRoutes(string report){
         const string prefix="Direct imports    ";
         if(!report.StartsWith(prefix,StringComparison.Ordinal))return 0;
@@ -279,19 +279,20 @@ partial class Dashboard {
                 case "opengl32.dll":routes|=GlRoute;break;
                 case "vulkan-1.dll":routes|=VkRoute;break;
                 case "d3d11.dll":routes|=DxRoute;break;
+                case "d3d12.dll":routes|=Dx12Route;break;
             }
         }
         return routes;
     }
     int ChooseRoute(){
         int route=0;
-        using(var dialog=new Form{Text="Choose the game's API",ClientSize=new Size(548,163),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
-            Caption(dialog,"The executable does not directly import a supported graphics API. Choose the one the game uses, or cancel if unsure. This runs a GPU test before launch.",16,7,515,76,10,white);
+        using(var dialog=new Form{Text="Choose the game's API",ClientSize=new Size(679,163),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
+            Caption(dialog,"The executable does not directly import a supported graphics API. Choose the one the game uses, or cancel if unsure. This runs a GPU test before launch.",16,7,649,76,10,white);
             for(int i=0;i<HardwareTests;i++){
                 int id=i;
                 ActionButton(dialog,apiNames[i],16+i*134,99,126,delegate{route=1<<id;dialog.Close();});
             }
-            dialog.CancelButton=ActionButton(dialog,"Cancel",418,99,111,delegate{dialog.Close();});
+            dialog.CancelButton=ActionButton(dialog,"Cancel",552,99,111,delegate{dialog.Close();});
             dialog.ShowDialog(this);
         }
         return route;
@@ -312,8 +313,8 @@ partial class Dashboard {
         if(GameType(file)!="64-bit")throw new InvalidOperationException("Require PS4 GPU only verifies x64 games. Choose the game's 64-bit executable.");
         if(HasSoftwareReceipt(file))throw new InvalidOperationException("Use Check game > Undo CPU OpenGL before testing the PS4 GPU.");
         string dir=Path.GetDirectoryName(file);
-        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll"}){
-            int api=dll=="vulkan-1.dll"?VkRoute:dll=="dxgi.dll" || dll=="d3d11.dll"?DxRoute:GlRoute;
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll"}){
+            int api=dll=="vulkan-1.dll"?VkRoute:dll=="dxgi.dll"?(DxRoute|Dx12Route):dll=="d3d11.dll"?DxRoute:dll=="d3d12.dll"?Dx12Route:GlRoute;
             if((routes&api)!=0 && File.Exists(Path.Combine(dir,dll)))
                 throw new InvalidOperationException("The game's local "+dll+" can override the verified GPU route. Use Check game to review local files. Clean launch skips GPU verification.");
         }
@@ -349,12 +350,14 @@ partial class Dashboard {
         }catch{held.Dispose();throw;}
     }
     void CheckGpuLaunch(string root,Action<bool,string> check){
-        check(profiles[1][5]==1 && HardwareTests==3 && apiCodes[2]=="dx" && apiCodes[3]=="warp","Balanced requests hardware and CPU comparisons stay opt-in");
+        check(profiles[1][5]==1 && HardwareTests==4 && apiCodes[2]=="dx" && apiCodes[3]=="dx12" && apiCodes[4]=="warp","Balanced requests hardware and CPU comparisons stay opt-in");
         check(DirectRoutes("Direct imports    opengl32.dll, fmod.dll\nMissing d3d11.dll")==GlRoute &&
-            DirectRoutes("Direct imports    vulkan-1.dll, d3d11.dll")== (VkRoute|DxRoute) &&
+            DirectRoutes("Direct imports    vulkan-1.dll, d3d11.dll, d3d12.dll")== (VkRoute|DxRoute|Dx12Route) &&
             DirectRoutes("Direct imports    dxgi.dll, libGLESv2.dll")==0,"Match complete direct API imports only");
         check(!ProbeSucceeded(0,"Passed    CPU rendering only") && !ProbeSucceeded(2,"Passed    D3D11 WARP (software)") &&
-            !ProbeSucceeded(1,"Timeout    GPU readback passed") && ProbeSucceeded(2,"Passed    D3D11 via DXVK + RADV"),"Reject software or stale results at GPU launch");
+            !ProbeSucceeded(1,"Timeout    GPU readback passed") && ProbeSucceeded(2,"Passed    D3D11 via DXVK + RADV / 1843200 pixels / accepted 12 presents"),"Reject software or stale results at GPU launch");
+        check(!ProbeSucceeded(3,"Passed    Host D3D12 / 230400 pixels verified") && !ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV") &&
+            ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV / 230400 pixels verified"),"Require D3D12 hardware modules and pixels");
         check(ProbeSucceeded(0,"Pixel readback and swap calls passed (GLSL)    OpenGL x64 / PS4 ICD loaded True") &&
             ProbeSucceeded(1,"Passed    Panel-only loader in use. 4 KiB GPU readback passed."),"Allow the expected hardware GL and Vulkan probe results");
         var unit=new Device{Id="9924",Service="ps4gpu",Version="1.1.0.6",Marker="MCFG",Bound=true,Healthy=true,Stage="8"};
@@ -425,7 +428,7 @@ partial class Dashboard {
         int routes=0;bool usePrivate=false;
         string stamp=gpu?ProfileStamp(g):"";
         DateTime modified=gpu?File.GetLastWriteTimeUtc(g.Exe):DateTime.MinValue;
-        string warning=current.Id=="9924" && launchType=="32-bit"?"The Pro driver has no 32-bit GPU support.\n":
+        string warning=current.Id=="9924" && !current.LatestRender && launchType=="32-bit"?"This older Pro driver has no 32-bit GPU support.\n":
             (live.Caps&4)==0?"Full WDDM is unconfirmed. Check Graphics tests.\n":"";
         if(gpu){
             string block=HardwareBlock(current,live);

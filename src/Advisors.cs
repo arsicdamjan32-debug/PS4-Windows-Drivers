@@ -14,7 +14,7 @@ partial class Dashboard {
         "Graphics tests   /   Start","Advisors   /   Startup","CPU   /   Scheduling"};
     static readonly string[] keywords={"install update request reset","library launch geometry dash cpu opengl software","settings fps cap vsync sync queue latency filtering",
         "hud overlay capture frame time csv","temperature apu","diagnostics export zip system","refresh resolution hz monitor",
-        "opengl wgl vulkan direct3d d3d11 dxgi warp diagnostics","wddm acceleration proof advisor",
+        "opengl wgl vulkan direct3d d3d11 d3d12 dxgi warp diagnostics","wddm acceleration proof advisor",
         "jaguar cpu priority affinity logical cores scheduling l2 cache threads processor"};
     static bool MatchTopic(int i,string query){
         return topics[i].IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0 || keywords[i].IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0;

@@ -473,10 +473,10 @@ internal static class Checks {
         check(glChild.EnvironmentVariables["GALLIUM_DRIVER"]=="radeonsi" && !glChild.EnvironmentVariables.ContainsKey("MESA_LOADER_DRIVER_OVERRIDE") &&
             !glChild.EnvironmentVariables.ContainsKey("WGL_FORCE_MSAA"),"Use the same OpenGL child environment for probe and game");
         string gl=GlProbe.RunChild("gl-host");check(gl.Contains("Pixel readback and swap calls passed") && gl.Contains("OpenGL x64"),gl);
-        foreach(var probe in new[]{"vk-host","dx-host","warp"}){
+        foreach(var probe in new[]{"vk-host","dx-host","warp","dx12-host","dx12-warp"}){
             string value=GlProbe.RunChild(probe);check(value.StartsWith("Passed"),probe+"   "+value);
         }
-        foreach(var probe in new[]{"gl","vk","dx","draw"})check(GlProbe.RunChild(probe).StartsWith("Failed"),"Reject development GPU in PS4 "+probe+" mode");
+        foreach(var probe in new[]{"gl","vk","dx","dx12","draw"})check(GlProbe.RunChild(probe).StartsWith("Failed"),"Reject development GPU in PS4 "+probe+" mode");
         check(Gpu.CheckEngineCounters()==1,"Match PS4 engine LUID and whole game PID, reject collisions and overflow");
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");
         try{

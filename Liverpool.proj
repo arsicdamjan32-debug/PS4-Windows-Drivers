@@ -16,6 +16,9 @@
     <Exec Command="build\python\python.exe native\build.py --pro3d" />
     <Exec Command="build\python\python.exe native\catalog.py" />
   </Target>
+  <Target Name="Shaders">
+    <Exec Command="build\python\python.exe native\shaders.py" />
+  </Target>
   <Target Name="Panel">
     <Exec Command="Build.cmd" />
   </Target>

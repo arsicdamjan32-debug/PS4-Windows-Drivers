@@ -4,10 +4,10 @@ using System.Windows.Forms;
 using System.Threading.Tasks;
 
 partial class Dashboard {
-    // GPU probes occupy the first three slots. Software comparisons are opt-in.
-    const int HardwareTests=3;
-    static readonly string[] apiNames={"OpenGL","Vulkan","Direct3D 11","D3D11 WARP","CPU OpenGL"};
-    static readonly string[] apiCodes={"gl","vk","dx","warp","gl-soft"};
+    // GPU probes occupy the first four slots. Software comparisons are opt-in.
+    const int HardwareTests=4;
+    static readonly string[] apiNames={"OpenGL","Vulkan","Direct3D 11","Direct3D 12","D3D11 WARP","CPU OpenGL"};
+    static readonly string[] apiCodes={"gl","vk","dx","dx12","warp","gl-soft"};
     readonly string[] outcomes=new string[apiNames.Length];
     readonly Label[] apiResults=new Label[apiNames.Length];
     readonly Button[] testButtons=new Button[apiNames.Length+1];
@@ -49,22 +49,22 @@ partial class Dashboard {
         ActionButton(p,"Save report",796,4,164,Report);
         bootLabel=Caption(p,"",1,41,954,25,10,white);
         assist=Caption(p,"",1,65,954,22,9,muted);
-        string[] details={"Installed WGL / GLSL","GPU buffer readback","PS4 presentation","CPU comparison","Bundled softpipe"};
+        string[] details={"Installed WGL / GLSL","GPU buffer readback","Draw + 12 presents","Draw + readback","CPU comparison","Bundled softpipe"};
         for(int i=0;i<apiNames.Length;i++){
             int id=i;
-            var line=Card(p,0,92+69*i,960,63);
-            var title=Card(line,0,0,166,63);title.BackColor=raised;
-            Caption(title,apiNames[i],12,5,151,26,11,white,true);
-            Caption(title,details[i],12,30,151,26,9,muted);
-            var l=apiResults[i]=Caption(line,"",184,1,647,60,9,muted);
-            var accent=Card(line,166,0,3,63);
+            var line=Card(p,0,92+60*i,960,55);
+            var title=Card(line,0,0,166,55);title.BackColor=raised;
+            Caption(title,apiNames[i],12,1,151,26,11,white,true);
+            Caption(title,details[i],12,25,151,25,9,muted);
+            var l=apiResults[i]=Caption(line,"",184,1,647,53,9,muted);
+            var accent=Card(line,166,0,3,55);
             l.TextChanged+=delegate{accent.BackColor=l.Text=="Running..."?hot:outcomes[id]==null?control:Passed(id)?Color.FromArgb(83,188,151):Color.Salmon;};
             l.Cursor=Cursors.Hand;l.Click+=delegate{Details(apiNames[id],outcomes[id]??l.Text);};
-            testButtons[i]=ActionButton(line,"Run",848,15,95,delegate{Probe(id);});
+            testButtons[i]=ActionButton(line,"Run",848,10,95,delegate{Probe(id);});
         }
-        var summary=Card(p,0,439,960,95);
+        var summary=Card(p,0,453,960,81);
         Caption(summary,"Last launch",14,2,450,26,10,white,true);
-        gameOutcome=Caption(summary,"",14,28,926,64,9,muted);
+        gameOutcome=Caption(summary,"",14,26,926,50,9,muted);
         gameOutcome.Cursor=Cursors.Hand;gameOutcome.Click+=delegate{Details("Last launch",gameOutcome.Text);};
         UpdateTestSummary();
     }
@@ -92,7 +92,8 @@ partial class Dashboard {
         if(i==0)return value.StartsWith("Pixel readback and swap calls passed",StringComparison.Ordinal) && value.Contains("PS4 ICD loaded True");
         if(!value.StartsWith("Passed    ",StringComparison.Ordinal))return false;
         if(i==1)return value.Contains("GPU readback passed");
-        if(i==2)return value.Contains("D3D11 via DXVK + RADV");
+        if(i==2)return value.Contains("D3D11 via DXVK + RADV") && value.Contains("1843200 pixels") && value.Contains("accepted 12 presents");
+        if(i==3)return value.Contains("D3D12 via VKD3D + RADV") && value.Contains("230400 pixels verified");
         return i>=HardwareTests && i<apiNames.Length;
     }
     // Launch preflight uses exactly the same isolated tests as this page. A

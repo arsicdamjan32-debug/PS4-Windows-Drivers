@@ -272,6 +272,8 @@ API void Sample(Monitor* m,int* deciC,int* load){
 }
 
 #include "DxProbe.h"
+#include "PatternShaders.h"
+#include "Dx12Probe.h"
 
 // The WGL dispatcher can select a software pixel format or another adapter.
 // Match this particular window to the same live PS4 miniport as the GPU tests.
@@ -318,31 +320,10 @@ API int DrawTest(int host, wchar_t* msg){
     DxProbe dx(msg);
     if(!dx.open(host))return 0;
     auto& d=dx.device; auto& c=dx.context;
-    DxLibrary compiler(L"d3dcompiler_47.dll");
-    auto compile=compiler.entry<decltype(&D3DCompile)>("D3DCompile");
-    if(!compile){
-        wcscpy_s(msg,512,L"Shader test requires the Windows d3dcompiler_47.dll. The DXGI present test can run independently.");return 0;
-    }
-    const char shader[]=R"(
-    float4 vs(uint id:SV_VertexID):SV_POSITION {
-        return float4(id==1?3:-1, id==2?-3:1, 0, 1);
-    }
-    float4 ps(float4 p:SV_POSITION):SV_TARGET {
-        return float4(p.x/1280.0,p.y/720.0,0.5,1.0);
-    }
-    float4 tiles(float4 p:SV_POSITION):SV_TARGET {
-        uint x=(uint)p.x, y=(uint)p.y;
-        uint high=(x>>8) | ((y>>8)<<3);
-        return float4(x & 255, y & 255, high ^ 165, 255) / 255.0;
-    })";
-    ComPtr<ID3DBlob> v,p,pattern;
-    TRY(compile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"vs","vs_5_0",0,0,&v,nullptr));
-    TRY(compile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&p,nullptr));
-    TRY(compile(shader,sizeof(shader)-1,nullptr,nullptr,nullptr,"tiles","ps_5_0",0,0,&pattern,nullptr));
     ComPtr<ID3D11VertexShader> vs; ComPtr<ID3D11PixelShader> ps,tiles;
-    TRY(d->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&vs));
-    TRY(d->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&ps));
-    TRY(d->CreatePixelShader(pattern->GetBufferPointer(),pattern->GetBufferSize(),nullptr,&tiles));
+    TRY(d->CreateVertexShader(pattern_vs,sizeof(pattern_vs),nullptr,&vs));
+    TRY(d->CreatePixelShader(pattern_ps,sizeof(pattern_ps),nullptr,&ps));
+    TRY(d->CreatePixelShader(pattern_tiles,sizeof(pattern_tiles),nullptr,&tiles));
     D3D11_TEXTURE2D_DESC td{1280,720,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0};
     ComPtr<ID3D11Texture2D> rt,read;
     TRY(d->CreateTexture2D(&td,nullptr,&rt));

@@ -255,8 +255,17 @@ internal sealed class GlProbe : Form {
             case "--probe-vk-host": result=Gpu.VulkanTest(1,msg);break;
             case "--probe-inventory": result=Gpu.DxInventory(msg);break;
             case "--probe-draw": result=Gpu.DrawTest(0,msg);break;
-            case "--probe-dx": result=Gpu.PresentTest(0,msg);break;
-            case "--probe-dx-host": result=Gpu.PresentTest(1,msg);break;
+            case "--probe-dx":case "--probe-dx-host":{
+                int target=option=="--probe-dx"?0:1;
+                result=Gpu.DrawTest(target,msg);
+                if(result!=1)break;
+                string draw=msg.ToString();msg.Clear();
+                result=Gpu.PresentTest(target,msg);
+                Console.WriteLine(draw+"    /    "+msg.ToString());return result==1?0:1;
+            }
+            case "--probe-dx12": result=Gpu.Dx12Test(0,msg);break;
+            case "--probe-dx12-host": result=Gpu.Dx12Test(1,msg);break;
+            case "--probe-dx12-warp": result=Gpu.Dx12Test(2,msg);break;
             case "--probe-warp": result=Gpu.PresentTest(2,msg);break;
             default:return 7;
         }
@@ -299,7 +308,7 @@ internal sealed class GlProbe : Form {
         info.WorkingDirectory=Environment.SystemDirectory;info.CreateNoWindow=true;
         bool gl=probe=="gl" || probe=="gl-host";
         if(software || gl)Game.ConfigureGl(info,probe=="gl");
-        if(probe=="dx" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
+        if(probe=="dx" || probe=="dx12" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
         using(var proc=Process.Start(info)){
             var output=proc.StandardOutput.ReadToEndAsync();
             var errors=software?proc.StandardError.ReadToEndAsync():null;
