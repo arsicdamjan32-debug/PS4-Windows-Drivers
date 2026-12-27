@@ -124,10 +124,15 @@ int main()
    image.base.memory = VK_NULL_HANDLE;
    CHECK(wsi_win32_present_by_bridge(&a,&image,bridge) == VK_NOT_READY && calls == 3);
    image.base.memory = (VkDeviceMemory)(uintptr_t)0x1000;
+   ULONG completion = 99;
+   result = DXGI_STATUS_OCCLUDED;
+   CHECK(wsi_win32_present_by_bridge(&a,&image,bridge,&completion) == VK_SUCCESS && completion == 0);
+   result = S_OK;
+   CHECK(wsi_win32_present_by_bridge(&a,&image,bridge,&completion) == VK_SUCCESS && completion == PS4_FC_VK);
    const long lost[] = {DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
    for (auto hr : lost) {
       result = hr;
-      CHECK(wsi_win32_present_by_bridge(&a,&image,bridge) == VK_ERROR_DEVICE_LOST);
+      CHECK(wsi_win32_present_by_bridge(&a,&image,bridge,&completion) == VK_ERROR_DEVICE_LOST && completion == 0);
    }
    CHECK(mtx_init(&a.acquire_mutex, mtx_plain) == thrd_success);
    CHECK(u_cnd_monotonic_init(&a.acquire_cond) == thrd_success);

@@ -1,6 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0..\build\mesa-pro" || exit /b 1
+copy /y "%~dp0ps4_frame_channel.h" "mesa\src\util\ps4_frame_channel.h" >nul || exit /b 1
 call "%ProgramFiles(x86)%\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
 set "LLVM=%CD%\..\llvm-mingw-20261215-ucrt-x86_64\bin"
 set "WDKI=%CD%\..\microsoft.windows.wdk.x64\c\Include\10.0.26100.0"

@@ -35,6 +35,10 @@ def contract(folder,bits):
     assert spec['library_path']=='.\\'+icd and spec['library_arch']==bits
     compiled=root/('build/mesa-pro/bin'+bits+'/src/amd/vulkan/vulkan_radeon.dll')
     assert digest(folder/icd)==digest(folder/hosted)==digest(compiled)
+    for binary in [folder/gl,folder/icd]:
+        assert 'PS4_PRESENT_CHANNEL'.encode('utf-16le') in binary.read_bytes(), binary
+    for checkout in ['gl7','mesa-pro']:
+        assert digest(root/'native/ps4_frame_channel.h')==digest(root/'build'/checkout/'mesa/src/util/ps4_frame_channel.h')
     for target,file,exports in [('wgl',gl,['DrvCreateContext','DrvSetPixelFormat','DrvSwapBuffers','DrvValidateVersion']),
                                 ('d3d10umd',bridge,['WindowBridgePresentLinear','OpenAdapter10'])]:
         image=folder/file

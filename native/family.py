@@ -515,6 +515,13 @@ def package(root,out,pro):
     inf=replace(inf,'12/19/2026,1.0.2.0','12/27/2026,'+engines['BASE_VERSION'])
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
+    # Remove the obsolete Zink-era routing comment from the pinned INF.
+    first=inf.index(' Zink is not shipped')
+    last=inf.index('; D3D12 (fourth entry)',first)
+    inf=inf[:first]+"""
+; DWM prefers the RadeonSI UMD on Fat and Slim. Applications prefer DXVK with hosted RADV.
+; The router can fall back to its CPU UMD when opening a GPU adapter fails.
+"""+inf[last:]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
     inf=replace(inf,lines,''.join(lines.replace('9923',did).replace('DeviceName','Name'+did) for did in models))
     inf=replace(inf,'DeviceName  = "AMD Radeon (PS4 Liverpool)"','\n'.join('Name'+did+' = "PS4 Liverpool '+label+'"' for did,label in models.items()))

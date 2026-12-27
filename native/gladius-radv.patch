@@ -244,7 +244,15 @@
  #include "vk_format.h"
  #include "vk_instance.h"
  #include "vk_physical_device.h"
-@@ -50,19 +51,28 @@
+@@ -43,6 +44,7 @@
+ 
+ #include <dcomp.h>
+ #include <dwmapi.h>
++#include "util/ps4_frame_channel.h"
+ 
+ #if defined(__GNUC__)
+ #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"      // warning: cast to pointer from integer of different size
+@@ -50,19 +52,28 @@
  
  struct wsi_win32;
  
@@ -280,11 +288,12 @@
           fprintf(stderr, "wsi: [%llu] %s: %llu ms\n", t0 % 100000, what, ms);
     }
  };
-@@ -133,6 +143,12 @@
+@@ -133,6 +144,13 @@
     HWND wnd;
     VkFormat format;
     bool retired;
 +   bool bridge_only;
++   ps4_frame_channel *timing;
 +   uint32_t period_us;
 +   SRWLOCK pacing_lock; /* Zero initialized. Never nests with acquire_mutex. */
 +   HANDLE pacing_timer;
@@ -293,7 +302,7 @@
     ID3D12Fence              **d3d12_blit_fences;
     struct wsi_win32_image     images[0];
  };
-@@ -437,6 +453,13 @@
+@@ -437,6 +455,13 @@
     return vk_outarray_status(&out);
  }
  
@@ -307,7 +316,7 @@
  static const VkPresentModeKHR present_modes_gdi[] = {
     VK_PRESENT_MODE_FIFO_KHR,
  };
-@@ -454,7 +477,10 @@
+@@ -454,7 +479,10 @@
  {
     const VkPresentModeKHR *array;
     size_t array_size;
@@ -319,7 +328,7 @@
        array = present_modes_gdi;
        array_size = ARRAY_SIZE(present_modes_gdi);
     } else {
-@@ -556,6 +582,7 @@
+@@ -556,6 +584,7 @@
                                              out_handle);
        if (hr != S_OK) {
           win32_image->dxgi.blit_res->Release();
@@ -327,7 +336,7 @@
           return VK_ERROR_OUT_OF_DEVICE_MEMORY;
        }
     }
-@@ -572,7 +599,6 @@
+@@ -572,7 +601,6 @@
     ID3D12Resource *src = win32_image->dxgi.blit_res;
     ID3D12Resource *dst = win32_image->dxgi.swapchain_res;
     HRESULT hr;
@@ -335,7 +344,7 @@
  
     d3d12_device = (ID3D12Device *)wsi_device->win32.get_d3d12_device(chain->base.device);
     hr = d3d12_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-@@ -585,6 +611,7 @@
+@@ -585,6 +613,7 @@
                                          IID_PPV_ARGS(&win32_image->dxgi.cmd_list));
     if (FAILED(hr)) {
        win32_image->dxgi.cmd_alloc->Release();
@@ -343,7 +352,7 @@
        return VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
  
-@@ -615,7 +642,8 @@
+@@ -615,7 +644,8 @@
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
     cmd_list->ResourceBarrier(1, &barrier);
  
@@ -353,7 +362,7 @@
  
     return VK_SUCCESS;
  }
-@@ -805,26 +833,37 @@
+@@ -805,26 +835,37 @@
     chain->wnd = win32_surface->hwnd;
     image->chain = chain;
  
@@ -402,7 +411,7 @@
     return VK_SUCCESS;
  }
  
-@@ -833,6 +872,9 @@
+@@ -833,6 +874,9 @@
                         const VkAllocationCallbacks *allocator,
                         struct wsi_win32_image *image)
  {
@@ -412,16 +421,17 @@
     if (image->dxgi.swapchain_res)
        image->dxgi.swapchain_res->Release();
  
-@@ -866,6 +908,8 @@
+@@ -866,6 +910,9 @@
        vk_free(allocator, chain->d3d12_blit_fences);
     }
  
++   ps4_fc_close(chain->timing);
 +   if (chain->pacing_timer)
 +      CloseHandle(chain->pacing_timer);
     wsi_swapchain_finish(&chain->base);
  
     u_cnd_monotonic_destroy(&chain->acquire_cond);
-@@ -885,39 +929,32 @@
+@@ -885,39 +932,32 @@
     return &chain->images[image_index].base;
  }
  
@@ -483,7 +493,7 @@
  }
  
  static bool
-@@ -1073,9 +1110,17 @@
+@@ -1073,9 +1113,17 @@
   */
  static VkResult
  wsi_win32_complete_present(struct wsi_win32_swapchain *chain,
@@ -503,7 +513,7 @@
     chain->status = result;
     if (result == VK_SUCCESS && present_id > chain->completed_present_id)
        chain->completed_present_id = present_id;
-@@ -1138,50 +1183,66 @@
+@@ -1138,50 +1186,67 @@
  typedef long (*wsi_win32_bridge_fn)(void *, unsigned long long, unsigned, unsigned, unsigned, unsigned, unsigned);
  
  static wsi_win32_bridge_fn
@@ -588,10 +598,12 @@
  
 -static bool
 -wsi_win32_present_by_bridge(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image)
+-{
 +static VkResult
 +wsi_win32_present_by_bridge(struct wsi_win32_swapchain *chain, struct wsi_win32_image *image,
-+                            wsi_win32_bridge_fn bridge)
- {
++                            wsi_win32_bridge_fn bridge, ULONG *completed = nullptr)
++{
++   if (completed) *completed = 0;
     const struct wsi_device *wsi = chain->wsi->wsi;
 -   static bool failed;
     unsigned format;
@@ -606,7 +618,7 @@
     switch (chain->format) {
     case VK_FORMAT_B8G8R8A8_UNORM:
     case VK_FORMAT_B8G8R8A8_SRGB:
-@@ -1192,87 +1253,46 @@
+@@ -1192,87 +1257,48 @@
        format = 1;
        break;
     default:
@@ -705,6 +717,8 @@
 +   }
 +   if (retry)
 +      p_atomic_set(&chain->bridge_retry_ms, 0);
++   /* DXGI_STATUS_OCCLUDED accepts a present but has no desktop frame. */
++   if (completed && hr == S_OK) *completed = PS4_FC_VK;
 +   return VK_SUCCESS;
 +}
 +
@@ -725,7 +739,7 @@
           for (unsigned x = 0; x < chain->extent.width; x++) {
              dptr[x * 4 + 0] = ptr[x * 4 + 2];
              dptr[x * 4 + 1] = ptr[x * 4 + 1];
-@@ -1280,11 +1300,46 @@
+@@ -1280,11 +1306,46 @@
              dptr[x * 4 + 3] = ptr[x * 4 + 3];
           }
        } else {
@@ -773,7 +787,7 @@
  
     HDC window_dc = GetDC(chain->wnd);
     HDC memory_dc = window_dc ? CreateCompatibleDC(window_dc) : NULL;
-@@ -1302,11 +1357,117 @@
+@@ -1302,11 +1363,123 @@
        DeleteDC(memory_dc);
     if (window_dc)
        ReleaseDC(chain->wnd, window_dc);
@@ -867,6 +881,7 @@
 +   }
 +
 +   RECT rect;
++   ULONG completed = 0;
 +   VkResult result = VK_SUCCESS;
 +   if (!GetClientRect(chain->wnd, &rect))
        result = VK_ERROR_SURFACE_LOST_KHR;
@@ -881,9 +896,11 @@
 +         result = VK_ERROR_SURFACE_LOST_KHR;
 +      } else {
 +         result = chain->wsi->wsi->win32.get_memory_va ?
-+            wsi_win32_present_by_bridge(chain, image, wsi_win32_bridge()) : VK_NOT_READY;
-+         if (result == VK_NOT_READY)
++            wsi_win32_present_by_bridge(chain, image, wsi_win32_bridge(), &completed) : VK_NOT_READY;
++         if (result == VK_NOT_READY) {
 +            result = wsi_win32_present_gdi(chain, image);
++            if (result == VK_SUCCESS) completed = PS4_FC_VK_GDI;
++         }
 +      }
 +      if (result == VK_SUCCESS && (present_id || chain->base.present_mode == VK_PRESENT_MODE_FIFO_KHR) &&
 +          FAILED(DwmFlush()))
@@ -891,11 +908,14 @@
 +   }
 +   if (result == VK_SUCCESS)
 +      wsi_win32_pace(chain);
-+   return wsi_win32_complete_present(chain, present_id, result, image);
++   result = wsi_win32_complete_present(chain, present_id, result, image);
++   if (result == VK_SUCCESS && completed)
++      ps4_fc_publish(chain->timing, completed, chain->wnd);
++   return result;
  }
  
  static VkResult
-@@ -1361,11 +1522,12 @@
+@@ -1361,11 +1534,12 @@
        desc.BufferUsage |= DXGI_USAGE_RENDER_TARGET_OUTPUT;
  
     IDXGISwapChain1 *swapchain1;
@@ -911,7 +931,7 @@
  
     if (!surface->target &&
         FAILED(wsi->dxgi.dcomp->CreateTargetForHwnd(surface->base.hwnd, false, &surface->target)))
-@@ -1387,6 +1549,8 @@
+@@ -1387,6 +1561,8 @@
     chain->d3d12_blit_fences = (ID3D12Fence**)vk_zalloc(&chain->base.alloc,
           create_info->minImageCount * sizeof(ID3D12Fence *),
           8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
@@ -920,7 +940,7 @@
     for (unsigned i = 0; i < create_info->minImageCount; i++) {
        const VkSemaphoreTypeCreateInfo type_info = {
           VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
-@@ -1416,7 +1580,9 @@
+@@ -1416,7 +1592,9 @@
           chain->base.blit.semaphores[i],
           VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT,
        };
@@ -931,7 +951,7 @@
        hr = d3d12_device->OpenSharedHandle(handle,
                                            IID_PPV_ARGS(&chain->d3d12_blit_fences[i]));
        CloseHandle(handle);
-@@ -1453,6 +1619,12 @@
+@@ -1453,6 +1631,12 @@
  
     const unsigned num_images = create_info->minImageCount;
     struct wsi_win32_swapchain *chain;
@@ -944,7 +964,7 @@
     size_t size = sizeof(*chain) + num_images * sizeof(chain->images[0]);
  
     chain = (wsi_win32_swapchain *)vk_zalloc(allocator, size,
-@@ -1484,6 +1656,20 @@
+@@ -1484,6 +1668,20 @@
     struct wsi_cpu_image_params cpu_image_params = {
        { WSI_IMAGE_TYPE_CPU },
     };
@@ -965,7 +985,14 @@
  
     bool supports_dxgi = wsi->dxgi.factory &&
                          wsi->dxgi.dcomp &&
-@@ -1535,7 +1721,7 @@
+@@ -1530,12 +1728,14 @@
+          goto fail;
+    }
+ 
++   if (wsi_device->win32.get_memory_va && !chain->dxgi)
++      chain->timing = ps4_fc_open();
+    *swapchain_out = &chain->base;
+ 
     return VK_SUCCESS;
  
  fail:

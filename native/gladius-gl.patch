@@ -868,7 +868,7 @@
  wglCopyContext(
 --- a/src/gallium/targets/wgl/wgl.c
 +++ b/src/gallium/targets/wgl/wgl.c
-@@ -71,6 +71,7 @@
+@@ -71,9 +71,11 @@
   * next to this one takes by its GPU virtual address and shows on the window through a composition swap chain
   * (frontends/d3d10umd/WindowBridge.h) - no copy through the CPU.
   */
@@ -876,7 +876,11 @@
  #include "amdgpu/wddm/amdgpu_wddm_public.h"
  #include "util/u_inlines.h"
  #include "util/simple_mtx.h"
-@@ -82,39 +83,43 @@
++#include "util/ps4_frame_channel.h"
+ #include "util/format/u_format.h"
+ 
+ static bool use_radeonsi_wddm = false;
+@@ -82,39 +84,43 @@
                                unsigned pitch_bytes, unsigned format, unsigned sync_interval);
  
  #ifdef _WIN64
@@ -941,7 +945,7 @@
     return fn;
  }
  
-@@ -126,12 +131,17 @@
+@@ -126,12 +132,17 @@
   * processor could not start the next frame while the GPU drew this one, so a frame cost the sum of the two instead
   * of the larger. Minecraft ran at about 30 frames a second with the GPU 42 % busy and no core full.
   *
@@ -965,7 +969,7 @@
  struct wddm_frame {
     struct pipe_resource *stage;
     struct pipe_fence_handle *fence;
-@@ -144,9 +154,79 @@
+@@ -144,30 +155,146 @@
     wgl_bridge_fn bridge;
     struct pipe_resource *stage[WDDM_STAGES];
     struct wddm_frame queue[WDDM_STAGES];
@@ -977,7 +981,7 @@
 +   ULONGLONG retry_ms;  /* consumer only */
     HANDLE idle, work, thread;      /* idle: stage textures free to fill; work: frames queued */
  } wddm_presenter;
-+
+ 
 +/* In-process diagnostics only. No pointer or cross-process access. The test
 + * waits for real completions: a successful SwapBuffers merely queued work.
 + * Each counter wraps modulo 2^32. A slot query is not a multi-word snapshot. */
@@ -1043,10 +1047,14 @@
 +   reader->texture_unmap(reader, transfer);
 +   return drawn;
 +}
- 
++
  static DWORD WINAPI
  radeonsi_wddm_presenter(void *unused)
-@@ -157,14 +237,55 @@
+ {
+    (void)unused;
++   ps4_frame_channel *timing = ps4_fc_open();
+    /* The frame is done when this thread has handed it on: above the application's workers. */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     for (;;) {
        struct wddm_frame *f;
  
@@ -1058,7 +1066,7 @@
 -      }
 -      wddm_presenter.bridge(f->window, f->va, f->stage->width0, f->stage->height0, f->pitch, 0, 0);
 -      wddm_presenter.consumed++;
-+      if (WaitForSingleObject(wddm_presenter.work, INFINITE) != WAIT_OBJECT_0) return 1;
++      if (WaitForSingleObject(wddm_presenter.work, INFINITE) != WAIT_OBJECT_0) break;
 +      f = &wddm_presenter.queue[wddm_presenter.consumed];
 +      // Never hand an unfinished texture to the D3D context or recycle it
 +      // after a failed wait. Leave outstanding resources owned until exit.
@@ -1066,7 +1074,7 @@
 +         wddm_reject(DXGI_ERROR_DEVICE_HUNG);
 +         InterlockedExchange(&wddm_presenter.failed, 1);
 +         ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
-+         return 1;
++         break;
 +      }
 +      wddm_presenter.screen->fence_reference(wddm_presenter.screen, &f->fence, NULL);
 +      DWORD pid = 0;
@@ -1081,7 +1089,7 @@
 +            wddm_reject(hr);
 +            InterlockedExchange(&wddm_presenter.failed, 1);
 +            ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
-+            return 1;
++            break;
 +         }
 +         if (FAILED(hr)) {
 +            if (!suspended) {
@@ -1093,13 +1101,15 @@
 +                  wddm_presenter.retry_window = f->window;
 +               }
 +            }
-+            if (!wddm_presenter.bridge_only && radeonsi_wddm_gdi(f))
++            if (!wddm_presenter.bridge_only && radeonsi_wddm_gdi(f)) {
 +               InterlockedIncrement(&wddm_counts[WGL_GDI]);
-+            else
++               ps4_fc_publish(timing, PS4_FC_WGL_GDI, f->window);
++            } else
 +               wddm_reject(hr);
 +         } else if (hr == S_OK) {
 +            wddm_presenter.retry_ms = 0;
 +            InterlockedIncrement(&wddm_counts[WGL_BRIDGED]);
++            ps4_fc_publish(timing, PS4_FC_WGL, f->window);
 +         } else {
 +            InterlockedIncrement(&wddm_counts[WGL_SKIPPED]); /* e.g. DXGI_STATUS_OCCLUDED */
 +         }
@@ -1109,8 +1119,14 @@
 +      if (++wddm_presenter.consumed == wddm_presenter.depth) wddm_presenter.consumed = 0;
        ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
     }
-    return 0;
-@@ -176,25 +297,43 @@
+-   return 0;
++   InterlockedExchange(&wddm_presenter.failed, 1);
++   ps4_fc_close(timing);
++   return 1;
+ }
+ 
+ static void
+@@ -176,25 +303,43 @@
     static simple_mtx_t lock = SIMPLE_MTX_INITIALIZER;
     static struct pipe_context *own;
     HWND window = WindowFromDC(hDC);
@@ -1163,7 +1179,7 @@
        simple_mtx_unlock(&lock);
        return;
     }
-@@ -203,17 +342,21 @@
+@@ -203,17 +348,21 @@
           own = screen->context_create(screen, NULL, 0);
        ctx = own;
     }
@@ -1194,7 +1210,7 @@
        stage = NULL;
     }
     if (!stage) {
-@@ -229,10 +372,12 @@
+@@ -229,10 +378,12 @@
        templ.bind = PIPE_BIND_RENDER_TARGET | PIPE_BIND_LINEAR;
        stage = wddm_presenter.stage[slot] = screen->resource_create(screen, &templ);
     }
@@ -1209,7 +1225,7 @@
        u_box_2d(0, 0, res->width0, res->height0, &blit.src.box);
        blit.dst.resource = stage;
        blit.dst.format = stage->format;
-@@ -249,9 +394,14 @@
+@@ -249,9 +400,14 @@
        frame->window = window;
        frame->va = va;
        frame->pitch = pitch;
@@ -1226,7 +1242,7 @@
        ReleaseSemaphore(wddm_presenter.idle, 1, NULL);
     }
     simple_mtx_unlock(&lock);
-@@ -312,7 +462,12 @@
+@@ -312,7 +468,12 @@
     UNUSED bool sw_only = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
  
  #ifdef GALLIUM_RADEONSI_WDDM
@@ -1240,7 +1256,7 @@
        struct amdgpu_wddm_adapter adapter = {0};       /* LUID 0: the first adapter of this driver */
        struct pipe_screen_config config = {0};
        struct pipe_screen *screen = radeonsi_screen_create_wddm(&adapter, &config);
-@@ -325,12 +480,20 @@
+@@ -325,12 +486,20 @@
     }
  #endif
  
