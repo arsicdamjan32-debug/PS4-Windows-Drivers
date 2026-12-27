@@ -1,5 +1,7 @@
 # Local Windows build inputs
 
+For the **0.9.1 Windows installer**, use the [setup build and tests](../setup/README.md). They rebuild the control panel against the pinned 0.9.0 driver payload. The steps below describe the native dependencies and earlier portable kits. Keep the official input ZIP in a separate directory when rebuilding those kits.
+
 ## PS4 Pro only edition v0.9.0-pro.1
 
 Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
