@@ -57,7 +57,28 @@
      for (row=0;row<Height;row++)
          RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,
              (const UCHAR*)Source+(SIZE_T)row*SourcePitch,(SIZE_T)Width*4);
-@@ -10563,6 +10595,7 @@
+@@ -10404,7 +10436,7 @@
+     RECT whole;
+     const RECT* rects;
+     UINT count, i, rows = 0;
+-    LONG dx, dy;                        // destination to source offset (no scaling: the rectangles are the same size)
++    LONGLONG dx, dy;                    // destination to source offset (no scaling: the rectangles are the same size)
+     const char* why = NULL;
+     UCHAR* dst;                          // where the copy lands: Device->Framebuffer, or the flipped surface below
+     SIZE_T dstLength;
+@@ -10422,8 +10454,9 @@
+     else if (KeGetCurrentIrql() != PASSIVE_LEVEL) why = "IRQL";
+     else if (Context->RootPhysical == 0) why = "context has no root";
+     else if (framebuffer == NULL || framebufferLength == 0) why = "no framebuffer";
+-    else if (Present->DstRect.right - Present->DstRect.left != Present->SrcRect.right - Present->SrcRect.left ||
+-             Present->DstRect.bottom - Present->DstRect.top != Present->SrcRect.bottom - Present->SrcRect.top) why = "scaled";
++    else if (Present->SubRectCnt && !Present->pDstSubRects) why = "missing damage";
++    else if ((LONGLONG)Present->DstRect.right - Present->DstRect.left != (LONGLONG)Present->SrcRect.right - Present->SrcRect.left ||
++             (LONGLONG)Present->DstRect.bottom - Present->DstRect.top != (LONGLONG)Present->SrcRect.bottom - Present->SrcRect.top) why = "scaled";
+     if (why != NULL)
+     {
+         if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: %s", why);
+@@ -10563,12 +10596,13 @@
              if (dstSegment == BC250_WDDM_SEGMENT_VRAM &&
                  DcnTranslateCardAddress(raw[10], device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
                                          device->VramLength, &cpuPhysical) &&
@@ -65,16 +86,42 @@
                  cpuPhysical - (ULONGLONG)device->VramPhysical.QuadPart <= device->VramLength - d->Size) {
                  dstFirst = cpuPhysical;
                  dstLast = dstFirst + d->Size - 1;
-@@ -10673,6 +10706,8 @@
+             } else refused = "destination VA not mapped in this context and not in the VRAM segment";
+         }
+-        if (refused == NULL && dstFirst < last + 1 && first < dstLast + 1) refused = "overlaps the source";
++        if (refused == NULL && dstFirst <= last && first <= dstLast) refused = "overlaps the source";
+         if (refused != NULL)
+         {
+             static volatile LONG refusedLogs;
+@@ -10658,21 +10692,23 @@
+     else if (toFlip)
+     {
+         rects = &whole;
+-        count = 0;
++        count = 1;   // no damage list means the whole destination
+     }
+     else
+     {
+         rects = (Present->SubRectCnt != 0 && Present->pDstSubRects != NULL) ? Present->pDstSubRects : &whole;
+         count = (Present->SubRectCnt != 0 && Present->pDstSubRects != NULL) ? Present->SubRectCnt : 1;
+     }
+-    dx = Present->SrcRect.left - Present->DstRect.left;
+-    dy = Present->SrcRect.top - Present->DstRect.top;
++    dx = (LONGLONG)Present->SrcRect.left - Present->DstRect.left;
++    dy = (LONGLONG)Present->SrcRect.top - Present->DstRect.top;
+     // Liverpool: a CPU read of VRAM runs at about 3 MB/s, so a full-screen blit by CPU took 2.7 s inside
+     // SubmitCommandVirtual and the scheduler timed the node out (2026-12-02 03:33). With the source and the
+     // destination in the same layout, the rows the rectangles cover go to SDMA1 as one linear copy (whole rows: DWM's
      // source is its whole frame), and to the firmware scan-out too when the destination is the primary.
      if (device->Liverpool && device->FullWddm && !toFlip && destinationMap != NULL && destinationFirst != 0 &&
-         dx == 0 && dy == 0 && count != 0 && dstPitch == alloc->Pitch &&
-+        (count > 1 || Ps4FullRow(rects[0].left, rects[0].right, Present->DstRect.left, Present->DstRect.right,
-+                                dstWidth, alloc->Width, dstPitch)) &&
+-        dx == 0 && dy == 0 && count != 0 && dstPitch == alloc->Pitch &&
++        dx == 0 && dy == 0 && count == 1 && dstPitch == alloc->Pitch &&
++        Ps4FullRow(rects[0].left, rects[0].right, Present->DstRect.left, Present->DstRect.right,
++                   dstWidth, alloc->Width, dstPitch) &&
          WddmRedFirst(alloc->Format) == destinationRedFirst)
      {
          const ULONGLONG vram = (ULONGLONG)device->VramPhysical.QuadPart, mc = device->VramMcBase;
-@@ -10724,6 +10759,8 @@
+@@ -10724,6 +10760,8 @@
          if (bottom > (LONG)dstHeight) bottom = (LONG)dstHeight;
          if (left + dx < 0 || top + dy < 0 || right + dx > (LONG)alloc->Width || bottom + dy > (LONG)alloc->Height) continue;
          if (right <= left || bottom <= top) continue;
@@ -83,7 +130,7 @@
          // Liverpool: the rectangle on SDMA1, whatever its place and the two pitches (LiverpoolRectCopy). The CPU loop
          // below stays for a byte-order change, a flip target and a start whose SDMA1 path closed.
          if (device->Liverpool && device->FullWddm && !toFlip && device->VramEnabled &&
-@@ -10736,7 +10773,7 @@
+@@ -10736,7 +10774,7 @@
              const ULONG bytes = (ULONG)(right - left) * 4u, n = (ULONG)(bottom - top);
              const ULONGLONG srcOff = (ULONGLONG)(top + dy) * alloc->Pitch + (ULONGLONG)(left + dx) * 4;
              const ULONGLONG dstOff = (ULONGLONG)top * dstPitch + (ULONGLONG)left * 4;
@@ -92,7 +139,7 @@
              if (target != 0 && first >= vram &&
                  srcOff + (ULONGLONG)(n - 1) * alloc->Pitch + bytes <= alloc->Size &&
                  dstOff + (ULONGLONG)(n - 1) * dstPitch + bytes <= dstLength &&
-@@ -10762,7 +10799,7 @@
+@@ -10762,7 +10800,7 @@
              if (dstOff + bytes > dstLength || src + bytes > alloc->Size) break;
              WddmCopyColorRow(dst + dstOff, map + src, bytes,
                  WddmRedFirst(alloc->Format) != destinationRedFirst);
@@ -101,7 +148,7 @@
                  right <= (LONG)post->Width && y < (LONG)post->Height)
              {
                  SIZE_T postOffset = (SIZE_T)y * post->Pitch + (SIZE_T)left * 4;
-@@ -12111,16 +12148,9 @@
+@@ -12111,16 +12149,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {

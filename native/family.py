@@ -16,6 +16,7 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
+    blit=runpy.run_path(str(root/'native/blit.py'))
     stage=runpy.run_path(str(root/'native/stage.py'))
     for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['state_kernel.c','liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
@@ -440,7 +441,7 @@ BOOLEAN LiverpoolFrameCopy(''')
         if name=='wddm.c':
             # The one-rectangle fast path previously expanded a cursor-sized
             # update across the full pitch. Use the exact rectangular SDMA path
-            # below for a partial row or padded surface. Retain DWM batching.
+            # below for a partial row or padded surface.
             code=replace(code,'static void WddmCopyColorRow(','''static BOOLEAN Ps4FullRow(LONG left, LONG right, LONG targetLeft, LONG targetRight,
                           ULONG width, ULONG sourceWidth, ULONG pitch)
 {
@@ -449,9 +450,6 @@ BOOLEAN LiverpoolFrameCopy(''')
 }
 
 static void WddmCopyColorRow(''')
-            code=replace(code,'        dx == 0 && dy == 0 && count != 0 && dstPitch == alloc->Pitch &&', '''        dx == 0 && dy == 0 && count != 0 && dstPitch == alloc->Pitch &&
-        (count > 1 || Ps4FullRow(rects[0].left, rects[0].right, Present->DstRect.left, Present->DstRect.right,
-                                dstWidth, alloc->Width, dstPitch)) &&''')
             # A flip being enabled does not mean a flip has reached the display.
             # Match the whole-frame mirror policy while still scanning the GOP.
             code=replace(code,'            const BOOLEAN mirror = destinationPrimary && !device->VidPnFlipEnabled;',
@@ -504,6 +502,7 @@ static void WddmCopyColorRow(''')
             code=replace(code,'        S->LiverpoolThermalLimits = 1;',"""        if (ReadTemperature) InterlockedExchange64(&Ps4Temp,S->TemperatureValid ?
             ((KeQueryInterruptTime()/10000u)<<16) | (ULONG)(S->TemperatureMc/100) : 0);
         S->LiverpoolThermalLimits = 1;""")
+        code=blit['apply'](name,code,replace,pro)
         if not pro: code=stage['harden'](name,code)
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))

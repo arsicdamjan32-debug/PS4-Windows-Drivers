@@ -241,7 +241,8 @@ assert wddm.index('status=GpuStartupInitialize(Device,startup);')<wddm.index('In
 reset='InterlockedExchange(&g_FrameCopyClosed, 0);'
 assert frame.count(reset)==1 and frame.index('status = GfxLiverpoolStart(')<frame.index(init)<frame.index(reset)<frame.index('hw->PagingStarted = TRUE;')
 assert 'return status;' in frame[frame.index('status = GfxLiverpoolStart('):frame.index(init)]
-assert '(count > 1 || Ps4FullRow(rects[0].left' in wddm and 'if (mirrorPost &&' in wddm
+assert '&& count == 1 && dstPitch == alloc->Pitch &&' in wddm and 'if (mirrorPost &&' in wddm
+assert 'count > 1 || Ps4FullRow' not in wddm and 'goto blitStats;' in wddm
 (b/'frame-copy.inc').write_text(frame[frame.index('static BOOLEAN Ps4CopyRange('):frame.index('// The frame copies since')])
 (b/'frame-reset.inc').write_text(frame[frame.index(init):frame.index('    // Node 0:',frame.index(init))])
 def extract(signature):
@@ -267,7 +268,7 @@ sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c'
 sp.run([b/'model-tests.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-engine.exe'],cwd=b,check=True)
 sp.run([b/'test-engine.exe'],check=True)
-sp.run([clang,'-std=c11','-O2','-I.','../native/test-frame-copy.c','-o','test-frame-copy.exe'],cwd=b,check=True)
+sp.run([clang,'-std=c11','-O2','-I.','-I../native','-Ibase/driver/kmd','../native/test-frame-copy.c','-o','test-frame-copy.exe'],cwd=b,check=True)
 sp.run([b/'test-frame-copy.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)
 sp.run([b/'test-start.exe'],cwd=b,check=True)
