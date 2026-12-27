@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup91' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup92' }
 $dir = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $exe = Join-Path $dir 'Smoke-Liverpool.exe'
 $root = Join-Path $dir 'PrivateInstall'

@@ -12,7 +12,7 @@ BUILD = ROOT / 'build'
 SETUP = ROOT / 'setup'
 KIT = 'Liverpool-v0.9.0-test.1.zip'
 BASE_SHA = 'ba2e833fbc2efcb4b42ca832468c2d1d7329577c0a68a0f4a436a038d4c5f441'
-NAME = 'Liverpool-Setup-v0.9.1-x64'
+NAME = 'Liverpool-Setup-v0.9.2-x64'
 
 
 def digest(path):
@@ -126,7 +126,7 @@ if __name__ == '__main__':
     cli = ArgumentParser(description=__doc__)
     cli.add_argument('--kit', type=Path, default=ROOT / KIT)
     cli.add_argument('--iscc', type=Path, default=BUILD / 'inno711/ISCC.exe')
-    cli.add_argument('--out', type=Path, default=BUILD / 'setup91')
+    cli.add_argument('--out', type=Path, default=BUILD / 'setup92')
     cli.add_argument('--smoke', action='store_true', help='also build a private, non-admin test installer')
     cli.add_argument('--smoke-only', action='store_true', help='build only the private installer')
     build(cli.parse_args())

@@ -23,12 +23,12 @@ AppId=Liverpool.Graphics.PS4
 PrivilegesRequired=admin
 #endif
 AppName={#Product}
-AppVersion=0.9.1
+AppVersion=0.9.2
 AppPublisher=Liverpool community project
 AppPublisherURL={#Repo}
 AppSupportURL={#Repo}/issues
 AppUpdatesURL={#Repo}/releases
-VersionInfoVersion=0.9.1.0
+VersionInfoVersion=0.9.2.0
 VersionInfoDescription=Liverpool Graphics Setup
 SetupArchitecture=x64
 ArchitecturesAllowed=x64os
@@ -54,7 +54,7 @@ WizardImageFile={#Work}\hero.png
 WizardSmallImageFile={#Work}\small.png
 Compression=lzma2/normal
 SolidCompression=yes
-OutputBaseFilename=Liverpool-Setup-v0.9.1-x64
+OutputBaseFilename=Liverpool-Setup-v0.9.2-x64
 
 [LangOptions]
 DialogFontName=Segoe UI
@@ -226,7 +226,7 @@ begin
     end;
     Advice := 'You can open the dashboard and use the game launcher. GPU installation requires a matching PS4, PS4 Slim or PS4 Pro running 42EDK II.';
   end;
-  WizardForm.WelcomeLabel2.Caption := 'VERSION  0.9.1     /     WINDOWS  x64' + #13#10#13#10 + Summary + #13#10#13#10 + Advice + #13#10#13#10 +
+  WizardForm.WelcomeLabel2.Caption := 'VERSION  0.9.2     /     WINDOWS  x64' + #13#10#13#10 + Summary + #13#10#13#10 + Advice + #13#10#13#10 +
     'Setup copies the panel and driver files. It leaves your active display driver and boot settings unchanged.';
 end;
 

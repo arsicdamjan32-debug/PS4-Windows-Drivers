@@ -1,6 +1,6 @@
-# Liverpool Graphics 0.9.1 for Windows x64
+# Liverpool Graphics 0.9.2 for Windows x64
 
-Use **Liverpool-Setup-v0.9.1-x64.exe** for PS4 Fat, Slim and Pro. The ZIP contains the same installer. Extract it first. The source archives on GitHub are for developers.
+Use **Liverpool-Setup-v0.9.2-x64.exe** for PS4 Fat, Slim and Pro. The ZIP contains the same installer. Extract it first. The source archives on GitHub are for developers.
 
 ## Install the panel
 
@@ -22,8 +22,18 @@ The full panel needs .NET Framework 4.8 and Windows graphics components. When th
 - **Requested 8** only records a request. If startup is unconfirmed, save a report instead of repeating the request or rebooting in a loop. Verify live WDDM in D0 and run the graphics tests before trying a game.
 - See the [all-model recovery guide](ACCELERATION.md) or [PS4 Pro guide](PS4-PRO.md). The v0.9.0 driver binaries are unchanged in this panel update.
 
+## If an earlier panel showed “Setup returned 1”
+
+Exit the old panel from the tray, run this installer once and open **Home > GPU setup**. This updates the panel without reinstalling the display driver. Keep the existing driver in place while checking its status.
+
+- If **Display driver** shows **Driver started**, Windows has started the driver. Hardware rendering has its own status. Keep the desktop active for two minutes, refresh and select **Save report**.
+- If a previous Stage 8 attempt did not finish, save the report first. Select **Return to Stage 0** if offered. Restart once only after the panel confirms that Stage 0 was saved. Wait two minutes on the desktop and check the panel again. Do not repeat the failed test.
+- If the adapter is missing, the service or version differs, or Device Manager reports a problem, save a report and record the Windows problem code before restarting or making any further driver changes.
+
+The report can include the last matching Windows driver update from the end of the SetupAPI log. This historical record excludes paths, command lines and device instance strings. Save the report before exiting the panel to include any installer step and error from this session. Review it before sharing.
+
 ## Repair and removal
 
 Exit Liverpool, then rerun the EXE to restore packaged files or change shortcut options. The installer leaves older portable folders alone. To remove the installed app, use **Settings > Apps > Liverpool Graphics > Uninstall**. This preserves game profiles under %LOCALAPPDATA%\Liverpool, any active Windows drivers and local test certificates. Use the recovery guide to roll back a driver separately before removing the panel. Removing the app alone cannot restore a failed display driver.
 
-This unofficial community package uses [Inno Setup](https://jrsoftware.org/isinfo.php). Driver notices and third-party license files are installed with the package. See the [release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.1-test.1) for checksums and the corresponding vkd3d-proton source.
+This unofficial community package uses [Inno Setup](https://jrsoftware.org/isinfo.php). Driver notices and third-party license files are installed with the package. The [0.9.1 release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.1-test.1) contains the corresponding source for the unchanged vkd3d-proton binaries. Use the checksums that match your installer version.
