@@ -74,8 +74,8 @@ partial class Dashboard {
         if(id==2 && value.Contains("only software"))return "Only software adapters were found. Open Advisors to check the PS4 driver startup.";
         return value;
     }
-    static async Task<string> RunDiagnostic(string command){
-        try{return await Task.Run(()=>GlProbe.RunChild(command));}
+    static async Task<string> RunDiagnostic(string command,System.Diagnostics.ProcessStartInfo game=null){
+        try{return await Task.Run(()=>GlProbe.RunChild(command,game));}
         catch(Exception ex){return "Probe unavailable ("+ex.GetType().Name+")";}
     }
     void SetTesting(bool value){
@@ -98,10 +98,15 @@ partial class Dashboard {
     }
     // Launch preflight uses exactly the same isolated tests as this page. A
     // previous pass, CPU comparison or free-form diagnostic text never suffices.
-    async Task<string> ProbeOne(int i,int generation){
+    async Task<string> ProbeOne(int i,int generation,System.Diagnostics.ProcessStartInfo game=null){
         notice.Text="Testing "+apiNames[i]+" in a separate process...";
         outcomes[i]=null;apiResults[i].Text="Running...";apiResults[i].ForeColor=white;
-        string value=await RunDiagnostic(apiCodes[i]);
+        if(game==null && i<HardwareTests){
+            var test=new Game{Exe=Application.ExecutablePath};
+            test.Options[5]=1; // never turn a hardware test into a CPU comparison
+            game=test.BuildInfo(profiles[global.SelectedIndex],ApiSettings);
+        }
+        string value=await RunDiagnostic(apiCodes[i],game);
         if(IsDisposed || Disposing || generation!=deviceGeneration)return null;
         outcomes[i]=DateTime.UtcNow.ToString("u")+"    "+value;
         apiResults[i].Text=BriefResult(i,value);

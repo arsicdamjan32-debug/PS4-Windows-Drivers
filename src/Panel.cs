@@ -239,7 +239,7 @@ partial class Dashboard:Form {
         for(int i=0;i<6;i++) Selected.Options[i]=inputs[i].SelectedIndex;
         SaveDetails();Game.Save(db,entries);
     }
-    void Preset(int[] options){if(Selected==null){AddGame();if(Selected==null)return;}Selected.Options=options;LoadGame();Save();}
+    void Preset(int[] options){if(Selected==null){AddGame();if(Selected==null)return;}Selected.Options=options;Selected.Render=new int[RenderOptions.Count];LoadGame();Save();}
     void AddGame(){
         using(var dlg=new OpenFileDialog{Filter="Game executable (*.exe)|*.exe",Title="Select the game executable",RestoreDirectory=true}){
             if(dlg.ShowDialog(this)!=DialogResult.OK)return;

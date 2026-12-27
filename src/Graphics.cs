@@ -58,11 +58,12 @@ partial class Dashboard {
         slider.AccessibleDescription=defaults[0].Text;slider.Invalidate();
         viewButton.Text=advanced?"Advanced View":"Basic View";
         advancedOptions.Visible=advanced;basicOptions.Visible=!advanced;
+        apiOptions.Visible=apiHeading.Visible=advanced;profilePreview.Visible=!advanced;
     }
     void ChangeOption(int index,int option){
         if(option==defaults[index].SelectedIndex)return;
         if(global.SelectedIndex!=4){
-            profiles[4]=(int[])profiles[global.SelectedIndex].Clone();global.SelectedIndex=4;
+            CopyPreset();global.SelectedIndex=4;
         }
         defaults[index].SelectedIndex=option;
     }
@@ -173,7 +174,7 @@ partial class Dashboard {
             GraphicText(left,Game.Titles[i],12,0,342,62,15,white);
             var c=defaults[i]=new ComboBox();AddSelector(row,c,S(382),Math.Max(3,(S(62)-28)/2),S(330));
             c.Items.AddRange(Game.Labels[i]);c.AccessibleName=Game.Titles[i];
-            c.SelectedIndexChanged+=delegate{if(!changing && global.SelectedIndex!=4){int option=defaults[j].SelectedIndex;profiles[4]=(int[])profiles[global.SelectedIndex].Clone();profiles[4][j]=option;global.SelectedIndex=4;}else SaveProfile();};
+            c.SelectedIndexChanged+=delegate{if(!changing && global.SelectedIndex!=4){int option=defaults[j].SelectedIndex;CopyPreset();profiles[4][j]=option;global.SelectedIndex=4;}else SaveProfile();};
         }
         basicOptions=Block(p,8,437,732,424);basicOptions.BackColor=bg;
         ToggleRow(5,0,"Require PS4 GPU","","Check the live driver and matching graphics test before launching a game.");
@@ -181,7 +182,8 @@ partial class Dashboard {
         ToggleRow(3,144,"Anisotropic filtering","Enhances texture clarity","Switch between 1x and 2x. Choose other levels in Advanced View.");
         ToggleRow(1,216,"Vertical sync","Synchronize frame delivery","Request synchronization with the display refresh rate.");
         BuildLimit();
-        var card=Block(p,804,437,555,429);card.BackColor=raised;RoundPanel(card);
+        BuildApiOptions(p);
+        var card=profilePreview=Block(p,804,437,555,429);card.BackColor=raised;RoundPanel(card);
         var top=Block(card,0,0,555,76);top.BackColor=raised;
         previewTitle=GraphicText(top,"",13,0,518,49,15,white,true);
         var art=Block(card,0,76,555,312);art.Paint+=ProfileArt;
@@ -230,19 +232,21 @@ partial class Dashboard {
             if(state==0)g.DrawLine(Pens.Gray,28,28,34,28);
         };
     }
-    internal void CheckProfileControls(Action<bool,string> check){
+    internal void CheckProfileControls(Action<bool,string> check,Action render){
         if(!preview)throw new InvalidOperationException();
-        int original=global.SelectedIndex;int[] saved=(int[])profiles[4].Clone();
+        int original=global.SelectedIndex;int[] saved=(int[])profiles[4].Clone(),savedApi=(int[])apiCustom.Clone();
         tiles[1].PerformClick();switches[1].PerformClick();
         check(global.SelectedIndex==4 && defaults[1].SelectedIndex==1 && profiles[1][1]==2 && defaults[0].SelectedIndex==6,"Basic View clones the preset before editing");
         switches[5].PerformClick();check(defaults[5].SelectedIndex==0,"Disabling GPU requirement never forces CPU rendering");
         switches[5].PerformClick();check(defaults[5].SelectedIndex==1,"Require PS4 GPU selects hardware");
         for(int i=0;i<Game.Values[0].Length;i++)check(NearestCap(CapPosition(i))==i,"Frame slider round trip "+Game.Labels[0][i]);
         ChangeOption(0,7);check(limit.Text=="90","Frame slider selects mapped FPS");
-        viewButton.PerformClick();check(advancedOptions.Visible && !basicOptions.Visible,"Advanced View");
+        viewButton.PerformClick();check(advancedOptions.Visible && !basicOptions.Visible,"Advanced View");render();
         tiles[2].PerformClick();defaults[2].SelectedIndex=3;
         check(global.SelectedIndex==4 && defaults[2].SelectedIndex==3 && profiles[2][2]==2,"Advanced edits leave presets intact");
-        viewButton.PerformClick();profiles[4]=saved;global.SelectedIndex=original;
+        tiles[1].PerformClick();apiDefaults[2].SelectedIndex=4;apiDefaults[6].SelectedIndex=2;
+        check(global.SelectedIndex==4 && apiOptions.Visible && apiCustom[2]==4 && apiCustom[6]==2 && apiBase[2]==0 && profiles[4][0]==6,"OpenGL/Vulkan profile edits preserve shared preset");
+        viewButton.PerformClick();profiles[4]=saved;apiCustom=savedApi;global.SelectedIndex=original;SelectProfile();
     }
     // A linear FPS scale leaves Auto and Uncapped below the first real target.
     static double CapPosition(int i){

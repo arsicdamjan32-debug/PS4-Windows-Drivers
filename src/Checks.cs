@@ -396,7 +396,40 @@ internal static class Checks {
             check(GameCheck.Scan(exe).Contains("opengl32.dll"),"Read graphics imports for "+(x64?"x64":"x86"));
             Word(image,524,-1);File.WriteAllBytes(exe,image);check(GameCheck.Scan(exe).StartsWith("Unable"),"Reject invalid import range");
         }
+        var previous=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Game>(@"{""Exe"":""D:\\Games\\demo.exe"",""Options"":[6,1,1,2,2,1]}");
+        previous.Validate();
+        check(Array.TrueForAll(previous.Render,x=>x==0) && RenderOptions.Parse(new string[7]).Length==7,"Load earlier game and global graphics profiles");
+        var advanced=new Game{Exe=Application.ExecutablePath,Arguments="game only",Render=new[]{3,4,4,2,3,8,2}};
+        var sharedOptions=new[]{6,1,1,2,2,1};
+        var advancedInfo=advanced.LaunchInfo(sharedOptions);
+        var renderEnv=advancedInfo.EnvironmentVariables;
+        check(renderEnv["PS4_GL_FPS"]=="30" && renderEnv["PS4_WSI_FPS"]=="60" && renderEnv["WGL_SWAP_INTERVAL"]=="2" &&
+            renderEnv["PS4_GL_QUEUE"]=="3" && renderEnv["WGL_FORCE_MSAA"]=="4" && renderEnv["PS4_GL_GDI"]=="1" &&
+            renderEnv["PS4_GL_REQUIRE_GPU"]=="1" && renderEnv["PS4_WSI_BRIDGE"]=="only" && !renderEnv.ContainsKey("PS4_GL_BRIDGE_ONLY"),"Override GL and Vulkan independently without changing GPU rendering");
+        var probeInfo=new System.Diagnostics.ProcessStartInfo{WorkingDirectory=Environment.SystemDirectory};
+        RenderOptions.Clean(probeInfo);RenderOptions.CopyToProbe(advancedInfo,probeInfo);
+        check(Array.TrueForAll(RenderOptions.Keys,k=>renderEnv[k]==probeInfo.EnvironmentVariables[k]) && probeInfo.Arguments=="" && probeInfo.WorkingDirectory==Environment.SystemDirectory,"Preflight follows render settings without game arguments or search path");
+        var renderDefaults=new[]{2,2,3,3,1,18,3};
+        var overridden=new Game{Exe=Application.ExecutablePath}.LaunchInfo(sharedOptions,renderDefaults).EnvironmentVariables;
+        check(overridden["PS4_GL_FPS"]=="24" && overridden["PS4_WSI_FPS"]=="240" && overridden["WGL_SWAP_INTERVAL"]=="0" &&
+            overridden["PS4_GL_QUEUE"]=="2" && overridden["WGL_FORCE_MSAA"]=="8" && overridden["PS4_WSI_BRIDGE"]=="0" &&
+            !overridden.ContainsKey("PS4_GL_BRIDGE_ONLY"),"Global API overrides inherited including min and max FPS");
+        var normal=new Game{Exe=Application.ExecutablePath}.LaunchInfo(sharedOptions).EnvironmentVariables;
+        check(normal["PS4_GL_BRIDGE_ONLY"]=="1" && normal["PS4_WSI_BRIDGE"]=="only" && normal["PS4_GL_FPS"]=="60" && normal["PS4_WSI_FPS"]=="60" && normal["PS4_GL_QUEUE"]=="1","Hardware preset requires both GPU bridges and follows shared frame pacing");
+        var noOverrides=advanced.CleanLaunch();
+        check(Array.TrueForAll(RenderOptions.Keys,k=>!noOverrides.EnvironmentVariables.ContainsKey(k)),"Clean launch clears all graphics overrides");
+        for(int k=0;k<RenderOptions.Count;k++){
+            bool valid=true;int count=RenderOptions.Labels[k].Length;
+            for(int index=-1;index<=count;index++){
+                var candidate=new int[RenderOptions.Count];candidate[k]=index;
+                try{RenderOptions.Validate(candidate);if(index<0 || index>=count)valid=false;}
+                catch(InvalidDataException){if(index>=0 && index<count)valid=false;}
+            }
+            check(valid,"Check all profile bounds for "+RenderOptions.Title[k]);
+        }
         string path=output+".json";
+        Game.Save(path,new List<Game>{advanced});
+        check(String.Join("/",Game.Load(path)[0].Render)==String.Join("/",advanced.Render),"Per-game GL and Vulkan round-trip");
         Game.Save(path,new List<Game>{game});Game.Save(path,new List<Game>{game});
         var loaded=Game.Load(path)[0];var info=loaded.LaunchInfo();
         check(info.EnvironmentVariables["GALLIUM_DRIVER"]=="radeonsi" && !info.EnvironmentVariables.ContainsKey("LIBGL_ALWAYS_SOFTWARE") && !info.EnvironmentVariables.ContainsKey("PS4_GL_GDI"),"GPU game requests RadeonSI and removes software flags");
@@ -437,9 +470,10 @@ internal static class Checks {
             string[] pages={"","Game profiles","Global Gaming Experience","Performance","Fan response","Driver health","Display","Graphics tests"};
             for(int n=1;n<pages.Length;n++){
                 form.SelectPage(n);Capture(form,bmp,output+"."+n+".png");check(Has(form,pages[n]),"Dashboard "+pages[n]);
-                if(n==2)form.CheckProfileControls(check);
+                if(n==2)form.CheckProfileControls(check,delegate{Capture(form,bmp,output+".advanced.png");});
                 if(n==4){check(Has(form,"How to test the fan",true),"Firmware fan test guide");form.CheckCooling(check);}
             }
+            CheckSetupDialog(form.RenderEditor(advanced),output+".game-options.png","Inherit all",check);
             form.CheckNavigation(check);Capture(form,bmp,output+".8.png");
             form.SelectPage(9);form.CheckCpu(check);Capture(form,bmp,output+".9.png");form.CheckHud(check,output);
             check(Dashboard.BriefResult(0,"OpenGL 1.1 GDI Generic").Contains("CPU OpenGL") && Dashboard.BriefResult(1,"vkEnumeratePhysicalDevices -3").Contains("discovery"),"Explain display-only OpenGL and Vulkan errors");
@@ -455,7 +489,7 @@ internal static class Checks {
         }
         using(var compact=new Dashboard(true,true))using(var image=new Bitmap(compact.ClientSize.Width,compact.ClientSize.Height)){
             compact.StartPosition=FormStartPosition.Manual;compact.Location=new Point(-10000,-10000);compact.ShowInTaskbar=false;compact.Opacity=0;compact.Show();
-            compact.SelectPage(2);Capture(compact,image,output+".compact.png");compact.CheckProfileControls(check);
+            compact.SelectPage(2);Capture(compact,image,output+".compact.png");compact.CheckProfileControls(check,delegate{Capture(compact,image,output+".small-options.png");});
             compact.SelectPage(7);check(Has(compact,"CPU OpenGL") && Has(compact,"Startup details"),"Small-screen diagnostic actions");compact.Hide();
         }
         check(true,"Pro UI fixture render");

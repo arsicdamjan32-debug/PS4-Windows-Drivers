@@ -25,24 +25,31 @@ partial class Dashboard {
             if(File.Exists(pending))return 4;
             if(!File.Exists(settings))return 1;
             string[] parts=File.ReadAllLines(settings);
-            if(parts.Length!=7)return 4;
+            var api=RenderOptions.Parse(parts);
             var item=new Game{Exe=Application.ExecutablePath};
             for(int i=0;i<6;i++)item.Options[i]=int.Parse(parts[i+1]);item.Validate();
             int index=int.Parse(parts[0]);if(index<0 || index>4)return 4;
-            profiles[4]=item.Options;return index;
+            profiles[4]=item.Options;apiCustom=api;return index;
         }catch(Exception){return 4;}
     }
     void SelectProfile(){
         changing=true;
         int index=global.SelectedIndex;
         for(int n=0;n<6;n++){defaults[n].SelectedIndex=profiles[index][n];defaults[n].Enabled=true;}
+        for(int n=0;n<apiDefaults.Length;n++)apiDefaults[n].SelectedIndex=ApiSettings[n];
         changing=false;UpdateTiles();SaveProfile();
     }
     void SaveProfile(){
         if(changing)return;
-        SyncSwitches();if(preview)return;
+        SyncSwitches();
         if(global.SelectedIndex==4)for(int n=0;n<6;n++)profiles[4][n]=defaults[n].SelectedIndex;
-        try{Directory.CreateDirectory(Path.GetDirectoryName(db));File.WriteAllText(settings,global.SelectedIndex+Environment.NewLine+String.Join(Environment.NewLine,profiles[4]));}
+        UpdateGameGraphics();if(preview)return;
+        try{
+            Directory.CreateDirectory(Path.GetDirectoryName(db));
+            string temp=settings+"."+Guid.NewGuid().ToString("N")+".tmp";
+            File.WriteAllText(temp,global.SelectedIndex+Environment.NewLine+String.Join(Environment.NewLine,profiles[4])+Environment.NewLine+String.Join(Environment.NewLine,apiCustom));
+            if(File.Exists(settings))File.Replace(temp,settings,null);else File.Move(temp,settings);
+        }
         catch(Exception e){notice.Text=e.Message;}
     }
     void BuildDisplay(){
@@ -82,6 +89,8 @@ partial class Dashboard {
         duration=Caption(library,"",502,201,428,34,9,muted);
         reserve.SetBounds(503,239,425,30);reserve.Text="Leave CPU 0 free (overrides model affinity)";library.Controls.Add(reserve);
         reserve.CheckedChanged+=delegate{SaveIfSelected();};
+        gameGraphics=Caption(library,"",185,272,544,40,9,muted);
+        editApi=ActionButton(library,"OpenGL + Vulkan",743,274,190,EditRenderSettings);
         for(int n=0;n<6;n++){
             int x=22+n%3*310,y=316+n/3*67;
             Caption(library,Game.Titles[n],x,y,282,22,9,muted,true);
@@ -95,8 +104,9 @@ partial class Dashboard {
         run=ActionButton(library,"Launch game",720,470,216,Launch,true);
     }
     void SaveIfSelected(){if(!loading && Selected!=null)try{Save();}catch(Exception e){Error(e);}}
-    void SaveDetails(){Selected.ReserveCpu=reserve.Checked;Selected.Arguments=args.Text;Selected.Priority=Math.Max(0,priority.SelectedIndex);UpdateRecent();}
+    void SaveDetails(){Selected.ReserveCpu=reserve.Checked;Selected.Arguments=args.Text;Selected.Priority=Math.Max(0,priority.SelectedIndex);UpdateGameGraphics();UpdateRecent();}
     void LoadDetails(){
+        UpdateGameGraphics();
         var g=Selected;checkGame.Enabled=g!=null;reserve.Enabled=reserve.Visible=g!=null;reserve.Checked=g!=null && g.ReserveCpu;args.Enabled=priority.Enabled=g!=null;
         args.Text=g==null?"":g.Arguments??"";priority.SelectedIndex=g==null?0:g.Priority;
         duration.Text=g==null?"Choose an executable to begin.":GameType(g.Exe)+"     /     "+(g.Seconds/60)+" minutes played";
@@ -157,7 +167,7 @@ partial class Dashboard {
         string original=db;
         try{
             db=Path.Combine(root,"profiles.json");
-            entries.Add(new Game{Exe=Application.ExecutablePath,Priority=2,ReserveCpu=true,Arguments="--test",Options=new[]{6,1,2,0,1,0}});
+            entries.Add(new Game{Exe=Application.ExecutablePath,Priority=2,ReserveCpu=true,Arguments="--test",Options=new[]{6,1,2,0,1,0},Render=new[]{1,1,1,1,1,1,1}});
             for(int n=0;n<cpuIds.Length;n++)SaveCpuPolicy(cpuIds[n],new CpuPolicy(n%2+1,n/2+1));
             for(int n=0;n<cpuIds.Length;n++){
                 var scope=ReadCpuPolicy(cpuIds[n]);
@@ -167,7 +177,7 @@ partial class Dashboard {
             SaveCpuPolicy("9924",new CpuPolicy(1,1));
             Game.Save(db,entries);File.WriteAllText(pending,"test");ResetProfiles();var restored=Game.Load(db)[0];
             check(Array.TrueForAll(cpuIds,id=>!File.Exists(CpuPath(id))),"Reset all per-model CPU settings after interruption");
-            check(restored.Priority==0 && !restored.ReserveCpu && restored.Arguments=="" && restored.Options[0]==0 && !File.Exists(pending),"Interrupted launch reset");
+            check(restored.Priority==0 && !restored.ReserveCpu && restored.Arguments=="" && restored.Options[0]==0 && Array.TrueForAll(restored.Render,x=>x==0) && !File.Exists(pending),"Interrupted launch reset");
             check(Game.Load(db+".before-reset")[0].Priority==2,"Keep pre-reset profile backup");
         }finally{db=original;}
     }
@@ -175,8 +185,8 @@ partial class Dashboard {
         if(File.Exists(db))File.Copy(db,db+".before-reset",true);
         foreach(string id in cpuIds)SaveCpuPolicy(id,new CpuPolicy());
         if(page==9)UpdateCpu();
-        foreach(var item in entries){item.Options=new int[6];item.ReserveCpu=false;item.Priority=0;item.Arguments="";}
-        profiles[4]=new int[6];global.SelectedIndex=4;SelectProfile();LoadGame();Game.Save(db,entries);
+        foreach(var item in entries){item.Options=new int[6];item.Render=new int[RenderOptions.Count];item.ReserveCpu=false;item.Priority=0;item.Arguments="";}
+        profiles[4]=new int[6];apiCustom=new int[RenderOptions.Count];global.SelectedIndex=4;SelectProfile();LoadGame();Game.Save(db,entries);
         File.Delete(pending);notice.Text="Launch settings reset to driver defaults.";
     }
     string lastGame="",launchType="";
@@ -239,7 +249,7 @@ partial class Dashboard {
                     "Adding the CPU renderer requires a local x64 game with a direct OpenGL import. Only common direct imports are checked.",18,278,613,57,10,muted);
                 ActionButton(d,undo?"Undo CPU OpenGL":"Use CPU OpenGL",20,341,192,delegate{choice=3;d.Close();},true).Enabled=undo || local;
                 ActionButton(d,"Graphics tests",224,341,159,delegate{choice=4;d.Close();});
-                Caption(d,supported?"One launch with the installed Pro OpenGL driver":"Single-launch options require the live Pro 3D driver and no local override.",18,385,612,34,9,soft);
+                Caption(d,supported?"One launch with the installed PS4 OpenGL driver":"Single-launch options require the live PS4 3D driver and no local override.",18,385,612,34,9,soft);
                 ActionButton(d,"GDI presentation",20,430,177,delegate{choice=1;d.Close();}).Enabled=supported;
                 ActionButton(d,"CPU hint once",207,430,164,delegate{choice=2;d.Close();}).Enabled=supported;
                 d.CancelButton=ActionButton(d,"Close",493,430,137,delegate{d.Close();});
@@ -384,10 +394,10 @@ partial class Dashboard {
         }finally{File.Delete(extra);File.Delete(file);Directory.Delete(fixture);}
     }
     string ProfileStamp(Game g){
-        return String.Join("/",g.Options)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
+        return String.Join("/",g.Options)+"/"+String.Join("/",g.Render)+"/"+String.Join("/",ApiSettings)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
             g.Priority+"/"+g.ReserveCpu+"/"+ReadCpuPolicy(dev.Id).Summary+"/"+(g==Selected?args.Text:g.Arguments);
     }
-    async Task<bool> CheckLaunchGpu(Game g,Device source,int routes,bool usePrivate){
+    async Task<bool> CheckLaunchGpu(Game g,Device source,int routes,bool usePrivate,ProcessStartInfo info){
         int generation=deviceGeneration;
         var selected=Selected;
         string file=g.Exe,stamp=ProfileStamp(g);
@@ -396,7 +406,7 @@ partial class Dashboard {
         try{
             for(int i=0;i<HardwareTests;i++){
                 if((routes&(1<<i))==0)continue;
-                string value=await ProbeOne(i,generation);
+                string value=await ProbeOne(i,generation,info);
                 if(IsDisposed || Disposing)return false;
                 RefreshDevice();
                 if(value==null || generation!=deviceGeneration || dev.Generation!=source.Generation ||
@@ -424,7 +434,7 @@ partial class Dashboard {
         var previousDevice=dev;RefreshDevice();
         var current=dev;if(!Available || current.Instance!=previousDevice.Instance || current.Version!=previousDevice.Version || current.Service!=previousDevice.Service)return;
         if(Selected!=null)Save();
-        var info=unmodified?g.CleanLaunch():g.LaunchInfo(profiles[global.SelectedIndex]);
+        var info=unmodified?g.CleanLaunch():g.LaunchInfo(profiles[global.SelectedIndex],ApiSettings);
         launchType=GameType(info.FileName);
         bool gpu=!unmodified && (g.Options[5]==0?profiles[global.SelectedIndex][5]:g.Options[5])==1;
         int routes=0;bool usePrivate=false;
@@ -452,16 +462,18 @@ partial class Dashboard {
         }
         if(HasSoftwareReceipt(g.Exe))warning+="Local CPU OpenGL files were added to this folder. Use Check game to undo.\n";
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
+        if(!unmodified)warning+=RenderOptions.Describe(info)+"\n";
         string prompt=unmodified?"Start without saved arguments or profile? A visible HUD still measures presents.":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
         if(gpu){
             if(!Available || g.Exe!=info.FileName || stamp!=ProfileStamp(g) || modified!=File.GetLastWriteTimeUtc(g.Exe))
                 throw new InvalidOperationException("Launch settings or game files changed. Review your profile and try again.");
-            if(!await CheckLaunchGpu(g,current,routes,usePrivate))return;
+            if(!await CheckLaunchGpu(g,current,routes,usePrivate,info))return;
         }
         gameGpu=gamePeak=-1;gameSamples=0;
         plain=unmodified;launchSerial++;
         lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType+(comparison==1?"    GL GDI":comparison==2?"    GL CPU":plain?"    clean":"    profiled")+"    local graphics files    "+LocalGraphics(g.Exe);
+        if(!plain)lastGame+="    "+RenderOptions.Describe(info);
         if(gpu)lastGame+="    GPU preflight passed"+(usePrivate?"    private Vulkan loader offered via PATH":"");
         UpdateTestSummary();
         if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));

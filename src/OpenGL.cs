@@ -331,15 +331,17 @@ internal sealed class GlProbe : Form {
         catch(Win32Exception ex){return "Failed to start SoftGL.exe. Win32 error "+ex.NativeErrorCode+".";}
         finally{foreach(var stream in held)if(stream!=null)stream.Dispose();}
     }
-    internal static string RunChild(string probe="gl"){
-        return probe=="gl-soft"?Software():Execute(new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe),probe);
+    internal static string RunChild(string probe="gl",ProcessStartInfo game=null){
+        return probe=="gl-soft"?Software():Execute(new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe),probe,game);
     }
-    static string Execute(ProcessStartInfo info,string probe){
+    static string Execute(ProcessStartInfo info,string probe,ProcessStartInfo game=null){
         bool software=probe=="gl-soft";
         info.UseShellExecute=false;info.RedirectStandardOutput=true;info.RedirectStandardError=software;
         info.WorkingDirectory=Environment.SystemDirectory;info.CreateNoWindow=true;
         bool gl=probe=="gl" || probe=="gl-host";
+        RenderOptions.Clean(info);
         if(software || gl)Game.ConfigureGl(info,probe=="gl");
+        if(game!=null && !software)RenderOptions.CopyToProbe(game,info);
         if(probe=="dx" || probe=="dx12" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
         using(var proc=Process.Start(info)){
             var output=proc.StandardOutput.ReadToEndAsync();
