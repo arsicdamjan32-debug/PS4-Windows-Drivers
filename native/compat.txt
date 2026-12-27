@@ -1,11 +1,11 @@
-Liverpool 0.8.3 | Isolated x64 software OpenGL comparison
+Liverpool 0.8.4 | Isolated x64 software OpenGL comparison
 
 This is a CPU renderer for 64-bit Windows applications. It does not require
 Stage 8, a PS4 hardware driver, a Vulkan loader or administrator rights.
 It can be much slower than hardware. It cannot fix a missing runtime,
 broken installation, incompatible processor instruction or launcher fault.
 
-The v0.8.3 full panel offers a managed alternative to steps 3 to 5.
+The v0.8.4 full panel offers a managed alternative to steps 3 to 5.
 Choose Gaming > Games > Check game > Use CPU OpenGL. Close the game and
 choose Undo CPU OpenGL in the same dialog before testing hardware again.
 Do not combine manual file copies with the managed option.
