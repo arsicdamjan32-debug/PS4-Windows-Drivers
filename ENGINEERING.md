@@ -1,6 +1,25 @@
-# Liverpool v0.8 engineering review and bring-up
+# Liverpool v0.9.0 engineering review and bring-up
 
-This is a development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. The HAL, firmware and render paths need hardware validation before distribution as production software.
+This is an experimental development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. Earlier sections below record previous versions and their limitations.
+
+## v0.9.0 driver and launcher changes
+
+| Severity | Driver | File or symbol | Root cause | Expected gain |
+|---|---|---|---|---|
+| High | WDDM startup | native/stage.py, native/ps4_recovery.h | PnP can start the driver before setup writes a first request. A previous guarded attempt can survive a reset. | Recheck a matching clean installation during desktop confirmation. Archive a matching attempt only on explicit, stable Stage 0 recovery. |
+| High | WDDM presentation | native/blit.py, native/ps4_blit.h | Mapping CPU surfaces and waiting per rectangle adds work for small updates. | Batch up to eight validated damage windows on SDMA1. Preserve padding and exact changed regions. |
+| High | WDDM completion | native/fences.py, native/ps4_fence.h | Polling a slow copy wastes CPU and can overlap device teardown. | Use trap wakeups where supported, bound waits and drain users before teardown. |
+| High | All displays | native/handoff.py, native/ps4_scanout.h | Cached flip and inherited display state can become stale. | Clear per-start state and verify resources and GOP geometry before accepting a desktop. |
+| High | Mesa and graphics tests | native/gladius-gl.patch, native/gladius-radv.patch, src/Dx12Probe.h, src/VulkanDraw.h | Loader availability and adapter enumeration alone can hide rendering failures. | Validate model inputs and require rendering, presentation, readback and adapter evidence in the appropriate bitness. |
+| Medium | Frame sampling | native/ps4_frame_channel.h, src/PresentChannel.cs, src/FrameCsv.cs | Missing ETW permissions can hide OpenGL or Vulkan timing. | Use a bounded, per-launch ring for matching presents and keep ETW as a fallback. |
+
+**Interface and package changes.** The 64-byte IOCTL_PS4GPU_QUERY (0x83346000) remains available. IOCTL_PS4GPU_DIAGNOSTICS (0x83346004) uses a packed 256-byte ABI 2 request through the same read-only D3DKMT private escape. Set Code, Version and Bytes and zero all other bytes. See native/ps4gpu_ioctl.h for capability bits, handoff, interrupt, present, flip, SDMA wait, timeout, fallback and submit counters. Reject malformed replies and discard counter deltas across restarts or power changes. No tuning IOCTL or fan control is exposed.
+
+Hardware IDs are unchanged. Fat and Slim use ps4gpu 1.0.13.0, Pro uses ps4gpu 1.1.0.8 or display-only ps4dod 1.0.0.11. WDDM packages now include x64 and x86 GL, Vulkan and D3D9/11 routes and x64 D3D12. The installer and stage script must match these packages. Stage 0 remains the safe default. The installer writes the stage last. Ps4GpuInstallArm records an eligible first request. Only the kernel may queue full WDDM. Ps4GpuRecoverArm identifies an explicit reset. Ps4GpuLastAttempt preserves a 24-byte archive after a confirmed recovery. Engine step 15 reports the archive operation. Partial or mismatched records block automatic retirement. Never delete guard values by hand. The Pro desktop defaults to DwmForceCpu=1. Changing desktop preference affects subsequent Windows sessions. InfVerif 1304 remains for the shared DesktopRouter and AppRouter registrations.
+
+**Verification.** Run the steps in native/SOURCES.md, including both UMD architectures, simulated stage and signing cases, WDK catalog generation and both extracted panels. The host stress tests exercise the algorithm with simulated hardware. They cannot measure console frame rate. The companion checks compile shaders ahead of time. The Pro 2,100 MHz choice is a Windows AC power policy ceiling subject to reported hardware limits. Saved firmware settings are read-only.
+
+**TODO(HW-VERIFY)** Collect the translated BAR, message interrupt, PS4F and inherited CRTC/POST evidence for each PCI ID. Check the per-boot request, desktop confirmation, queue, live D0 and first draw over KD. Compare V_UPDATE, flips and DWM cadence against measured HDMI timing. Exercise SDMA timeout, removal, TDR, D3/resume, Stage 0 recovery and loss of video. Test x86 and x64 game launches separately and capture frame-time CSV under an identical workload before claiming any speedup. Leave all thermal controls in firmware. See the hardware checklist and sources below.
 
 ## v0.8.4 driver and launcher changes
 
