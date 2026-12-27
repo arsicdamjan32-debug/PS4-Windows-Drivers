@@ -44,7 +44,7 @@ partial class Dashboard {
         var p=pages[7];
         Caption(p,"Graphics tests",0,0,300,42,16,white,true);
         ActionButton(p,"Advisors",324,4,136,delegate{SelectPage(8);});
-        ActionButton(p,"Startup details",472,4,146,delegate{Details("Startup details",bootLabel.Text+"\n\n"+dev.StartupAdvice(live.Caps,live.Power)+"\n"+dev.StageState+"\n"+dev.StartReport+"\n"+dev.EngineReport+"\n"+dev.Components+"\n\n"+inventory);});
+        ActionButton(p,"Startup details",472,4,146,delegate{Details("Startup details",bootLabel.Text+"\n"+dev.PnpStatus+"\n\n"+dev.StartupAdvice(live.Caps,live.Power)+"\n"+dev.StageState+"\n"+dev.StartReport+"\n"+dev.EngineReport+"\n"+dev.Components+"\n\n"+inventory);});
         testButtons[apiNames.Length]=ActionButton(p,"Run GPU tests",631,4,153,delegate{Probe(-1);},true);
         ActionButton(p,"Save report",796,4,164,Report);
         bootLabel=Caption(p,"",1,41,954,25,10,white);

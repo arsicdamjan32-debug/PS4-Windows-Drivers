@@ -13,6 +13,15 @@ internal partial class Device {
     internal bool StageRead,ArmMatches,AttemptHeld,GuardClear,ArmPresent,TokenPresent,InvalidReceipt;
     internal string Generation="";
     internal DateTime RequestUtc,ResetUtc;
+    internal int? StartCount;
+    internal bool InstallReceipt,NoState;
+    internal bool NewRequest {get{return Pro3D && Version=="1.1.0.7" && Stage=="8" && InstallReceipt && ThisBoot(RequestUtc) && !InvalidReceipt && !AttemptHeld && !ArmPresent;}}
+    internal bool InstallNeedsRestart {get{return NewRequest && Edk && SupportedOS && Firmware && TestMode && NoState && !CurrentEngine && !CurrentStart &&
+        !EngineProblem && !StartupProblem && (Healthy || DeviceProblem==14);}}
+    // PnP and the request publisher can share the same system clock tick.
+    // Only the install receipt and an idle Stage 0 entry permit equality.
+    bool RequestAfterEngine {get{return RequestUtc>EngineUtc || (NewRequest && EngineIdle && RequestUtc==EngineUtc);}}
+    internal bool WaitingForInstall {get{return NewRequest && CurrentEngine && RequestAfterEngine && StartCount==1 && !DesktopConfirmed && !EngineProblem && !StartupProblem;}}
     internal bool ResetPending {get{return Stage=="0" && ThisBoot(ResetUtc);}}
     internal bool ReadyDesktop {get{return CurrentStart && CurrentEngine && EngineUtc<=StartUtc && DesktopConfirmed &&
         StageRead && GuardClear && !ArmPresent && !AttemptHeld && !ResetPending;}}
@@ -37,15 +46,15 @@ internal partial class Device {
     // A saved request alone cannot identify which restart, if any, is safe.
     bool CanContinue8 {get{return Stage=="8" && CanArm && !FullStart && !StartupProblem && !EngineProblem && !QueuePending;}}
     internal bool FirstRestartReady {get{return CanContinue8 && !Queued && ReadyDesktop && TokenPresent &&
-        !InvalidReceipt && ThisBoot(RequestUtc) && RequestUtc>EngineUtc && RequestUtc>=StartUtc;}}
+        !InvalidReceipt && ThisBoot(RequestUtc) && RequestAfterEngine && (RequestUtc>=StartUtc || NewRequest);}}
     internal bool SecondRestartReady {get{return CanContinue8 && Queued && DesktopConfirmed && MayQueue &&
-        (Version!="1.1.0.6" || RequestUtc!=DateTime.MinValue);}}
+        ((Version!="1.1.0.6" && Version!="1.1.0.7") || RequestUtc!=DateTime.MinValue);}}
     internal void ObserveArm(int? request,int? arm,int? attempt,int? attemptArm,int? count){
         StageRead=true;
         TokenPresent=request.HasValue && request.Value>0;
         ArmPresent=arm.HasValue;
         ArmMatches=TokenPresent && request==arm;
-        GuardClear=count==0;
+        StartCount=count;GuardClear=count==0;
         AttemptHeld=attempt.HasValue || attemptArm.HasValue;
         StageState="Full-table request    "+(!arm.HasValue?"absent":ArmMatches?"matched":"different request")+
             "    /    Unconfirmed starts    "+(count.HasValue?count.Value.ToString():"unknown")+
@@ -54,21 +63,26 @@ internal partial class Device {
             (Stage=="8"?Environment.NewLine+"Stage 8 token    "+(TokenPresent?"present":"missing or invalid")+
             "    /    Request time    "+(InvalidReceipt?"inconsistent":RequestUtc==DateTime.MinValue?"unavailable on older panels":RequestUtc.ToString("u")):"");
     }
+    internal const string StatePath=@"SYSTEM\CurrentControlSet\Services\ps4gpu\SharedState\StateV2";
     internal void ReadGuard(RegistryKey driver){
         StageRead=true;
         try{
             var reset=driver.GetValue("Ps4GpuResetTime");
             if(reset is long)try{ResetUtc=DateTime.FromFileTimeUtc((long)reset);}catch(ArgumentOutOfRangeException){}
-            using(var state=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\ps4gpu\SharedState\StateV2")){
-                if(state==null)return;
+            int? request=driver.GetValue("Ps4GpuStageArm") as int?;
+            ReadReceipt(request,driver.GetValue("Ps4GpuRequestArm"),driver.GetValue("Ps4GpuRequestTime"));
+            InstallReceipt=request.HasValue && request.Value>0 && Object.Equals(driver.GetValue("Ps4GpuInstallArm"),request.Value);
+            using(var state=Registry.LocalMachine.OpenSubKey(StatePath)){
+                if(state==null || (state.ValueCount==0 && state.SubKeyCount==0)){
+                    NoState=true;StageState="No prior generation. Waiting for the first driver start.";return;
+                }
                 var key=state.GetValue("Active") as string;
                 if(key==null || !Regex.IsMatch(key,@"\A[0-9a-f]{32}\z"))return;
                 using(var generation=state.OpenSubKey(@"Generations\"+key)){
                     if(generation==null || !Object.Equals(generation.GetValue("Ready"),2))return;
                     using(var data=generation.OpenSubKey("Data")){
                         if(data==null)return;
-                        int? request=driver.GetValue("Ps4GpuStageArm") as int?,arm=data.GetValue("Ps4GpuFullTableArm") as int?;
-                        ReadReceipt(request,driver.GetValue("Ps4GpuRequestArm"),driver.GetValue("Ps4GpuRequestTime"));
+                        int? arm=data.GetValue("Ps4GpuFullTableArm") as int?;
                         int? level=data.GetValue("Ps4GpuStageTrying") as int?,last=data.GetValue("Ps4GpuStageTryingArm") as int?;
                         int? count=data.GetValue("UnconfirmedStarts") as int?;
                         if(!Object.Equals(state.GetValue("Active"),key))return;
@@ -99,7 +113,7 @@ internal partial class Device {
             "    /    Vulkan "+Registration(driver.GetValue("VulkanDriverName"),"radeon_icd.x86_64.json")+
             "    /    D3D11 "+Registration(driver.GetValue("UserModeDriverName"),"bc250d3d_router.dll");
     }
-    string SavedStage {
+    internal string SavedStage {
         get {
             if(ResetPending)return "Stage 0 saved / Restart once";
             if(Stage=="unknown")return "Saved stage unknown / Check startup details";
@@ -110,6 +124,8 @@ internal partial class Device {
             if(AttemptHeld)return "Stage 8 saved / Stop and save a report";
             if(CurrentEngine && (QueuePending || (Queued && CurrentStart && !DesktopConfirmed)))
                 return "Stage 8 saved / Wait for desktop confirmation";
+            if(WaitingForInstall)return "Stage 8 saved / Waiting for desktop";
+            if(InstallNeedsRestart)return "Stage 8 saved / Restart 1 of 2";
             if(FirstRestartReady)return "Stage 8 saved / Restart 1 of 2";
             if(SecondRestartReady)return "Stage 8 queued / Restart 2 of 2 if stable";
             return "Stage 8 saved / Stop and save a report";
@@ -125,6 +141,7 @@ internal partial class Device {
         return StageAdvice;
     }
     internal string BootStatus(uint caps,uint power){
+        if(InstallNeedsRestart && Edk && !Excluded)return "Driver installed   /   "+SavedStage+"   /   "+Service+" "+Version;
         if(!Found || Excluded || !Bound || !Edk)return Reason;
         if(!Wddm)return "Display only   /   "+Service+" "+Version+"   /   Hardware 3D unavailable";
         string active=(caps&4)!=0?"Live WDDM Stage 8"+((caps&2)==0?"   /   Power unknown":power==1?"   /   D0":"   /   GPU not in D0"):

@@ -68,7 +68,61 @@ internal static class Install {
     }
     internal static bool StageTarget(Device d,bool enable){
         return d.CanRender && (!enable || (d.CanRequest8 && d.Generation.Length==32)) &&
-            System.Text.RegularExpressions.Regex.IsMatch(d.DriverKey,@"\A\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            DisplayKey(d.DriverKey);
+    }
+    // No existing generation is a valid first-install case only. The usual
+    // stage button still requires a confirmed desktop. Never publish a full
+    // table arm from Windows. It belongs to the kernel after its first boot.
+    internal const int InstalledRequest=8;
+    static bool EmptyBeforeInstall(){
+        using(var state=Registry.LocalMachine.OpenSubKey(Device.StatePath))
+            return state==null || (state.ValueCount==0 && state.SubKeyCount==0);
+    }
+    internal static bool InitialTarget(Device before,Device now,DateTime began){
+        if(!before.CanInstallFresh3D && !before.CanInstall3D)return false;
+        if(!now.Pro3D || now.Version!="1.1.0.7" || !now.SupportedOS || !now.Edk || !now.Firmware || !now.TestMode ||
+           now.Hardware!=before.Hardware || now.Instance!=before.Instance || now.Stage!="0" || now.ResetPending ||
+           now.FullStart || now.StartupProblem || now.EngineProblem || now.ArmPresent || now.AttemptHeld || now.QueuePending || now.Queued ||
+           !DisplayKey(now.DriverKey))return false;
+        // Newdev can require a reboot without starting the new binary in this session.
+        if(now.NoState)return !now.CurrentStart && !now.CurrentEngine && (now.Bound || now.DeviceProblem==14);
+        // Or PnP may already be running the Stage 0 confirmation timer. Saving a
+        // request here is safe. The UI waits for count zero before a restart.
+        return now.Bound && now.StageRead && now.Generation.Length==32 && now.CurrentEngine && now.EngineUtc>=began &&
+            now.CurrentStart && now.StartUtc>=began && now.StartLevel==0 && now.EngineIdle &&
+            (now.ReadyDesktop || (now.StartCount==1 && !now.DesktopConfirmed));
+    }
+    static bool DisplayKey(string key){
+        return key!=null && System.Text.RegularExpressions.Regex.IsMatch(key,@"\A\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    }
+    static void PublishRequest(RegistryKey key,Device d,Device before,DateTime began){
+        bool first=before!=null;
+        int token;
+        do{token=BitConverter.ToInt32(Guid.NewGuid().ToByteArray(),0)&Int32.MaxValue;}
+        while(token==0 || Object.Equals(key.GetValue("Ps4GpuStageArm"),token) || Object.Equals(key.GetValue("Ps4GpuInstallArm"),token));
+        long stamp=DateTime.UtcNow.ToFileTimeUtc();
+        WriteStage(key,"Ps4GpuStageArm",token);
+        WriteStage(key,"Ps4GpuRequestTime",stamp);
+        if(first)WriteStage(key,"Ps4GpuInstallArm",token);
+        WriteStage(key,"Ps4GpuRequestArm",token);key.Flush();
+        var final=Device.Scan();
+        if(!(first?InitialTarget(before,final,began):StageTarget(final,true)) || final.Instance!=d.Instance || final.DriverKey!=d.DriverKey ||
+           final.Version!=d.Version || final.Generation!=d.Generation || final.RequestUtc!=DateTime.FromFileTimeUtc(stamp) ||
+           final.InstallReceipt!=first || !Object.Equals(key.GetValue("Ps4GpuStageArm"),token) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))
+            throw new IOException("Request or guard changed. Verify Stage 0 before restarting.");
+        try{WriteStage(key,"Ps4GpuStage",8);key.Flush();}
+        catch{WriteStage(key,"Ps4GpuStage",0);key.Flush();throw;}
+    }
+    static bool RequestOnFirstInstall(Device prior,DateTime began){
+        var d=Device.Scan();
+        if(!InitialTarget(prior,d,began))return false;
+        using(var key=Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\"+d.DriverKey,true)){
+            if(key==null || !Object.Equals(key.GetValue("DriverVersion"),d.Version) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))return false;
+            foreach(string field in new[]{"Ps4GpuStageArm","Ps4GpuRequestArm","Ps4GpuInstallArm","Ps4GpuRequestTime","Ps4GpuResetTime"})
+                if(key.GetValue(field)!=null)return false;
+            PublishRequest(key,d,prior,began);
+            return true;
+        }
     }
     // Use the same Configuration Manager scan as the panel on minimal Windows.
     // Stage 8 only requests a new start. The kernel owns the full-table token.
@@ -92,20 +146,7 @@ internal static class Install {
                         DisarmPreviousRequest();
                         WriteStage(key,"Ps4GpuResetTime",DateTime.UtcNow.ToFileTimeUtc());key.Flush();
                     }else{
-                        int token;
-                        do{token=BitConverter.ToInt32(Guid.NewGuid().ToByteArray(),0)&Int32.MaxValue;}
-                        while(token==0 || Object.Equals(key.GetValue("Ps4GpuStageArm"),token));
-                        long stamp=DateTime.UtcNow.ToFileTimeUtc();
-                        WriteStage(key,"Ps4GpuStageArm",token);
-                        WriteStage(key,"Ps4GpuRequestTime",stamp);
-                        WriteStage(key,"Ps4GpuRequestArm",token);key.Flush();
-                        var final=Device.Scan();
-                        if(!StageTarget(final,true) || final.Instance!=d.Instance || final.DriverKey!=d.DriverKey ||
-                           final.Version!=d.Version || final.Generation!=d.Generation || final.RequestUtc!=DateTime.FromFileTimeUtc(stamp) ||
-                           !Object.Equals(key.GetValue("Ps4GpuStageArm"),token) || !Object.Equals(key.GetValue("Ps4GpuStage"),0))
-                            throw new IOException("Request or guard changed. Verify Stage 0 before restarting.");
-                        try{WriteStage(key,"Ps4GpuStage",8);key.Flush();}
-                        catch{WriteStage(key,"Ps4GpuStage",0);key.Flush();throw;}
+                        PublishRequest(key,d,null,DateTime.MinValue);
                     }
                 }
             }finally{mutex.ReleaseMutex();}
@@ -134,16 +175,17 @@ internal static class Install {
     internal static void SelectPayload(Device d,string id,bool freshRender){
         RequireMatch(d,id);
         if(!freshRender)return;
-        if(!d.CanInstallFresh3D)throw new InvalidOperationException("Pro 3D setup requires a healthy unbound Pro with matching firmware. Refresh first.");
+        if(!d.CanInstallFresh3D)throw new InvalidOperationException("Pro 3D setup requires an eligible display device with matching firmware. Refresh first.");
         d.ExplicitRender=true;
         RequireMatch(d,id);
         if(d.Payload!="9924-render")throw new InvalidOperationException("Unexpected 3D package selection.");
     }
-    internal static int Elevated(string id,bool freshRender){
+    internal static int Elevated(string id,bool freshRender,bool withRequest){
         var principal=new WindowsPrincipal(WindowsIdentity.GetCurrent());
         if(!principal.IsInRole(WindowsBuiltInRole.Administrator))throw new UnauthorizedAccessException("Administrator rights required.");
         var d=Device.Scan(); SelectPayload(d,id,freshRender);
-        if(MessageBox.Show("Install the experimental "+(d.Select3D?"Gladius x64 3D test driver (Stage 0 first, Stage 8 optional, untested on hardware)":d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\nThis replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
+        if(withRequest && (!d.Select3D || !(d.CanInstallFresh3D || d.CanInstall3D)))throw new IOException("This is not a first Pro renderer installation.");
+        if(MessageBox.Show("Install the experimental "+(withRequest?"Gladius x64 3D driver with a guarded Stage 8 request":d.Select3D?"Gladius x64 3D test driver (Stage 0 first, Stage 8 optional, untested on hardware)":d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\n"+(withRequest?"The first start checks the desktop before the GPU test can be queued. If a clean first install cannot be verified, continue from Stage 0.\n\n":"")+"This replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);
         foreach(var sid in new[]{WellKnownSidType.BuiltinAdministratorsSid,WellKnownSidType.LocalSystemSid})
             acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid,null),FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
@@ -154,13 +196,35 @@ internal static class Install {
             var current=Device.Scan();SelectPayload(current,id,freshRender);
             if(current.Service!=d.Service || current.Version!=d.Version || current.Hardware!=d.Hardware || !String.Equals(current.Instance,d.Instance,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Display instance changed during preparation.");
             if(current.Payload!=d.Payload)throw new InvalidOperationException("Package selection changed.");
-            if(current.Liverpool || current.Select3D)DisarmPreviousRequest();
-            bool reboot;
-            if(!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero,current.Hardware,Path.Combine(dir,d.Target+".inf"),1,out reboot)){
-                int error=Marshal.GetLastWin32Error();
-                throw new InvalidOperationException("Windows rejected the driver (0x"+error.ToString("X8")+"). "+new System.ComponentModel.Win32Exception(error).Message+"\nSee Windows\\INF\\setupapi.dev.log.");
+            using(var mutex=new System.Threading.Mutex(false,@"Global\LiverpoolPs4GpuStageRequest")){
+                try{if(!mutex.WaitOne(0))throw new IOException("A driver change is already in progress.");}
+                catch(System.Threading.AbandonedMutexException){mutex.ReleaseMutex();throw new IOException("Driver change interrupted. Check startup details.");}
+                try{
+                    var locked=Device.Scan();SelectPayload(locked,id,freshRender);
+                    if(locked.Instance!=current.Instance || locked.DriverKey!=current.DriverKey || locked.Version!=current.Version ||
+                       locked.Service!=current.Service || locked.Hardware!=current.Hardware || locked.Payload!=current.Payload)
+                        throw new IOException("Display device changed before installation. Refresh first.");
+                    bool initial=withRequest && EmptyBeforeInstall();
+                    if((locked.Liverpool || locked.Select3D) && (locked.ArmPresent || locked.AttemptHeld))
+                        throw new IOException("A previous GPU test is still armed. Return to Stage 0 and confirm the desktop before updating.");
+                    if(current.Liverpool || current.Select3D)DisarmPreviousRequest();
+                    bool reboot;
+                    DateTime began=DateTime.UtcNow;
+                    if(!UpdateDriverForPlugAndPlayDevices(IntPtr.Zero,current.Hardware,Path.Combine(dir,d.Target+".inf"),1,out reboot)){
+                        int error=Marshal.GetLastWin32Error();
+                        throw new InvalidOperationException("Windows rejected the driver (0x"+error.ToString("X8")+"). "+new System.ComponentModel.Win32Exception(error).Message+"\nSee Windows\\INF\\setupapi.dev.log.");
+                    }
+                    if(initial){
+                        try{if(RequestOnFirstInstall(locked,began))return InstalledRequest;}
+                        catch(IOException){
+                            // A generation can appear while we verify the new class key.
+                            // Only continue as Stage 0 if the same install is still safe.
+                            if(!InitialTarget(locked,Device.Scan(),began))throw;
+                        }
+                    }
+                    return reboot?3:0;
+                }finally{mutex.ReleaseMutex();}
             }
-            return reboot?3:0;
         }finally{
             try{foreach(string file in Directory.GetFiles(dir))File.Delete(file);Directory.Delete(dir,false);}catch(IOException){}catch(UnauthorizedAccessException){}
         }

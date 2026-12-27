@@ -93,7 +93,7 @@ function Remove-ItemProperty($LiteralPath, $Name) {
 }
 function Write-Host($Message) {}
 
-function Test-StagePlan($ids, $stage, $should, $version='1.0.11.0', $service='ps4gpu', $fault='') {
+function Test-StagePlan($ids, $stage, $should, $version='1.0.12.0', $service='ps4gpu', $fault='') {
     $mock = @{
         Driver=@{DriverVersion=$version; Ps4GpuStage=0; Ps4GpuStageArm=91}
         Data=@{UnconfirmedStarts=0}; Old=@{Ps4GpuFullTableArm=11; UnconfirmedStarts=1}
@@ -151,40 +151,40 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.11.0', $service='ps
 foreach ($id in '9920','9922','9923') {
     Test-StagePlan $id 0 (!$ProKit)
     Test-StagePlan $id 8 (!$ProKit)
-    Test-StagePlan $id 8 $false '1.1.0.6'
+    Test-StagePlan $id 8 $false '1.1.0.7'
     if (!$ProKit) {
-        foreach ($minor in 2..10) {
+        foreach ($minor in 2..11) {
             Test-StagePlan $id 8 $false "1.0.$minor.0"
             Test-StagePlan $id 0 $true "1.0.$minor.0"
         }
     }
 }
-foreach ($minor in 0..4) {
+foreach ($minor in 0..6) {
     Test-StagePlan '9924' 8 $false "1.1.0.$minor"
     Test-StagePlan '9924' 0 $true "1.1.0.$minor"
 }
 Test-StagePlan '9924' 1 $false '1.1.0.4'
 Test-StagePlan '9924' 8 $false '1.1.0.5'
 Test-StagePlan '9924' 0 $true '1.1.0.5'
-Test-StagePlan '9924' 8 $false '1.0.11.0'
-Test-StagePlan '9924' 8 $false '1.0.0.9' 'ps4dod'
-Test-StagePlan '9924' 0 $false '1.0.0.9' 'ps4dod'
-Test-StagePlan @('9920','9924') 8 $false '1.1.0.6'
+Test-StagePlan '9924' 8 $false '1.0.12.0'
+Test-StagePlan '9924' 8 $false '1.0.0.10' 'ps4dod'
+Test-StagePlan '9924' 0 $false '1.0.0.10' 'ps4dod'
+Test-StagePlan @('9920','9924') 8 $false '1.1.0.7'
 Test-StagePlan @('9920','9923') 8 $false
 Test-StagePlan '9921' 8 $false
 Test-StagePlan '99230' 8 $false
-Test-StagePlan '9922' 8 $false '1.0.11.0' 'ps4dod'
-foreach ($level in 0..8) { Test-StagePlan '9924' $level $true '1.1.0.6' }
+Test-StagePlan '9922' 8 $false '1.0.12.0' 'ps4dod'
+foreach ($level in 0..8) { Test-StagePlan '9924' $level $true '1.1.0.7' }
 foreach ($fault in 'busy','badKey','repeat','diagnostic','stageType','stageAbsent','missingState','badActive','switch',
         'wrongSchema','schemaType','countAbsent','countType','unconfirmed','fullArm','trying','tryingArm','handled',
         'zeroToken','sameToken','driverChanged','pairChanged','stageChanged','guardChanged') {
-    Test-StagePlan '9924' 8 $false '1.1.0.6' -fault $fault
+    Test-StagePlan '9924' 8 $false '1.1.0.7' -fault $fault
 }
 foreach ($name in 'Ps4GpuStageArm','Ps4GpuRequestTime','Ps4GpuRequestArm','Ps4GpuStage') {
-    Test-StagePlan '9924' 8 $false '1.1.0.6' -fault "type-$name"
-    Test-StagePlan '9924' 8 $false '1.1.0.6' -fault "value-$name"
+    Test-StagePlan '9924' 8 $false '1.1.0.7' -fault "type-$name"
+    Test-StagePlan '9924' 8 $false '1.1.0.7' -fault "value-$name"
 }
-Test-StagePlan '9924' 7 $false '1.1.0.6' -fault 'handled'
+Test-StagePlan '9924' 7 $false '1.1.0.7' -fault 'handled'
 Test-StagePlan '9924' 0 $true '1.1.0.4' -fault 'missingState'
 Test-StagePlan '9924' 0 $false '1.1.0.4' -fault 'disarmFailed'
 Write-Output "PASS $checks simulated stage changes and refusals"
