@@ -99,7 +99,9 @@ partial class Dashboard:Form {
         LaunchState();
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
-        result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
+        result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":
+            dev.CanInstallFresh3D?"Install driver offers display only or experimental 3D setup. Both start in display mode.":
+            dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
         Poll();UpdateBootLabels();
     }
     async void QueueCopy(){
@@ -257,7 +259,7 @@ partial class Dashboard:Form {
             installing=false;RefreshDevice();
             if(exit==2)notice.Text="Stage change canceled.";
             else if(exit!=0 || dev.Stage!=n.ToString())notice.Text="Stage change unconfirmed. Save a report before restarting.";
-            else notice.Text=dev.StageAdvice;
+            else notice.Text=dev.StartupAdvice(live.Caps,live.Power);
         }catch(Exception e){if(!IsDisposed)Error(e);}
         finally{if(installing && !IsDisposed && !Disposing){installing=false;DisplayDevice(dev);}}
     }

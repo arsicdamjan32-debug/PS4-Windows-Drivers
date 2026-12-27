@@ -16,6 +16,8 @@ files = {'SoftGL.exe': build/'SoftGL.exe', 'opengl32.dll': mesa/'libgl-gdi/openg
 
 def prepare():
     pin = bytes(int(s,16) for s in re.findall(r'0x([0-9a-f]{2})', (root/'native/loader_hash.h').read_text()))
+    if ('const string sha="'+pin.hex().upper()+'"') not in (root/'src/Library.cs').read_text(encoding='utf-8'):
+        raise ValueError('The game and diagnostic probes must pin the same Vulkan loader')
     if pin != sha256((loader/'vulkan-1.dll').read_bytes()).digest():
         raise ValueError('Rebuild the pinned loader with native/loader.cmd')
     if files['ps4gpu_gl.dll'].read_bytes() != (root/'Gladius/9924/Render/ps4gpu_gl.dll').read_bytes():

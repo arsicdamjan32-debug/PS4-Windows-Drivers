@@ -27,8 +27,7 @@ partial class Dashboard {
         assist.Text=next!=""?next:"Select a result for details. WARP and CPU OpenGL use software rendering.";
         if(dev.Wddm && dev.Bound){
             status.Text="1002:"+dev.Id+"    /    "+current;
-            if(dev.Stage=="8" && (live.Caps&1)!=0 && (live.Caps&4)==0 && dev.FullStart)
-                result.Text="Live driver reports display only despite an earlier Stage 8 start. Save a report before retrying.";
+            if(dev.Stage=="8" && next.Length!=0)result.Text=next;
         }
     }
     void UpdateTestSummary(){

@@ -424,7 +424,7 @@ partial class Dashboard {
         string stamp=gpu?ProfileStamp(g):"";
         DateTime modified=gpu?File.GetLastWriteTimeUtc(g.Exe):DateTime.MinValue;
         string warning=current.Id=="9924" && launchType=="32-bit"?"The Pro driver has no 32-bit GPU support.\n":
-            (live.Caps&4)==0?"Full WDDM is unconfirmed. Check System > Graphics tests.\n":"";
+            (live.Caps&4)==0?"Full WDDM is unconfirmed. Check Graphics tests.\n":"";
         if(gpu){
             string block=HardwareBlock(current,live);
             if(block.Length!=0){SelectPage(7);Details("Launch stopped • PS4 GPU unavailable",block);return;}
@@ -469,7 +469,7 @@ partial class Dashboard {
             var win=ex as System.ComponentModel.Win32Exception;
             lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
             if(!plain)File.Delete(pending);
-            notice.Text="Launch failed. Check System > Graphics tests or Save report.";UpdateTestSummary();throw;
+            notice.Text="Launch failed. Check Graphics tests or Save report.";UpdateTestSummary();throw;
         }
         purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;LaunchState();
         notice.Text="Playing   /   "+Path.GetFileName(g.Exe);
