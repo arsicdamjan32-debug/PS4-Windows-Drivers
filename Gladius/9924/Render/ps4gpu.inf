@@ -5,7 +5,7 @@ Class       = Display
 ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
 CatalogFile = ps4gpu.cat
-DriverVer   = 12/27/2026,1.1.0.7
+DriverVer   = 12/27/2026,1.1.0.8
 PnpLockdown = 1
 
 [DestinationDirs]
@@ -24,9 +24,21 @@ amdgpu_wddm_d3d11.dll = 1
 amdgpu_wddm_dxvk.dll = 1
 amdgpu_wddm_radv_d3d11.dll = 1
 amdgpu_wddm_d3d11.config = 1
+amdgpu_wddm_d3d12.dll = 1
+amdgpu_wddm_vkd3d.dll = 1
+amdgpu_wddm_radv_d3d12.dll = 1
+amdgpu_wddm_d3d1132.dll = 1
+amdgpu_wddm_dxvk32.dll = 1
+amdgpu_wddm_radv_d3d1132.dll = 1
+amdgpu_wddm_d3d1132.config = 1
 vulkan_radeon.dll = 1
 radeon_icd.x86_64.json = 1
+bc250d3d_router32.dll = 1
+bc250d3d_radeonsi32.dll = 1
+vulkan_radeon32.dll = 1
+radeon_icd32.json = 1
 ps4gpu_gl.dll = 1
+ps4gpu_gl32.dll = 1
 
 [Manufacturer]
 %Provider% = Models,NTamd64.10.0...19041
@@ -42,11 +54,16 @@ AddReg       = Ps4Gpu_Stage, Ps4Gpu_Router
 
 [Ps4Gpu_Stage]
 HKR,, Ps4GpuStage, 0x00010001, 0
-HKR,, UserModeDriverName, 0x00010000, %13%\amdgpu_wddm_d3d11.dll, %13%\bc250d3d_router.dll, %13%\bc250d3d_router.dll
+HKR,, UserModeDriverName, 0x00010000, %13%\amdgpu_wddm_d3d11.dll, %13%\bc250d3d_router.dll, %13%\bc250d3d_router.dll, %13%\amdgpu_wddm_d3d12.dll
 HKR,, VulkanDriverName, 0x00010000, %13%\radeon_icd.x86_64.json
+HKR,, UserModeDriverNameWow, 0x00010000, %13%\amdgpu_wddm_d3d1132.dll, %13%\bc250d3d_router32.dll, %13%\bc250d3d_router32.dll
+HKR,, VulkanDriverNameWow, 0x00010000, %13%\radeon_icd32.json
 HKR,, OpenGLDriverName, 0x00010000, %13%\ps4gpu_gl.dll
 HKR,, OpenGLVersion, 0x00010001, 1
 HKR,, OpenGLFlags, 0x00010001, 1
+HKR,, OpenGLDriverNameWow, 0x00010000, %13%\ps4gpu_gl32.dll
+HKR,, OpenGLVersionWow, 0x00010001, 1
+HKR,, OpenGLFlagsWow, 0x00010001, 1
 HKR,, ReleaseVersion, 0x00000000, "26.3.0-261205a-ps4gpu"
 
 [Ps4Gpu_Router]
@@ -65,9 +82,21 @@ amdgpu_wddm_d3d11.dll
 amdgpu_wddm_dxvk.dll
 amdgpu_wddm_radv_d3d11.dll
 amdgpu_wddm_d3d11.config
+amdgpu_wddm_d3d12.dll
+amdgpu_wddm_vkd3d.dll
+amdgpu_wddm_radv_d3d12.dll
+amdgpu_wddm_d3d1132.dll
+amdgpu_wddm_dxvk32.dll
+amdgpu_wddm_radv_d3d1132.dll
+amdgpu_wddm_d3d1132.config
 vulkan_radeon.dll
 radeon_icd.x86_64.json
+bc250d3d_router32.dll
+bc250d3d_radeonsi32.dll
+vulkan_radeon32.dll
+radeon_icd32.json
 ps4gpu_gl.dll
+ps4gpu_gl32.dll
 
 [Ps4Gpu_Install.HW]
 AddReg = Ps4Gpu_Msi

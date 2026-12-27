@@ -1,5 +1,15 @@
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <!-- Keep the pinned upstream compiler flags, imports and firmware policy. -->
+  <Target Name="BuildMesa">
+    <Exec Command="native\radv.cmd" />
+    <Exec Command="native\radv32.cmd" />
+    <Exec Command="native\gl.cmd" />
+    <Exec Command="native\gl32.cmd" />
+  </Target>
+  <Target Name="UmdTests">
+    <Exec Command="native\test-umd.cmd 64" />
+    <Exec Command="native\test-umd.cmd 32" />
+  </Target>
   <Target Name="Drivers">
     <Exec Command="build\python\python.exe native\build.py --family" />
     <Exec Command="build\python\python.exe native\build.py --gladius" />
@@ -9,8 +19,8 @@
   <Target Name="Panel">
     <Exec Command="Build.cmd" />
   </Target>
-  <Target Name="Build" DependsOnTargets="Drivers;Panel" />
-  <Target Name="Check">
+  <Target Name="Build" DependsOnTargets="BuildMesa;Drivers;Panel" />
+  <Target Name="Check" DependsOnTargets="UmdTests">
     <Exec Command="build\python\python.exe native\test-models.py" />
     <Exec Command="build\python\python.exe native\test-render.py" />
     <Exec Command="native\test.cmd" />

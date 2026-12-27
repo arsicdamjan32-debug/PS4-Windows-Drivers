@@ -1,4 +1,4 @@
-"""PS4 Pro x64 WDDM overlay on the common Liverpool code, built in an isolated tree."""
+"""PS4 Pro WDDM overlay and shared x64/WOW64 engines on the common Liverpool code, built in an isolated tree."""
 from pathlib import Path
 from difflib import unified_diff
 from hashlib import sha256
@@ -48,38 +48,70 @@ def generate(root, src, folder):
     (root/'native/gladius3d.patch').write_text(''.join(changes),newline='\n')
 
 
+BASE_VERSION='1.0.13.0'
+PRO_VERSION='1.1.0.8'
+DOD_VERSION='1.0.0.11'
+
+
+def digest(file):
+    return sha256(file.read_bytes()).digest()
+
+
+def engine_config(original,dxvk,old_radv,radv):
+    # This is a binary, versioned shell contract. Only replace the RADV hash.
+    if len(original)!=132 or original[68:]!=digest(dxvk)+digest(old_radv):
+        raise ValueError('Unexpected DXVK engine manifest for '+dxvk.name)
+    return original[:100]+digest(radv)
+
+
+def package_engines(root,out):
+    stock=root.parent/'PS4-Windows-Drivers/ps4gpu'
+    mesa=root/'build/mesa-pro'
+    icd=json.loads((mesa/'bin64/src/amd/vulkan/radeon_icd.x86_64.json').read_text())['ICD']
+    for bits,suffix in (('64',''),('32','32')):
+        targets=root/('build/gl7/out'+bits+'/src/gallium/targets')
+        radv=mesa/('bin'+bits+'/src/amd/vulkan/vulkan_radeon.dll')
+        vk='vulkan_radeon'+suffix+'.dll'
+        hosted='amdgpu_wddm_radv_d3d11'+suffix+'.dll'
+        dxvk='amdgpu_wddm_dxvk'+suffix+'.dll'
+        config='amdgpu_wddm_d3d11'+suffix+'.config'
+        manifest='radeon_icd'+(suffix or '.x86_64')+'.json'
+        spec=json.loads((stock/manifest).read_text())
+        if spec['ICD']['library_path']!='.\\'+vk or spec['ICD']['library_arch']!=bits:
+            raise ValueError('Unexpected ICD path or bitness in '+manifest)
+        spec['ICD']['api_version']=icd['api_version']
+        encoded=engine_config((stock/config).read_bytes(),out/dxvk,stock/hosted,radv)
+        shutil.copy2(radv,out/vk)
+        shutil.copy2(radv,out/hosted)
+        if bits=='64':
+            # The D3D12 shell uses its own copy. There is no x86 OpenAdapter12.
+            shutil.copy2(radv,out/'amdgpu_wddm_radv_d3d12.dll')
+        for folder,name in [('wgl','ps4gpu_gl'),('d3d10umd','bc250d3d_radeonsi')]:
+            file=name+suffix+'.dll'
+            shutil.copy2(targets/folder/file,out/file)
+        (out/config).write_bytes(encoded)
+        (out/manifest).write_text(json.dumps(spec,indent=4)+'\n',encoding='ascii')
+
+
 def package(root,out):
     base=root/'ps4gpu'
-    radv=root/'build/mesa-pro/bin64/src/amd/vulkan'
     spec=(base/'ps4gpu.inf').read_text()
-    # Only register the x64 ICD built with the Pro topology checks. Keep DWM on the CPU.
-    files=['ps4gpu.sys','ps4gpuumd.dll','bc250d3d_router.dll','bc250d3d.dll','amdgpu_wddm_d3d11.dll',
-           'amdgpu_wddm_dxvk.dll','amdgpu_wddm_radv_d3d11.dll','amdgpu_wddm_d3d11.config',
-           'vulkan_radeon.dll','radeon_icd.x86_64.json','ps4gpu_gl.dll','bc250d3d_radeonsi.dll']
-    targets=root/'build/gl7/out64/src/gallium/targets'
-    gl={'ps4gpu_gl.dll':targets/'wgl/ps4gpu_gl.dll','bc250d3d_radeonsi.dll':targets/'d3d10umd/bc250d3d_radeonsi.dll'}
+    # Refuse a stale base build. The UMDs validate device identity and topology
+    # for both families. Keep the Pro desktop on the conservative DWM route.
+    if spec.count(','+BASE_VERSION+'\n')!=1:
+        raise ValueError('Build the matching Fat/Slim driver before packaging Pro')
     lines=[]
     for s in spec.splitlines():
-        if s.startswith(';') or s.startswith(('Name9920','Name9922','%Name9920','%Name9922')): continue
-        if s.startswith('HKR,, ') and 'Wow,' in s: continue
-        if re.match(r'^[\w.]+\.(dll|sys|config|json)\b',s) and s.split()[0] not in files:continue
-        s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
-        s=s.replace('1.0.12.0','1.1.0.7').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
-        s=s.replace(r', %13%\amdgpu_wddm_d3d12.dll','')
-        if s.startswith('HKLM,') and ', Allow,' in s:continue
+        if s.startswith((';','Name9920','Name9922','%Name9920','%Name9922')): continue
+        if s.startswith('HKLM,') and ', Allow,' in s: continue
+        if s.startswith(('Name9923','%Name9923')):
+            s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
+        s=s.replace(','+BASE_VERSION,','+PRO_VERSION).replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
         lines.append(s)
-    (out/'ps4gpu.inf').write_bytes(('\r\n'.join(lines)+'\r\n').encode('ascii'))
+    files=re.findall(r'^([\w.]+)\s*=',spec.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M)
+    if len(set(files))!=24 or len(files)!=24 or files[0]!='ps4gpu.sys':
+        raise ValueError('Unexpected render payload')
     for f in files[1:]:
-        if f in ('vulkan_radeon.dll','amdgpu_wddm_radv_d3d11.dll'):
-            shutil.copy2(radv/'vulkan_radeon.dll',out/f)
-        elif f in gl:shutil.copy2(gl[f],out/f)
-        elif f.endswith('.json'):
-            manifest=json.loads((radv/f).read_text())
-            manifest['ICD']['library_path']=r'.\vulkan_radeon.dll'
-            (out/f).write_text(json.dumps(manifest,indent=4))
-        elif f.endswith('.config'):
-            cfg=(base/f).read_bytes()
-            def digest(name):return sha256((base/name).read_bytes()).digest()
-            if len(cfg)!=132 or cfg[68:]!=digest(files[5])+digest(files[6]):raise ValueError('Unexpected DXVK engine manifest')
-            (out/f).write_bytes(cfg[:100]+sha256((out/files[6]).read_bytes()).digest())
-        else:shutil.copy2(base/f,out/f)
+        shutil.copy2(base/f,out/f)
+    # Always use the separately compiled Pro miniport, never the base SYS.
+    (out/'ps4gpu.inf').write_bytes(('\r\n'.join(lines)+'\r\n').encode('ascii'))

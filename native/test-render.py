@@ -1,46 +1,81 @@
-"""Check the Pro x64 driver kit and the hosted RADV interface without a GPU."""
+"""Check the exact x64 and WOW64 render kits without driver installation."""
 from pathlib import Path
-import ctypes as ct, hashlib, json, re, subprocess as sp, sys
+from hashlib import sha256
+import json, re, runpy, subprocess as sp, sys
+
 root=Path(__file__).resolve().parents[1]
 pro=root/'Gladius/9924/Render'
 base=root/'ps4gpu'
-text=(pro/'ps4gpu.inf').read_text()
-assert set(re.findall(r'VEN_1002&DEV_(\w{4})',text))=={'9924'}
-assert '1.1.0.7' in text and 'Ps4GpuStage, 0x00010001, 0' in text
-assert not any(x in text for x in ('d3d12','Wow,','gl32.dll'))
-assert 'DwmForceCpu, 0x00010001, 1' in text
-files=text.split('[Ps4Gpu_Files]')[1].split('[')[0].strip().splitlines()
-assert set(files)==set(re.findall(r'^([\w.]+) = 1$',text.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M))
-assert len(files)==12 and all((pro/f).is_file() for f in files)
-sp.run([sys.executable,root/'build/checkpe.py',pro/'ps4gpu.sys'],check=True,stdout=sp.DEVNULL)
-assert (pro/'ps4gpu.sys').read_bytes()!=(base/'ps4gpu.sys').read_bytes()
-assert json.loads((pro/'radeon_icd.x86_64.json').read_text())['ICD']['library_path']==r'.\vulkan_radeon.dll'
-config=(pro/'amdgpu_wddm_d3d11.config').read_bytes()
-assert config[:68]==(base/'amdgpu_wddm_d3d11.config').read_bytes()[:68]
-assert config[68:]==b''.join(hashlib.sha256((pro/n).read_bytes()).digest() for n in ('amdgpu_wddm_dxvk.dll','amdgpu_wddm_radv_d3d11.dll'))
-assert (pro/'amdgpu_wddm_radv_d3d11.dll').read_bytes()==(pro/'vulkan_radeon.dll').read_bytes()
-assert (pro/'vulkan_radeon.dll').read_bytes()==(root/'build/mesa-pro/bin64/src/amd/vulkan/vulkan_radeon.dll').read_bytes()
-assert r'OpenGLDriverName, 0x00010000, %13%\ps4gpu_gl.dll' in text
-for folder,name,exports in [('wgl','ps4gpu_gl.dll',['DrvCreateContext','DrvSetPixelFormat','DrvSwapBuffers','DrvValidateVersion']),
-                            ('d3d10umd','bc250d3d_radeonsi.dll',['WindowBridgePresentLinear','OpenAdapter10'])]:
-    image=pro/name
-    assert image.read_bytes()==(root/'build/gl7/out64/src/gallium/targets'/folder/name).read_bytes()
-    assert image.read_bytes()!=(base/name).read_bytes()
-    tool=root/'build/llvm-mingw-20261215-ucrt-x86_64/bin/llvm-readobj.exe'
-    report=sp.check_output([tool,'--coff-exports','--coff-imports',image],text=True)
-    assert 'COFF-x86-64' in report and all('Name: '+e+'\n' in report for e in exports),name
-    assert not re.search('Name: (vcruntime|msvcp|ucrtbase|api-ms-win-crt)',report,re.I)
-print('PASS Pro x64 OpenGL ICD, bridge exports and static runtime')
-def contract(folder):
-    lib=ct.WinDLL(str(folder/'amdgpu_wddm_radv_d3d11.dll'))
-    get=lib.vk_icdGetInstanceProcAddr
-    get.argtypes=[ct.c_void_p,ct.c_char_p]
-    get.restype=ct.c_void_p
-    addr=get(None,b'bc250GetHostContract')
-    assert addr and get(None,b'vkCreateInstance')
-    query=ct.WINFUNCTYPE(ct.c_int,ct.c_uint,ct.c_void_p)(addr)
-    result=(ct.c_uint*17)()
-    assert query(ct.sizeof(result),result)==0 and result[2]==8
-    return list(result)
-assert contract(pro)==contract(base)
-print('PASS Pro WDDM package, kernel PE, DXVK and RADV hashes, x64 hosted renderer ABI')
+stock=root.parent/'PS4-Windows-Drivers/ps4gpu'
+render=runpy.run_path(str(root/'native/render.py'))
+readobj=root/'build/llvm-mingw-20261215-ucrt-x86_64/bin/llvm-readobj.exe'
+
+
+def digest(file):
+    return sha256(file.read_bytes()).digest()
+
+
+def contract(folder,bits):
+    suffix='32' if bits=='32' else ''
+    icd='vulkan_radeon'+suffix+'.dll'
+    hosted='amdgpu_wddm_radv_d3d11'+suffix+'.dll'
+    dxvk='amdgpu_wddm_dxvk'+suffix+'.dll'
+    gl='ps4gpu_gl'+suffix+'.dll'
+    bridge='bc250d3d_radeonsi'+suffix+'.dll'
+    name='amdgpu_wddm_d3d11'+suffix+'.config'
+    config=(folder/name).read_bytes()
+    assert config[:68]==(stock/name).read_bytes()[:68]
+    assert config[68:]==digest(folder/dxvk)+digest(folder/hosted)
+    original=(stock/name).read_bytes()
+    for bad in (original[:-1],original+b'X',original[:68]+bytes(64)):
+        try: render['engine_config'](bad,folder/dxvk,stock/hosted,folder/icd)
+        except ValueError: pass
+        else: raise ValueError('Invalid engine manifest accepted')
+    spec=json.loads((folder/('radeon_icd'+(suffix or '.x86_64')+'.json')).read_text())['ICD']
+    assert spec['library_path']=='.\\'+icd and spec['library_arch']==bits
+    compiled=root/('build/mesa-pro/bin'+bits+'/src/amd/vulkan/vulkan_radeon.dll')
+    assert digest(folder/icd)==digest(folder/hosted)==digest(compiled)
+    for target,file,exports in [('wgl',gl,['DrvCreateContext','DrvSetPixelFormat','DrvSwapBuffers','DrvValidateVersion']),
+                                ('d3d10umd',bridge,['WindowBridgePresentLinear','OpenAdapter10'])]:
+        image=folder/file
+        assert digest(image)==digest(root/('build/gl7/out'+bits+'/src/gallium/targets')/target/file)
+        report=sp.check_output([readobj,'--coff-exports','--coff-imports',image],text=True)
+        assert ('COFF-x86-64' if bits=='64' else 'COFF-i386') in report,file
+        assert all('Name: '+e+'\n' in report for e in exports),file
+        assert not re.search('Name: (vcruntime|msvcp|ucrtbase|api-ms-win-crt)',report,re.I)
+    exe=root/('build/test-umd'+bits+'.exe')
+    engines=[stock/hosted,folder/icd,folder/hosted]
+    if bits=='64':
+        d12=folder/'amdgpu_wddm_radv_d3d12.dll'
+        assert digest(d12)==digest(compiled)
+        engines.append(d12)
+        sp.run([exe,'vkd3d',folder/'amdgpu_wddm_vkd3d.dll',folder/'amdgpu_wddm_d3d12.dll'],check=True,timeout=20)
+    sp.run([exe,'vulkan',*engines],check=True,timeout=25)
+    sp.run([exe,'gl',folder/gl,folder/bridge],check=True,timeout=20)
+    sp.run([exe,'dxvk',folder/dxvk],check=True,timeout=20)
+
+
+for folder in (base,pro):
+    info=(folder/'ps4gpu.inf').read_text()
+    ids={'9924'} if folder==pro else {'9920','9922','9923'}
+    assert set(re.findall(r'VEN_1002&DEV_(\w{4})',info))==ids
+    version=render['PRO_VERSION' if folder==pro else 'BASE_VERSION']
+    assert ','+version+'\n' in info and 'Ps4GpuStage, 0x00010001, 0' in info
+    assert 'DwmForceCpu, 0x00010001, '+('1' if folder==pro else '0') in info
+    files=info.split('[Ps4Gpu_Files]')[1].split('[')[0].split(';')[0].strip().splitlines()
+    assert len(files)==len(set(files))==24 and all((folder/f).is_file() for f in files)
+    assert set(files)==set(re.findall(r'^([\w.]+) = 1$',info.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M))
+    names=dict(re.findall(r'^HKR,, (\w+), 0x00010000, (.*)$',info,re.M))
+    for suffix,wow in (('',''),('32','Wow')):
+        route='bc250d3d_router'+suffix+'.dll'
+        expected=['amdgpu_wddm_d3d11'+suffix+'.dll',route,route]
+        if not wow: expected+=['amdgpu_wddm_d3d12.dll']
+        for key,values in [('UserModeDriverName',expected),('OpenGLDriverName',['ps4gpu_gl'+suffix+'.dll']),
+                           ('VulkanDriverName',['radeon_icd'+(suffix or '.x86_64')+'.json'])]:
+            assert names[key+wow]==', '.join('%13%\\'+v for v in values) and set(values)<=set(files)
+    sp.run([sys.executable,root/'build/checkpe.py',folder/'ps4gpu.sys'],check=True,stdout=sp.DEVNULL)
+    for bits in ('64','32'): contract(folder,bits)
+    print('PASS',version,'kernel PE, model restrictions, manifest, hosted engines, GL, Vulkan, D3D9/11/12 registrations')
+for f in files:
+    assert (digest(base/f)==digest(pro/f))==(f!='ps4gpu.sys'),f
+assert ','+render['DOD_VERSION']+'\n' in (pro.parent/'ps4dod.inf').read_text()

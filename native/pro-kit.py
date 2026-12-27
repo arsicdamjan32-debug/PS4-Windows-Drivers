@@ -51,7 +51,7 @@ def package():
                 raise ValueError('Unexpected target in ' + name)
             files[folder + name] = data
             lines.append(line)
-    if len(lines) != 15 or len([n for n in files if n.endswith('.inf')]) != 2:
+    if len(lines) != 27 or len([n for n in files if n.endswith('.inf')]) != 2:
         raise ValueError('Incomplete PS4 Pro package')
     files['Panel/Compact.exe'] = (root / 'build/CompactPro.exe').read_bytes()
     files['README.md'] = (root / 'PS4-PRO.md').read_bytes()

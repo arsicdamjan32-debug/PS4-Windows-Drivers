@@ -504,14 +504,15 @@ static void WddmCopyColorRow(''')
     return folder
 
 def package(root,out,pro):
+    engines=runpy.run_path(str(root/'native/render.py'))
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.10'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',engines['DOD_VERSION'].encode('ascii')))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/27/2026,1.0.12.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/27/2026,'+engines['BASE_VERSION'])
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))
@@ -520,6 +521,7 @@ def package(root,out,pro):
     (out/'ps4gpu.inf').write_bytes(inf.replace('\n','\r\n').encode('ascii'))
     for name in re.findall(r'^([\w.]+)\s*=',inf.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M):
         if name!='ps4gpu.sys':shutil.copy2(base/name,out/name)
+    engines['package_engines'](root,out)
     # Keep the maintained guarded request script. The upstream helper can re-arm a failed start.
     script=root/'ps4gpu/set-stage.ps1'
     if not script.is_file(): raise FileNotFoundError(script)

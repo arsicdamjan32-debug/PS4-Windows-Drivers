@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <initializer_list>
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan_core.h>
 
@@ -107,6 +108,25 @@ static int dxvk(const wchar_t *driver) {
     return 0;
 }
 
+static int vkd3d(const wchar_t *engine,const wchar_t *shell) {
+    // bc250_vkd3d_engine.h 1.11. Require both the shell's entry point and
+    // the engine ABI, including the 1.0 and 1.10 prefix behavior.
+    struct Functions { uint32_t size,version; FARPROC fn[15]; };
+    HMODULE lib=module(engine),umd=module(shell);
+    CHECK(lib && umd && GetProcAddress(umd,"OpenAdapter12"));
+    auto get=entry<HRESULT (WINAPI *)(uint32_t,Functions*)>(lib,"Bc250Vkd3dEngineGetFuncs");
+    Functions f={};
+    CHECK(get && get(0x1000b,nullptr)==E_INVALIDARG && get(0x1000b,&f)==E_INVALIDARG);
+    f.size=sizeof(f);
+    CHECK(get(0x20000,&f)==E_NOINTERFACE);
+    for (unsigned minor : {11u,10u,0u}) {
+        CHECK(get(0x10000+minor,&f)==S_OK && f.size==sizeof(f) && f.version==0x1000b);
+        const unsigned n=minor==11 ? 15 : minor==10 ? 13 : 1;
+        for (unsigned i=0;i<15;i++) CHECK((f.fn[i]!=nullptr)==(i<n));
+    }
+    return 0;
+}
+
 int wmain(int argc,wchar_t **argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
     CHECK(argc>=3);
@@ -122,6 +142,8 @@ int wmain(int argc,wchar_t **argv) {
         CHECK(argc==4 && !gl(argv[2],argv[3]));
     } else if (!wcscmp(argv[1],L"dxvk")) {
         CHECK(argc==3 && !dxvk(argv[2]));
+    } else if (!wcscmp(argv[1],L"vkd3d")) {
+        CHECK(argc==4 && !vkd3d(argv[2],argv[3]));
     } else return 2;
     std::printf("PASS %zu-bit native loader and %ls contract\n",sizeof(void*)*8,argv[1]);
     return 0;

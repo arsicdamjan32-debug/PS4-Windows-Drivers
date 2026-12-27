@@ -22,7 +22,6 @@ try {
     if ($base -eq 'ps4gpu') {
         # Keep the two DXVK engines and hosted RADV DLLs byte-identical to their config digests.
         foreach ($file in @('ps4gpuumd.dll','vulkan_radeon.dll','bc250d3d_router.dll','bc250d3d.dll','bc250d3d_radeonsi.dll','bc250d3d_router32.dll','bc250d3d_radeonsi32.dll','vulkan_radeon32.dll','ps4gpu_gl.dll','ps4gpu_gl32.dll')) {
-            if ($env:LIVERPOOL_RENDER -eq '1' -and $file -notin @('ps4gpuumd.dll','vulkan_radeon.dll','bc250d3d_router.dll','bc250d3d.dll','bc250d3d_radeonsi.dll','ps4gpu_gl.dll')) {continue}
             Set-ConsoleDriverSignature ".\$file"
         }
     }

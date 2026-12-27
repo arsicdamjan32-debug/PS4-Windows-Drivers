@@ -17,4 +17,5 @@ set "PATH=%CD%\build\llvm-mingw-20261215-ucrt-x86_64\bin;%PATH%"
 clang-cl --target=%ARCH%-pc-windows-msvc /std:c++17 /W4 /WX /MT /O2 /EHsc /Ibuild\mesa-pro\mesa\include /Fo%TEST%.obj /Fe%TEST%.exe native\test-wow.cpp /link user32.lib gdi32.lib || exit /b 1
 %TEST%.exe vulkan %BASE%\amdgpu_wddm_radv_d3d11%SUFFIX%.dll || exit /b 1
 %TEST%.exe dxvk %BASE%\amdgpu_wddm_dxvk%SUFFIX%.dll || exit /b 1
+if "%~1"=="64" %TEST%.exe vkd3d %BASE%\amdgpu_wddm_vkd3d.dll %BASE%\amdgpu_wddm_d3d12.dll || exit /b 1
 exit /b 0
