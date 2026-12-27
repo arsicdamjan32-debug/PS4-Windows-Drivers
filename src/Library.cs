@@ -506,11 +506,13 @@ partial class Dashboard {
         try{
             if(usePrivate)gameLoader=UsePrivateLoader(info,wow?WowLoaderFolder:LoaderFolder,wow);
             ApplyGamePower(current,powerMode);
+            if(!plain && current.LatestRender && HardwareReady(current,live))present=PresentChannel.Create(info);
             launchedUtc=DateTime.UtcNow;
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");
             try{launchedUtc=active.StartTime.ToUniversalTime();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         }catch(Exception ex){
+            ReleasePresent();
             PowerCleanup(powerMode!=0);
             if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
             var win=ex as System.ComponentModel.Win32Exception;
@@ -527,11 +529,12 @@ partial class Dashboard {
         if(active==null)return;
         PowerCleanup(false);
         if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
-        StopTrace();elapsed.Stop();playing.Seconds+=(long)elapsed.Elapsed.TotalSeconds;
+        string timing=EndCaptureSummary();
+        StopTrace();ReleasePresent();elapsed.Stop();playing.Seconds+=(long)elapsed.Elapsed.TotalSeconds;
         bool exited=active.HasExited;
         int code=exited?active.ExitCode:0;
         string detail=exited?ExitDetail(code,elapsed.Elapsed.TotalSeconds):"Panel closed while running.";
-        lastGame+="    "+detail+"    "+GameGpuSummary();
+        lastGame+="    "+detail+"    "+GameGpuSummary()+timing;
         gameGpu=-1;
         if(exited && code!=0 && toolsStarted)MatchCrash(launchSerial,Path.GetFileName(playing.Exe),active.Id,launchedUtc);
         active.Dispose();active=null;playing=null;

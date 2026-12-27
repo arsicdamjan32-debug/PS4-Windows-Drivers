@@ -37,12 +37,13 @@ internal sealed class FrameWindow {
     internal void Push(double ms){if(!(ms>0 && ms<10000))return;times[index]=ms;index=(index+1)%2048;if(count<2048)count++;}
     internal void Reset(){count=index=0;Fps=Low=VeryLow=Ms=0;}
     double Rate(int n){if(n==0)return 0;double sum=0;for(int i=0;i<n;i++)sum+=work[count-1-i];return 1000*n/sum;}
-    internal void Compute(){
+    internal void Compute(bool tails=true){
         // Respond to frame pacing changes within one second. The larger
         // 2,048-interval window is retained only for meaningful tail lows.
         int n=0;double total=0;
         while(n<count && total<1000)total+=Recent(n++);
         Ms=n>0?total/n:0;Fps=Ms>0?1000/Ms:0;
+        if(!tails)return;
         Array.Copy(times,work,count);Array.Sort(work,0,count);
         Low=Rate(count/100);VeryLow=Rate(count/1000);
     }
@@ -62,7 +63,34 @@ partial class Dashboard {
     uint traceError,frameSource,kernelError;
     bool kernelTried;
     bool HudActive {get{return hud!=null && !hud.IsDisposed && hud.Visible;}}
-    string SourceName {get{return frameSource==1?"DXGI":frameSource==2?"WDDM":"";}}
+    string SourceName {get{
+        switch(frameSource){
+            case 1:return "DXGI";case 2:return "WDDM";
+            case 3:return "WGL";case 4:return "WGL GDI";
+            case 5:return "Vulkan";case 6:return "VK GDI";case 7:return "Mixed";
+            default:return "";
+        }
+    }}
+    PresentChannel present;
+    readonly Timer frameTimer=new Timer{Interval=250};
+    bool DirectCapture {get{return present!=null && present.Enabled;}}
+    bool Capturing {get{return DirectCapture || trace!=IntPtr.Zero;}}
+    int recentLoad=-1,recentTemp=-1,recentCpu=-1;
+    long directLast;
+    ulong traceLost;
+    void ReleasePresent(){
+        if(present!=null){present.Dispose();present=null;}
+        frameTimer.Stop();directLast=0;
+    }
+    string EndCaptureSummary(){
+        if(!Capturing)return "";
+        // Flush samples arriving after the last one-second hardware snapshot.
+        try{ReadTiming(recentLoad,recentTemp,recentCpu);}
+        catch(IOException){StopLog();}
+        string label=frames.Count==0?"No complete timing window.":SourceName+"    /    "+frames.Count+" intervals    /    Last second "+Rate(frames.Fps," FPS")+
+            "    /    1% low "+Rate(frames.Low," FPS")+"    /    0.1% low "+Rate(frames.VeryLow," FPS");
+        return "    "+label+"    /    Discarded "+(traceLost+(present==null?0:present.Lost));
+    }
     [DllImport("LiverpoolGpu.dll")] static extern void ReadExtras(IntPtr m,out int gpu,out int mem,out int vram);
     int gpuClock=-1,memClock=-1,vram=-1;
     readonly Chart[] graphs=new Chart[9];readonly Label[] stats=new Label[9];
@@ -89,8 +117,15 @@ partial class Dashboard {
         apiLabel=Caption(bottom,"",15,7,930,31,10,white,true);
         capture.SetBounds(16,45,292,33);capture.Text="Keep capturing with HUD and CSV off";bottom.Controls.Add(capture);
         capture.CheckedChanged+=delegate{SyncFrameCapture();};
+        frameTimer.Tick+=delegate{
+            // Only direct UMD samples need sub-second updates. Leave sensors,
+            // ETW and rolling low-percentile calculations on the 1 Hz timer.
+            if(!DirectCapture || !HudActive || active==null || active.HasExited){frameTimer.Stop();return;}
+            try{if(ReadDirect(recentLoad,recentTemp,recentCpu,false))PaintHud();}
+            catch(IOException e){StopLog();notice.Text=e.Message;}
+        };
         traceStatus=Caption(bottom,"Open the HUD and launch a game through Liverpool to measure FPS.",317,38,628,48,9,white);
-        Caption(bottom,"The HUD measures game presents in windowed or borderless mode. Live FPS uses the latest second. 1% and 0.1% lows need 100 and 1,000 intervals. Use D3D11 overlay in Gaming > Graphics if Windows blocks tracing.",16,87,923,48,9,muted);
+        Caption(bottom,"OpenGL and Vulkan can report game presents directly. Other paths use ETW. FPS covers the latest second. The 1% and 0.1% lows need 100 and 1,000 frame intervals.",16,87,923,48,9,muted);
     }
     void ClearSamples(){
         detail=new Diagnostics();live=new Snapshot();records=cursor=0;previous=0;frames.Reset();foreach(var c in graphs)c.Clear();foreach(var c in charts)c.Clear();
@@ -104,22 +139,32 @@ partial class Dashboard {
         if(!WantsCapture(active!=null && !active.HasExited,plain,HudActive,capture.Checked,log!=null)){
             StopTrace();return;
         }
-        if(trace!=IntPtr.Zero)return;
-        previous=0;frames.Reset();frameSource=kernelError=0;kernelTried=false;
-        traceStarted=Stopwatch.GetTimestamp();trace=TraceFrames(active.Id,out traceError);
+        if(Capturing){frameTimer.Enabled=DirectCapture && HudActive;return;}
+        previous=directLast=0;traceLost=0;frames.Reset();frameSource=traceError=kernelError=0;kernelTried=false;
+        traceStarted=Stopwatch.GetTimestamp();
+        if(present!=null)present.Enable(active.Id);
+        frameTimer.Enabled=DirectCapture && HudActive;
+        // Prefer successful Win32 WSI and WGL completion timestamps. Start ETW
+        // after a short grace period only when no driver timestamps appear.
+        if(!DirectCapture)trace=TraceFrames(active.Id,out traceError);
         TraceLabel();
     }
-    void StopTrace(){
+    void StopEtw(){
         if(trace!=IntPtr.Zero){EndFrames(trace);trace=IntPtr.Zero;}
+        traceError=kernelError=0;kernelTried=false;
+    }
+    void StopTrace(){
+        frameTimer.Stop();if(present!=null)present.Disable();directLast=0;StopEtw();
         frames.Reset();previous=traceStarted=0;frameSource=traceError=kernelError=0;kernelTried=false;
         stats[4].Text=stats[5].Text="—";graphs[4].Clear();graphs[5].Clear();
         TraceLabel();
     }
     string TraceHint(){
         if(active==null)return "Launch a game through Liverpool.";
+        if(DirectCapture && frameSource>=3 && frames.Count>0)return "";
         if(traceError==5)return "ETW access denied. Try D3D11 overlay.";
         if(traceError!=0)return "ETW unavailable. Windows error "+traceError+".";
-        if(trace==IntPtr.Zero)return plain?"Open the HUD for clean launches.":"Open the HUD or start CSV for FPS.";
+        if(!Capturing)return plain?"Open the HUD for clean launches.":"Open the HUD or start CSV for FPS.";
         if(frames.Count>0)return "";
         if(Stopwatch.GetTimestamp()-traceStarted<6*Stopwatch.Frequency)return "Waiting for game presents…";
         if(kernelError!=0)return "No DXGI frames. WDDM error "+kernelError+".";
@@ -129,30 +174,53 @@ partial class Dashboard {
         string hint=TraceHint();
         traceStatus.Text=hint.Length!=0?hint:SourceName+"   /   1% low   "+Rate(frames.Low," FPS")+"       0.1% low   "+Rate(frames.VeryLow," FPS");
     }
-    void ReadTiming(int load,int temp,int cpu){
-        uint dropped,source;
-        int n=ReadFrameEvents(trace,times,times.Length,out dropped,out source);
-        long now=Stopwatch.GetTimestamp();
-        if(dropped>0 || source!=frameSource){frames.Reset();previous=0;frameSource=source;}
-        // Many GL/Vulkan titles skip DXGI. Listen for successful presents
-        // from this PID only after the DXGI provider had time to flush.
-        if(!kernelTried && source==0 && now-traceStarted>=3*Stopwatch.Frequency){
-            kernelTried=true;kernelError=TryKernelPresents(trace);
-        }
+    bool ReadDirect(int load,int temp,int cpu,bool tails){
+        uint source;bool gap;
+        int n=present.Read(times,out source,out gap);
+        if(n==0){if(gap && frameSource>=3){previous=0;frames.Reset();}return false;}
+        StopEtw();
+        directLast=times[n-1];
+        ApplyTiming(n,source,gap,load,temp,cpu,tails);
+        return true;
+    }
+    void ApplyTiming(int n,uint source,bool gap,int load,int temp,int cpu,bool tails){
+        if(gap || source!=frameSource){frames.Reset();previous=0;frameSource=source;}
         for(int i=0;i<n;i++){
             double ms=(times[i]-previous)*1000.0/Stopwatch.Frequency;
             if(previous!=0 && ms>0 && ms<3000){frames.Push(ms);if(log!=null)WriteSample(times[i],ms,load,temp,cpu);}
             else frames.Reset();
             previous=times[i];
         }
-        if(previous>0 && now-previous>=3*Stopwatch.Frequency){frames.Reset();previous=0;}
-        else if(n>0)frames.Compute();
+        if(previous>0 && Stopwatch.GetTimestamp()-previous>=3*Stopwatch.Frequency){frames.Reset();previous=0;}
+        else if(n>0 || (tails && frameSource>=3 && frames.Count>0))frames.Compute(tails);
+    }
+    void ReadTiming(int load,int temp,int cpu){
+        if(DirectCapture && ReadDirect(load,temp,cpu,true)){TraceLabel();return;}
+        long now=Stopwatch.GetTimestamp();
+        if(DirectCapture && directLast>0 && now-directLast<3*Stopwatch.Frequency){
+            ApplyTiming(0,frameSource,false,load,temp,cpu,true);TraceLabel();return;
+        }
+        if(frameSource>=3){frames.Reset();previous=directLast=0;frameSource=0;}
+        if(trace==IntPtr.Zero && traceError==0 && active!=null && !active.HasExited &&
+            (!DirectCapture || now-traceStarted>=Stopwatch.Frequency)){
+            traceStarted=now;trace=TraceFrames(active.Id,out traceError);
+        }
+        if(trace==IntPtr.Zero){TraceLabel();return;}
+        uint dropped,source;
+        int n=ReadFrameEvents(trace,times,times.Length,out dropped,out source);
+        traceLost+=dropped;
+        // Many GL/Vulkan titles skip DXGI. Listen for successful presents
+        // from this PID only after the DXGI provider had time to flush.
+        if(!kernelTried && source==0 && now-traceStarted>=3*Stopwatch.Frequency){
+            kernelTried=true;kernelError=TryKernelPresents(trace);
+        }
+        ApplyTiming(n,source,dropped>0,load,temp,cpu,true);
         TraceLabel();
     }
     void Tick(){
         try{
             if(active!=null && active.HasExited)FinishGame();
-            if(WindowState==FormWindowState.Minimized && log==null && trace==IntPtr.Zero && (hud==null || !hud.Visible))return;
+            if(WindowState==FormWindowState.Minimized && log==null && !Capturing && (hud==null || !hud.Visible))return;
             CheckStartup();
             Poll();
         }catch(Exception e){StopLog();notice.Text=e.Message;}
@@ -178,7 +246,8 @@ partial class Dashboard {
         values[0].Text=display?(dev.StartFrames==""?"—":dev.StartFrames):stats[0].Text;
         values[1].Text=display?(dev.StartVolume==""?"—":dev.StartVolume):temperature;
         values[2].Text=stats[2].Text;charts[0].Push(load);charts[1].Push(temp<0?-1:temp/10);charts[2].Push(cpu);
-        if(trace!=IntPtr.Zero)ReadTiming(load,temp,cpu);else TraceLabel();
+        recentLoad=load;recentTemp=temp;recentCpu=cpu;
+        if(Capturing)ReadTiming(load,temp,cpu);else TraceLabel();
         UpdateGraph(4,frames.Fps>0?(int)Math.Min(9999,frames.Fps):-1,Rate(frames.Fps," FPS"));
         UpdateGraph(5,frames.Ms>0?(int)frames.Ms:-1,Rate(frames.Ms," ms"));
         UpdateGraph(6,gpuClock,gpuClock<0?"\u2014":gpuClock+" MHz");UpdateGraph(7,memClock,memClock<0?"\u2014":memClock+" MHz");

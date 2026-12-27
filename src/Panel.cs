@@ -300,7 +300,7 @@ partial class Dashboard:Form {
         }catch(Exception e){if(!IsDisposed)Error(e);}finally{drawing=false;if(!IsDisposed){LaunchState();test.Enabled=dev.CanRender;}}
     }
     protected override void Dispose(bool disposing){
-        if(disposing){tips.Dispose();StopTools();timer.Dispose();if(monitor!=IntPtr.Zero){Gpu.CloseMonitor(monitor);monitor=IntPtr.Zero;}}
+        if(disposing){tips.Dispose();StopTools();ReleasePresent();frameTimer.Dispose();timer.Dispose();if(monitor!=IntPtr.Zero){Gpu.CloseMonitor(monitor);monitor=IntPtr.Zero;}}
         base.Dispose(disposing);
     }
 }

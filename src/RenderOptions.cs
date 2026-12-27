@@ -31,6 +31,7 @@ internal static class RenderOptions {
         for(int i=0;i<Count;i++)if(a[i]<0 || a[i]>=Labels[i].Length)throw new InvalidDataException("Invalid "+Title[i]+" option.");
     }
     internal static void Clean(ProcessStartInfo info){
+        info.EnvironmentVariables.Remove(PresentChannel.Variable);
         foreach(string name in Game.Names)info.EnvironmentVariables.Remove("AMDGPU_WDDM_"+name);
         foreach(string key in Keys)info.EnvironmentVariables.Remove(key);
         Game.ConfigureGl(info,false);
