@@ -7,8 +7,8 @@ using System.IO;
 // All dashboard pages share one sampling timer and a single adapter handle.
 partial class Dashboard {
     bool preview;
-    readonly Panel[] pages=new Panel[9];
-    readonly Button[] tabs=new Button[9];
+    readonly Panel[] pages=new Panel[10];
+    readonly Button[] tabs=new Button[10];
     readonly ComboBox global=new ComboBox();
     readonly Label[] recent=new Label[2];
     readonly Button[] play=new Button[2];
@@ -64,7 +64,8 @@ partial class Dashboard {
         AddSelector(profile,global,16,53,280);global.Items.AddRange(PresetNames);
         global.SelectedIndexChanged+=delegate{SelectProfile();};
         Caption(profile,"Applies at launch. Individual game settings take priority.",16,89,277,45,9,muted);
-        ActionButton(profile,"Graphics",16,132,140,delegate{SelectPage(2);}).Height=27;
+        ActionButton(profile,"Graphics",16,132,135,delegate{SelectPage(2);}).Height=27;
+        ActionButton(profile,"CPU",161,132,135,delegate{SelectPage(9);}).Height=27;
         diagnostics=Card(home,324,362,636,172);
         Caption(diagnostics,"Gladius display",16,9,300,31,13,white,true);
         handoff=Caption(diagnostics,"",16,39,606,61,9,white);
@@ -76,20 +77,26 @@ partial class Dashboard {
             int j=i;recent[i]=Caption(quick,"",17,49+54*i,455,46,10,white);
             play[i]=ActionButton(quick,"Launch",500,55+54*i,119,delegate{StartGame(shortcuts[j]);});
         }
-        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();BuildAdvisors();SizePages();
+        BuildLibrary();BuildDisplay();BuildPerformance();BuildCooling();BuildSystem();BuildTests();BuildAdvisors();BuildCpu();SizePages();
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.2    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.3    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
         adapterName.Text=(dev.Found?"AMD Radeon   /   "+(dev.Liverpool?"Liverpool":"Gladius")+"   /   ":"")+dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
         if(page==8)UpdateAdvisors();
+        if(page==9)UpdateCpu();
         modeLabel.Text=DisplayMode();homeMode.Text=modeLabel.Text.Replace("Primary     /     ","");health.Text=HealthText();UpdateRecent();
     }
     void UpdateRecent(){
-        var sorted=new System.Collections.Generic.List<Game>(entries);
-        sorted.Sort((a,b)=>b.LastPlayed.CompareTo(a.LastPlayed));
+        // Only two slots are displayed. Preserve library order for ties without
+        // allocating and sorting a copy every time a control or launch changes.
+        shortcuts[0]=shortcuts[1]=null;
+        foreach(var item in entries){
+            if(shortcuts[0]==null || item.LastPlayed>shortcuts[0].LastPlayed){shortcuts[1]=shortcuts[0];shortcuts[0]=item;}
+            else if(shortcuts[1]==null || item.LastPlayed>shortcuts[1].LastPlayed)shortcuts[1]=item;
+        }
         for(int i=0;i<2;i++){
-            Game game=shortcuts[i]=i<sorted.Count?sorted[i]:null;
+            Game game=shortcuts[i];
             recent[i].Text=game==null?(i==0?"Add a game to save your first launch profile.":""):Path.GetFileNameWithoutExtension(game.Exe)+"     /     "+(game.LastPlayed==0?"Ready to play":game.Seconds/60+" min played");
             play[i].Visible=game!=null;play[i].Enabled=Available;
         }

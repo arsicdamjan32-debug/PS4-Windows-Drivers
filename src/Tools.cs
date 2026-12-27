@@ -71,7 +71,7 @@ partial class Dashboard {
         hud.Show();PaintHud();
     }
     void PaintHud(){
-        hudText.Text=(shown[0].Checked?stats[4].Text+"    "+stats[5].Text+"\n":"")+(shown[1].Checked?"GPU  "+stats[0].Text+"    CPU  "+stats[2].Text+"\n":"")+(shown[2].Checked?"APU  "+thermal.Text+"    ":"")+(shown[3].Checked?"RAM  "+stats[3].Text:"");
+        hudText.Text=(shown[0].Checked?stats[4].Text+"    "+stats[5].Text+"\n":"")+(shown[1].Checked?(active==null?"GPU  "+stats[0].Text:"Game 3D  "+Percent(gameGpu))+"    CPU  "+stats[2].Text+"\n":"")+(shown[2].Checked?"APU  "+thermal.Text+"    ":"")+(shown[3].Checked?"RAM  "+stats[3].Text:"");
         hudChart.Push(frames.Ms>0?(int)frames.Ms:-1);
     }
     void StopTools(){

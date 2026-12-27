@@ -16,10 +16,11 @@ struct DxLibrary {
 
 // Keep registration, live miniport state and successful rendering distinct.
 // Neither a staged INF nor a registered UMD means Windows started the renderer.
-bool dxStageReady(const DxSelection& selected,wchar_t* msg){
+bool dxStageReady(const DxSelection& selected,wchar_t* msg,bool requireDxgi=true){
     const wchar_t* reason=selected.softwareOnly ?
         L"DXGI found only software adapters. PS4 D3D11 needs full WDDM. Check Startup details for Live WDDM Stage 8." :
         L"No PS4 DXGI hardware match. Check the display driver and Stage 8 startup report.";
+    if(!requireDxgi)reason=L"No active PS4 rendering adapter. Check Startup details for Live WDDM Stage 8.";
     wchar_t detail[212]{},state[108]{},driver[72]{};
     bool ready=false;
     if(selected.pci){
@@ -57,12 +58,12 @@ bool dxStageReady(const DxSelection& selected,wchar_t* msg){
             }
             if(typed>=0 && type.SoftwareDevice)reason=L"KMT reports a software device. Check the active display driver.";
             else if((live && !(q.Caps&PS4GPU_WDDM)) || (typed>=0 && type.DisplaySupported && !type.RenderSupported))
-                reason=L"PS4 display-only path. D3D11 needs full WDDM. Check the Stage 8 startup report.";
+                reason=L"PS4 display-only path. GPU rendering needs full WDDM. Check the Stage 8 startup report.";
             else if(typed>=0 && !type.RenderSupported)reason=L"Windows reports no rendering support for this PS4 adapter.";
             else if(!live)reason=L"Cannot confirm the PS4 driver. Check the installed version and startup report.";
             else if(!(q.Caps&PS4GPU_POWER) || q.Power!=PowerDeviceD0)reason=L"PS4 D0 power state unconfirmed. Retry after resume.";
-            else if(!selected.render)reason=L"Full WDDM reported but PS4 missing from DXGI. Check D3D11 driver registration.";
-            else{reason=L"PS4 DXGI hardware matched.";ready=true;}
+            else if(requireDxgi && !selected.render)reason=L"Full WDDM reported but PS4 missing from DXGI. Check D3D11 driver registration.";
+            else{reason=requireDxgi?L"PS4 DXGI hardware matched.":L"PS4 rendering adapter matched.";ready=true;}
             if(typed>=0)_snwprintf_s(detail,_countof(detail),_TRUNCATE,L"KMT 1002:%04X render=%u display=%u / %s / %s",
                 selected.pci>>16,UINT(type.RenderSupported),UINT(type.DisplaySupported),state,driver);
             else _snwprintf_s(detail,_countof(detail),_TRUNCATE,L"KMT 1002:%04X type query 0x%08X / %s / %s",selected.pci>>16,UINT(typed),state,driver);
@@ -137,13 +138,12 @@ struct DxProbe {
 };
 }
 
-// The caller supplies 512 WCHARs. Return 1 for a matching local DXGI adapter,
-// independent of Stage 8 and the result of either D3D11 test.
+// Report the adapter inventory even when the PS4 is display-only. A pass
+// requires a live, powered PS4 render adapter. Neither condition proves a draw.
 API int DxInventory(wchar_t* msg){
     if(!msg)return 0;
     DxSelection match(false);
-    dxStageReady(match,msg);
-    return match.render?1:0;
+    return dxStageReady(match,msg)?1:0;
 }
 
 // 0 = PS4 only, 1 = development hardware, 2 = explicit software control.

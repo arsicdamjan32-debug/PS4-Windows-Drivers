@@ -15,14 +15,19 @@ internal partial class Device {
     public bool Excluded {get{return ProOnly && Found && Id!="9924";}}
     public string Name="No PS4 graphics device detected", Service="", Version="", Stage="unknown", Id="", Instance="", Marker="", Inf="", Hardware="";
     public bool Bound,Firmware,Ambiguous,TestMode,SupportedOS;
+    public bool ExplicitRender=false;
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
-    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5");}}
+    public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5" || Version=="1.1.0.6");}}
     public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
-    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.8";}}
-    public bool CanInstall3D {get{return Offer3D && Edk && TestMode && SupportedOS && Firmware && !PendingCopy && Hardware.Length!=0;}}
-    public bool Select3D {get{return CanInstall3D || Pro3D;}}
+    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version=="1.0.0.9";}}
+    bool ProInstallReady {get{return Edk && TestMode && SupportedOS && Firmware && !PendingCopy &&
+        !String.IsNullOrEmpty(Hardware) && HardwareId(Id,new[]{Hardware})==Hardware;}}
+    public bool CanInstall3D {get{return Offer3D && ProInstallReady;}}
+    public bool CanInstallFresh3D {get{return Id=="9924" && !Bound && Healthy &&
+        (Service=="" || Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) && ProInstallReady;}}
+    public bool Select3D {get{return ExplicitRender?CanInstallFresh3D:CanInstall3D || Pro3D;}}
     public string Payload {get{return Select3D?"9924-render":Id;}}
     internal const int CopyOnce=unchecked((int)0x99240301u);
     public bool PendingCopy,CopyReady;
@@ -43,7 +48,7 @@ internal partial class Device {
         catch(ArgumentOutOfRangeException){return "";}
     }
     public string EngineReport="";
-    public bool Queued,EngineProblem,DesktopConfirmed,FullStart;
+    public bool Queued,QueuePending,EngineProblem,DesktopConfirmed,FullStart;
     public string StageAdvice {
         get {
             if(!Wddm || !Bound)return "";
@@ -61,12 +66,14 @@ internal partial class Device {
             if(Stage!="8")return "";
             if(CurrentStart && FullStart)return "Stage 8 startup recorded. Run Draw test to check 3D rendering.";
             if(AttemptHeld)return "Stage 8 is unconfirmed. Save a report. Use Stage 0 for recovery and do not repeat Stage 8.";
-            if(!CurrentStart || !CurrentEngine)return "Stage 8 requested. No matching startup records from this boot. Save a report before retrying.";
-            if(Queued && DesktopConfirmed && MayQueue)return "Stage 8 queued. If the desktop is stable, restart once more for full WDDM.";
-            if(Queued && !DesktopConfirmed)return "Stage 8 queued. Wait for desktop confirmation and select Refresh before restarting.";
+            if(QueuePending && CurrentEngine)return "Wait for desktop confirmation. Leave Windows running for two minutes, then select Refresh. Do not restart yet.";
+            if(!CurrentStart || !CurrentEngine)return "Stage 8 saved. No matching startup records from this boot. Stop restarting and save a report.";
+            if(!CanArm)return "Stage 8 saved. Check firmware, Test Mode and driver status before continuing. Save a report and return to Stage 0.";
+            if(SecondRestartReady)return "Stage 8 queued. If the desktop is stable, restart once more for full WDDM.";
+            if(Queued && !DesktopConfirmed)return "Wait for desktop confirmation and select Refresh. Do not restart yet.";
             if(!GuardClear)return "Startup is unconfirmed or the guard is unavailable. Wait and refresh before making changes.";
             if(!TokenPresent || InvalidReceipt || (ArmPresent && !ArmMatches))return "Stage 8 request is missing or inconsistent. Save a report and return to Stage 0.";
-            if(!ArmPresent && ReadyDesktop && RequestUtc>EngineUtc && ThisBoot(RequestUtc))
+            if(FirstRestartReady)
                 return "Step 1 of 2. Request saved after startup. Restart Windows once, wait two minutes and refresh.";
             if(!ArmPresent && RequestUtc==DateTime.MinValue)return "Stage 8 has no queued start or request time. Save a report and use Stage 0 for recovery.";
             return "Driver did not confirm the Stage 8 queue. Stop restarting. Save a report and return to Stage 0.";
@@ -74,7 +81,7 @@ internal partial class Device {
     }
     public bool StartupProblem;
     internal void ReadEngine(byte[] data){
-        EngineReport="";Queued=EngineProblem=false;EngineUtc=DateTime.MinValue;
+        EngineReport="";Queued=QueuePending=EngineProblem=false;EngineUtc=DateTime.MinValue;
         if(!Wddm || data==null || data.Length!=24 || BitConverter.ToUInt32(data,0)!=0x50534701u ||
            BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
         string[] steps={"No engine test","Display, memory and firmware","GART","Interrupts","GFX ring","SDMA","GPU virtual memory","Paging","Full WDDM startup","Stage 8 request","BAR5 mapping","Display timing","Stage request read or validation","MSI interrupt assignment","POST framebuffer and scanout"};
@@ -84,12 +91,15 @@ internal partial class Device {
         try{
             DateTime utc=EngineUtc=DateTime.FromFileTimeUtc(time);
             Queued=step==9 && code==0;
-            EngineProblem=code!=0;
-            EngineReport=steps[step]+"    "+(code==0?(step==0?"":"passed"):code==259?"incomplete":"failed 0x"+code.ToString("X8"))+"    "+utc.ToString("u");}
+            QueuePending=Pro3D && Version=="1.1.0.6" && step==9 && code==259;
+            EngineProblem=code!=0 && !QueuePending;
+            string result=QueuePending?"waiting for desktop confirmation":code==0?(step==0?"":"passed"):code==259?"incomplete":"failed 0x"+code.ToString("X8");
+            EngineReport=steps[step]+"    "+result+"    "+utc.ToString("u");}
         catch(ArgumentOutOfRangeException){}
     }
     public string ProReport="", StartReport="", LastStart="", StartFrames="", StartVolume="";
-    public bool Current {get{return Bound && Version==(Liverpool?"1.0.10.0":Pro3D?"1.1.0.5":"1.0.0.8");}}
+    public bool Current {get{return Bound && (Liverpool?(Version=="1.0.10.0" || Version=="1.0.11.0"):Pro3D?
+        (Version=="1.1.0.5" || Version=="1.1.0.6"):Version=="1.0.0.9");}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
         StartReport=LastStart=StartFrames=StartVolume="";DesktopConfirmed=FullStart=StartupProblem=false;StartUtc=DateTime.MinValue;StartLevel=-1;
@@ -139,13 +149,14 @@ internal partial class Device {
     }
     public bool Healthy;
     public string StoreStatus="PS4F missing";
-    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4" || Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7")));}}
+    public bool OldDisplay {get{return Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.1" || (Id=="9924" && (Version=="1.0.0.2" || Version=="1.0.0.3" || Version=="1.0.0.4" || Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7" || Version=="1.0.0.8")));}}
     public bool OldLiverpool {get{return Bound && Liverpool && (Version=="1.0.9.0" || Version=="1.0.7.0" || Version=="1.0.8.0" || Version=="1.0.6.0" || Version=="1.0.5.0" || Version=="1.0.4.0" || Version=="1.0.3.0" || (Id=="9923" && (Version=="1.0.2.0" || Version=="1.0.2.1")));}}
     public bool OldWddm {get{return OldLiverpool || (Pro3D && Bound && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4"));}}
-    public bool Upgrade {get{return OldDisplay || (OldWddm && Stage=="0" && !ResetPending && !FullStart);}}
-    public bool CancelOldCopy {get{return Bound && Id=="9924" && OldDisplay && (Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7") && PendingCopy;}}
+    public bool Upgrade {get{return OldDisplay || (OldWddm && Stage=="0" && !ResetPending && !FullStart) ||
+        (((Pro3D && Version=="1.1.0.5") || (Liverpool && Version=="1.0.10.0")) && CanRequest8);}}
+    public bool CancelOldCopy {get{return Bound && Id=="9924" && OldDisplay && (Version=="1.0.0.5" || Version=="1.0.0.6" || Version=="1.0.0.7" || Version=="1.0.0.8") && PendingCopy;}}
     public bool CanArm {get{return CanRender && SupportedOS && Current && Firmware && TestMode;}}
-    public bool CanRequest8 {get{return CanArm && Stage=="0" && ReadyDesktop && !FullStart && !StartupProblem && !EngineProblem;}}
+    public bool CanRequest8 {get{return CanArm && Stage=="0" && ReadyDesktop && !FullStart && !StartupProblem && !EngineProblem && !Queued && !QueuePending;}}
     public bool CanRender {get{return Wddm && Bound && Edk;}}
     public string Target {get{return Liverpool || Select3D?"ps4gpu":"ps4dod";}}
     public string Reason {
@@ -155,11 +166,12 @@ internal partial class Device {
             if(Excluded) return "PS4 Pro only (CUH-7xxx). This kit cannot install drivers on Fat or Slim consoles.";
             if(!Edk) return "No matching 42EDK II ACPI table. Installation is blocked.";
             if(!SupportedOS) return "Requires Windows x64 build 19041 or newer.";
-            if(Offer3D){
+            if(ExplicitRender || Offer3D){
                 if(PendingCopy)return "Cancel the queued 2D test before installing the Pro 3D test driver.";
                 if(!Firmware)return StoreStatus+". Pro 3D requires matching Gladius firmware.";
                 if(!TestMode)return "Pro 3D requires Windows Test Mode.";
-                return CanInstall3D?"":"Missing hardware ID. Check Device Manager.";
+                if(ExplicitRender)return CanInstallFresh3D?"":"Direct 3D installation requires a healthy PS4 Pro with a matching hardware ID and Microsoft Basic Display or no driver.";
+                return CanInstall3D?"":"Missing or mismatched hardware ID. Check Device Manager.";
             }
             if(CancelOldCopy)return "Cancel the pending 2D test before updating the Pro display driver.";
             if(ResetPending || (OldWddm && Stage!="0"))return StageAdvice;
@@ -168,7 +180,7 @@ internal partial class Device {
             if(Bound && !Upgrade && Wddm && !Firmware)return StoreStatus+". Stage 8 requires matching GPU firmware.";
             if(Bound && !Upgrade && StageAdvice!="")return StageAdvice;
             if(Current && Wddm && (EngineProblem || StartupProblem))return "Previous startup problem. Save a report before requesting Stage 8.";
-            if(Bound && !Upgrade) return Wddm?"Use the draw test after Stage 8 and two restarts to check acceleration.":"Display driver version unrecognized. Check Device Manager.";
+            if(Bound && !Upgrade) return CanRequest8?"Stage 0 confirmed. Select Stage 8 once to request the optional 3D test.":"Check the driver version and startup details before making changes.";
             if(!Healthy)return "Check display device status before installation.";
             if(!TestMode) return "This package requires Windows Test Mode. Check Setup in the 42EDK II dashboard.";
             if(!Upgrade && Service.Length!=0 && !Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase)) return "Another driver or device error is present. Check Device Manager before installing.";
@@ -259,11 +271,12 @@ internal partial class Device {
                         d.ReadEngine(drv.GetValue("Ps4EngineStart") as byte[]);
                         d.ReadGuard(drv);d.ReadComponents(drv);
                     }
+                    if(drv!=null && d.Id=="9924" && !d.Pro3D)
+                        d.PendingCopy=Object.Equals(drv.GetValue("GladiusCopyOnce"),CopyOnce);
                     if(drv!=null && d.Id=="9924" && !d.Pro3D && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase)){
                         var probe=drv.GetValue("GladiusLastProbe") as byte[];
                         d.ProReport=ReadProReport(probe);d.CopyReady=ValidProbe(probe);d.DriverKey=key;
                         d.CopyReport=ReadCopy(drv.GetValue("GladiusLastCopy") as byte[]);
-                        d.PendingCopy=Object.Equals(drv.GetValue("GladiusCopyOnce"),CopyOnce);
                     }
                     if(drv!=null){d.Version=Convert.ToString(drv.GetValue("DriverVersion"));d.Inf=Convert.ToString(drv.GetValue("InfPath"));}
                 }
@@ -284,7 +297,7 @@ internal partial class Device {
     public string Summary(){
         if(ProOnly && (!Found || Excluded))return "Requires PS4 Pro    /    CUH-7xxx    /    1002:9924";
         if(!Found)return "Supported families    /    PS4 Fat, Slim and Pro";
-        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Wddm?"   Requested "+Stage:""):Liverpool?"Liverpool WDDM":"Display only");
+        return "1002:"+Id+"    /    "+(Edk?"42EDK II ("+Marker+")":"Firmware unconfirmed")+"    /    "+(Bound?Service+" "+Version+(Wddm?"   /   "+SavedStage:""):Liverpool?"Liverpool WDDM":"Display only");
     }
     public string PackageDirectory(){
         if(!Found || Ambiguous || Excluded)throw new InvalidOperationException("No unique PS4 display adapter.");

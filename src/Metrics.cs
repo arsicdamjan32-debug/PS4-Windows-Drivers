@@ -54,7 +54,10 @@ partial class Dashboard {
     readonly CheckBox capture=new CheckBox();readonly FrameWindow frames=new FrameWindow();
     readonly long[] times=new long[2048];long previous;
     IntPtr trace;StreamWriter log;Button logging;Label traceStatus;Snapshot live;
-    int ram=-1;
+    int ram=-1,gameGpu=-1,gamePeak=-1,gameSamples;
+    string GameGpuSummary(){
+        return gameSamples==0?"No matching game GPU samples.":"Game 3D engine peak "+gamePeak+"% in "+gameSamples+" samples.";
+    }
     static readonly CultureInfo inv=CultureInfo.InvariantCulture;
     void BuildPerformance(){
         var p=pages[3];string[] titles={"GPU 3D","APU TEMPERATURE","CPU","SYSTEM RAM","DXGI PRESENT RATE","MEAN FRAME TIME","GPU CLOCK","MEMORY CLOCK","DEDICATED VRAM"};
@@ -86,6 +89,7 @@ partial class Dashboard {
         try{
             if(active!=null && active.HasExited)FinishGame();
             if(WindowState==FormWindowState.Minimized && log==null && trace==IntPtr.Zero && (hud==null || !hud.Visible))return;
+            CheckStartup();
             Poll();
         }catch(Exception e){StopLog();notice.Text=e.Message;}
     }
@@ -99,6 +103,8 @@ partial class Dashboard {
         Snapshot q;live=dev.Current && monitor!=IntPtr.Zero && ReadSnapshot(monitor,out q)!=0?q:new Snapshot();
         if(previousCaps!=live.Caps || previousPower!=live.Power)UpdateBootLabels();
         if((live.Caps&2)!=0 && live.Power!=1){temp=load=gpuClock=memClock=vram=-1;}
+        if(active==null || active.HasExited || !HardwareReady(dev,live))gameGpu=-1;
+        if(gameGpu>=0){gamePeak=Math.Max(gamePeak,gameGpu);gameSamples++;}
         bool display=dev.Id=="9924" && !dev.Pro3D;
         string temperature=temp<0?"—":(temp/10.0).ToString("0.0")+" °C";
         thermal.Text=temperature;
@@ -121,7 +127,7 @@ partial class Dashboard {
         UpdateGraph(5,frames.Ms>0?(int)frames.Ms:-1,Rate(frames.Ms," ms"));
         UpdateGraph(6,gpuClock,gpuClock<0?"\u2014":gpuClock+" MHz");UpdateGraph(7,memClock,memClock<0?"\u2014":memClock+" MHz");
         UpdateGraph(8,vram,(vram<0?"\u2014":vram.ToString())+((live.Caps&32)!=0?" / "+(live.Vram>>20):"")+" MiB");
-        apiLabel.Text=LiveText();if(page==5)health.Text=HealthText();
+        apiLabel.Text=(active==null?"":"Game 3D   "+Percent(gameGpu)+"    /    ")+LiveText();if(page==5)health.Text=HealthText();
         if(hud!=null && hud.Visible)PaintHud();
         if(log!=null){WriteSample(Stopwatch.GetTimestamp(),0,load,temp,cpu);log.Flush();}
         RememberSample(load,temp,cpu);
@@ -131,14 +137,14 @@ partial class Dashboard {
         return ((live.Caps&4)!=0?"WDDM":"Display only")+"     /     "+live.Presents+" adapter presents     /     "+((live.Caps&32)!=0?(live.Vram>>20)+" MiB VRAM":"VRAM unknown")+"     /     "+(live.Interrupt==2?"MSI":live.Interrupt==1?"Line IRQ":"IRQ unknown")+"     /     "+(live.Power>0?"D"+(live.Power-1):"Power unknown");
     }
     void WriteSample(long time,double ms,int gpu,int temp,int cpu){
-        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram));
+        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu));
     }
     void StopLog(){if(log==null)return;var output=log;log=null;logging.Text="Record CSV   Ctrl+Shift+L";output.Dispose();}
     void ToggleLogging(){
         if(log!=null){StopLog();notice.Text="CSV recording stopped.";return;}
         var dir=Path.Combine(Path.GetDirectoryName(db),"Metrics");Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".csv");
-        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib");
+        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct");
         notice.Text="Recording   /   "+path;logging.Text="Stop CSV   Ctrl+Shift+L";
     }
 }

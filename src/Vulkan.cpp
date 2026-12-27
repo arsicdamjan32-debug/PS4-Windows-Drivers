@@ -110,6 +110,8 @@ const wchar_t* systemLoaderIssue(DWORD loadError, DWORD attributes, DWORD attrEr
     X(vkQueueSubmit) X(vkQueueWaitIdle) X(vkMapMemory) X(vkInvalidateMappedMemoryRanges) X(vkUnmapMemory)
 
 struct VulkanProbe {
+    UINT expectedPci{};
+    LUID expectedLuid{};
     HMODULE module{};
     VkInstance instance{};
     VkDevice device{};
@@ -170,7 +172,12 @@ struct VulkanProbe {
         } \
     } while(0)
         const char* extensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+        // The packaged RADV WDDM winsys exposes the kernel adapter LUID via
+        // core Vulkan 1.1. Keep the independent host loader smoke test at 1.0.
+        VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+        app.apiVersion=VK_API_VERSION_1_1;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        if(!host)ci.pApplicationInfo=&app;
         ci.enabledExtensionCount=std::size(extensions);
         ci.ppEnabledExtensionNames=extensions;
         VkInstance newInstance{};
@@ -180,6 +187,18 @@ struct VulkanProbe {
         VkPhysicalDevice devices[32]{};
         uint32_t count=std::size(devices);
         CHECK(vkEnumeratePhysicalDevices(instance,&count,devices));
+        PFN_vkGetPhysicalDeviceProperties2 properties2{};
+        if(!host){
+            if(!expectedPci){
+                wcscpy_s(msg,512,L"Vulkan loader ran. No live ps4gpu adapter for a hardware test.");return 0;
+            }
+            auto proc=reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(module,"vkGetInstanceProcAddr")));
+            if(proc)properties2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(reinterpret_cast<void*>(proc(instance,"vkGetPhysicalDeviceProperties2")));
+            if(!properties2){
+                wcscpy_s(msg,512,L"Vulkan 1.1 adapter identity queries are unavailable. Check the x64 runtime.");return 0;
+            }
+        }
+        bool identityMismatch=false;
         VkPhysicalDevice gpu{};
         VkPhysicalDeviceProperties props{};
         uint32_t family=0;
@@ -190,6 +209,18 @@ struct VulkanProbe {
                 props.deviceType!=VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) continue;
             if (!host && (props.vendorID!=0x1002 || props.deviceID>0xffff ||
                 (props.deviceID!=0x9924 && !Ps4Liverpool((props.deviceID<<16)|props.vendorID)))) continue;
+            if(!host){
+                static_assert(sizeof(expectedLuid)==VK_LUID_SIZE);
+                VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
+                VkPhysicalDeviceProperties2 identity{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+                identity.pNext=&id;
+                properties2(devices[i],&identity);
+                if(expectedPci!=((props.deviceID<<16)|props.vendorID) || !id.deviceLUIDValid ||
+                   std::memcmp(&expectedLuid,id.deviceLUID,sizeof(expectedLuid))!=0){
+                    identityMismatch=true;
+                    continue;
+                }
+            }
             matched=true;
             VkQueueFamilyProperties queues[32]{};
             uint32_t n=std::size(queues);
@@ -204,6 +235,7 @@ struct VulkanProbe {
         }
         if (!gpu) {
             wcscpy_s(msg,512,matched ? L"No Vulkan graphics queue supports Win32 presentation." :
+                     identityMismatch ? L"The Vulkan device did not match the live PS4 PCI ID and adapter LUID. Check the installed ICD." :
                      host ? L"No hardware Vulkan GPU found." : L"No PS4 Vulkan GPU found. Check the active x64 display driver and Vulkan ICD.");
             return 0;
         }
@@ -298,7 +330,9 @@ struct VulkanProbe {
 };
 } // namespace
 
-extern "C" __declspec(dllexport) int VulkanTest(int host,wchar_t* msg) {
+// Gpu.cpp supplies the live miniport identity. This stays independent of DXGI
+// and D3D imports for native/loader_test.py's standalone loader tests.
+int probeVulkanAdapter(bool host,UINT pci,LUID luid,wchar_t* msg) {
     if (!msg) return 0;
     wchar_t path[MAX_PATH];
     constexpr wchar_t suffix[]=L"\\vulkan-1.dll";
@@ -308,5 +342,7 @@ extern "C" __declspec(dllexport) int VulkanTest(int host,wchar_t* msg) {
         return 0;
     }
     wcscat_s(path,suffix);
-    return VulkanProbe{}.run(host!=0,msg,path);
+    VulkanProbe test{};
+    test.expectedPci=pci;test.expectedLuid=luid;
+    return test.run(host,msg,path);
 }

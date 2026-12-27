@@ -11,17 +11,22 @@ partial class Dashboard {
     // Map settings and common failure terms to a working destination.
     static readonly string[] topics={"Overview   /   Stage 0 / 8","Games   /   Check game","Graphics   /   Global profile",
         "Performance   /   Metrics","Cooling   /   Fan response","Driver health   /   Save report","Display   /   Shader cache",
-        "Graphics tests   /   Start","Advisors   /   Startup"};
+        "Graphics tests   /   Start","Advisors   /   Startup","CPU   /   Scheduling"};
     static readonly string[] keywords={"install update request reset","library launch geometry dash cpu opengl software","settings fps cap vsync sync queue latency filtering",
         "hud overlay capture frame time csv","temperature apu","diagnostics export zip system","refresh resolution hz monitor",
-        "opengl wgl vulkan direct3d d3d11 dxgi warp diagnostics","wddm acceleration proof advisor"};
+        "opengl wgl vulkan direct3d d3d11 dxgi warp diagnostics","wddm acceleration proof advisor",
+        "jaguar cpu priority affinity logical cores scheduling l2 cache threads processor"};
     static bool MatchTopic(int i,string query){
         return topics[i].IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0 || keywords[i].IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0;
     }
     void MatchSettings(){
         string query=findSetting.Text.Trim();
         matches.BeginUpdate();matches.Items.Clear();
-        for(int i=0;i<topics.Length;i++)if(MatchTopic(i,query))matches.Items.Add(topics[i]);
+        // Prefer page titles to keyword matches, e.g. CPU over CPU OpenGL.
+        for(int pass=0;pass<2;pass++)for(int i=0;i<topics.Length;i++){
+            bool title=topics[i].StartsWith(query,StringComparison.OrdinalIgnoreCase);
+            if((pass==0)==title && MatchTopic(i,query))matches.Items.Add(topics[i]);
+        }
         if(matches.Items.Count==0)matches.Items.Add("No matching settings");
         matches.SelectedIndex=0;matches.EndUpdate();
         matches.SetBounds(upper.Left+findSetting.Parent.Left+findSetting.Parent.Width-S(287),upper.Bottom,S(287),matches.ItemHeight*Math.Min(7,matches.Items.Count)+2);
@@ -86,27 +91,38 @@ partial class Dashboard {
             ActionButton(row,actions[i],790,37,151,delegate{if(item==2)Report();else SelectPage(item);});
         }
     }
-    bool Passed(int i){return outcomes[i]!=null && (outcomes[i].Contains("    Passed") || outcomes[i].Contains("    Pixel readback"));}
+    bool Passed(int i){
+        string record=outcomes[i];
+        if(record==null)return false;
+        int split=record.IndexOf("    ",StringComparison.Ordinal);
+        return split>=0 && ProbeSucceeded(i,record.Substring(split+4));
+    }
     void UpdateAdvisors(){
         if(dev==null || advisorSummary==null)return;
         bool wddm=(live.Caps&4)!=0;
         advisorSummary.Text=dev.BootStatus(live.Caps,live.Power);
         bool requested=dev.Wddm && dev.Stage=="8";
-        bool queued=requested && dev.Queued && dev.MayQueue && dev.DesktopConfirmed;
-        string[] lines={dev.Bound?dev.Service:"Unconfirmed",!requested?"Off":wddm?"Active":queued?"Queued":dev.AttemptHeld?"Guarded":"Unconfirmed",
+        bool queued=requested && dev.SecondRestartReady;
+        bool pending=requested && dev.QueuePending && dev.CurrentEngine;
+        string progress=!requested?"Off":wddm?"Active":queued?"Queued":dev.AttemptHeld?"Guarded":
+            dev.FirstRestartReady?"Restart needed":pending?"Pending":"Unconfirmed";
+        string[] lines={dev.Bound?dev.Service:"Unconfirmed",progress,
             wddm?"Full WDDM":(live.Caps&1)!=0 || (dev.CurrentStart && dev.StartLevel==0)?"Display only":"Unconfirmed",
             Passed(2)?"Passed":outcomes[2]==null?"Untested":"Check results"};
         bool[] ok={dev.Bound,wddm || queued,wddm,Passed(2)};
         for(int i=0;i<4;i++){stageNotes[i].Text=lines[i];milestones[i].BackColor=ok[i]?hot:control;}
-        advice[0].Text=dev.StageAdvice!=""?dev.StageAdvice:dev.Reason!=""?dev.Reason:"Use Home to review your driver options.";
-        advice[1].Text=Passed(4) && outcomes[0]!=null && !Passed(0)?"CPU OpenGL passed. For a trusted x64 OpenGL game, choose Check game > Use CPU OpenGL. This can be slow. Undo it before testing the GPU.":
-            "Check game shows the required libraries and recent crash. Run both OpenGL tests before choosing the optional CPU renderer.";
+        string next=dev.StartupAdvice(live.Caps,live.Power);
+        advice[0].Text=next!=""?next:dev.Reason!=""?dev.Reason:"Use Home to review your driver options.";
+        advice[1].Text=!wddm?"Confirm live Stage 8 before testing a GPU game. WARP and CPU OpenGL only verify software rendering.":
+            outcomes[0]!=null && !Passed(0)?"Open the OpenGL test result. In Games > Check game, undo any local CPU OpenGL override and run the GPU test again.":
+            "Run the GPU tests for the game's graphics API. Check game shows detected libraries and recent crash details.";
         advice[2].Text=!System.IO.File.Exists(System.IO.Path.Combine(Environment.SystemDirectory,"vulkan-1.dll"))?
-            "Windows cannot find the x64 loader. The private test loader works only in this panel. Vulkan games also need an official runtime and a working GPU driver.":
-            "The x64 loader is present. The Vulkan test checks the device and GPU transfer separately. Open the result for full details.";
+            "No system loader found. Profiled x64 games may use the bundled loader. Install the official runtime for wider support. Run the Vulkan GPU test.":
+            "The system loader is present. Run the Vulkan test to check device discovery and the GPU transfer. Open the result for details.";
     }
     internal void CheckNavigation(Action<bool,string> check){
         if(!preview)throw new InvalidOperationException();
+        check(topics.Length==pages.Length && keywords.Length==pages.Length && MatchTopic(9,"affinity") && MatchTopic(9,"L2"),"Find CPU scheduling and cache settings");
         check(MatchTopic(7,"WGL") && MatchTopic(1,"Geometry Dash") && !MatchTopic(3,"wgl"),"Find graphics and game tools");
         SelectPage(8);check(advice[0].Text.Length>0 && stageNotes[3].Text=="Untested","Advisors require evidence before claiming Direct3D");
         Jump(-1);check(page==7,"Back to graphics tests");Jump(1);check(page==8,"Forward to advisors");

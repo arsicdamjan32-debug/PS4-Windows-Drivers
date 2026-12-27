@@ -23,7 +23,7 @@ partial class Dashboard {
         if(preview)return 1;
         try{
             if(File.Exists(pending))return 4;
-            if(!File.Exists(settings))return 4;
+            if(!File.Exists(settings))return 1;
             string[] parts=File.ReadAllLines(settings);
             if(parts.Length!=7)return 4;
             var item=new Game{Exe=Application.ExecutablePath};
@@ -76,9 +76,9 @@ partial class Dashboard {
         args.SetBounds(185,157,748,32);args.Font=new Font("Segoe UI",11);args.BackColor=control;args.ForeColor=white;args.BorderStyle=BorderStyle.FixedSingle;args.MaxLength=2048;
         library.Controls.Add(args);args.Leave+=delegate{SaveIfSelected();};
         Caption(library,"CPU scheduling",185,210,280,26,10,white,true);
-        AddSelector(library,priority,185,240,290);priority.Items.AddRange(new[]{"Default","Below normal","Above normal"});priority.SelectedIndexChanged+=delegate{SaveIfSelected();};
+        AddSelector(library,priority,185,240,290);priority.Items.AddRange(new[]{"Use CPU tab","Below normal","Above normal"});priority.SelectedIndexChanged+=delegate{SaveIfSelected();};
         duration=Caption(library,"",502,201,428,34,9,muted);
-        reserve.SetBounds(503,239,425,30);reserve.Text="Leave logical CPU 0 free for the system";library.Controls.Add(reserve);
+        reserve.SetBounds(503,239,425,30);reserve.Text="Leave CPU 0 free (overrides CPU tab)";library.Controls.Add(reserve);
         reserve.CheckedChanged+=delegate{SaveIfSelected();};
         for(int n=0;n<6;n++){
             int x=22+n%3*310,y=316+n/3*67;
@@ -151,17 +151,28 @@ partial class Dashboard {
     }
     internal void TestRecovery(string root,Action<bool,string> check){
         if(!preview)throw new InvalidOperationException();
+        CheckGpuLaunch(root,check);
         string original=db;
         try{
             db=Path.Combine(root,"profiles.json");
             entries.Add(new Game{Exe=Application.ExecutablePath,Priority=2,ReserveCpu=true,Arguments="--test",Options=new[]{6,1,2,0,1,0}});
+            for(int n=0;n<cpuIds.Length;n++)SaveCpuPolicy(cpuIds[n],new CpuPolicy(n%2+1,n/2+1));
+            for(int n=0;n<cpuIds.Length;n++){
+                var scope=ReadCpuPolicy(cpuIds[n]);
+                check(scope.Priority==n%2+1 && scope.Placement==n/2+1,"Isolate CPU profile "+cpuIds[n]);
+            }
+            File.WriteAllText(CpuPath("9924"),"32");check(ReadCpuPolicy("9924").Stock,"Reject unsupported CPU priority");
+            SaveCpuPolicy("9924",new CpuPolicy(1,1));
             Game.Save(db,entries);File.WriteAllText(pending,"test");ResetProfiles();var restored=Game.Load(db)[0];
+            check(Array.TrueForAll(cpuIds,id=>!File.Exists(CpuPath(id))),"Reset all per-model CPU settings after interruption");
             check(restored.Priority==0 && !restored.ReserveCpu && restored.Arguments=="" && restored.Options[0]==0 && !File.Exists(pending),"Interrupted launch reset");
             check(Game.Load(db+".before-reset")[0].Priority==2,"Keep pre-reset profile backup");
         }finally{db=original;}
     }
     void ResetProfiles(){
         if(File.Exists(db))File.Copy(db,db+".before-reset",true);
+        foreach(string id in cpuIds)SaveCpuPolicy(id,new CpuPolicy());
+        if(page==9)UpdateCpu();
         foreach(var item in entries){item.Options=new int[6];item.ReserveCpu=false;item.Priority=0;item.Arguments="";}
         profiles[4]=new int[6];global.SelectedIndex=4;SelectProfile();LoadGame();Game.Save(db,entries);
         File.Delete(pending);notice.Text="Launch settings reset to driver defaults.";
@@ -212,7 +223,7 @@ partial class Dashboard {
             bool undo=HasSoftwareReceipt(file);
             bool supported=dev.Pro3D && dev.Current && type=="64-bit" && Available && !undo && (live.Caps&4)!=0;
             bool local=type=="64-bit" && ImportsOpenGl(detail) && Available;
-            bool softwarePass=outcomes[4]!=null && outcomes[4].Contains("Passed");
+            bool softwarePass=Passed(4);
             int choice=0;
             using(var d=new Form{Text="Check game",ClientSize=new Size(650,492),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
                 Caption(d,name+"     /     "+type,18,10,618,36,13,white,true);
@@ -254,14 +265,179 @@ partial class Dashboard {
         }
         lastGame+="    No matching crash event available for this launch.";UpdateTestSummary();
     }
-    void StartGame(Game g,bool unmodified=false,int comparison=0){
+    // The order matches the hardware rows in GraphicsTests. A game may import
+    // multiple APIs. Don't infer the API from its title or an unrelated DLL.
+    const int GlRoute=1,VkRoute=2,DxRoute=4;
+    static int DirectRoutes(string report){
+        const string prefix="Direct imports    ";
+        if(!report.StartsWith(prefix,StringComparison.Ordinal))return 0;
+        int routes=0;
+        foreach(string token in report.Split('\r','\n')[0].Substring(prefix.Length).Split(',')){
+            switch(token.Trim().ToLowerInvariant()){
+                case "opengl32.dll":routes|=GlRoute;break;
+                case "vulkan-1.dll":routes|=VkRoute;break;
+                case "d3d11.dll":routes|=DxRoute;break;
+            }
+        }
+        return routes;
+    }
+    int ChooseRoute(){
+        int route=0;
+        using(var dialog=new Form{Text="Choose the game's API",ClientSize=new Size(548,163),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
+            Caption(dialog,"The executable does not directly import a supported graphics API. Choose the one the game uses, or cancel if unsure. This runs a GPU test before launch.",16,7,515,76,10,white);
+            for(int i=0;i<HardwareTests;i++){
+                int id=i;
+                ActionButton(dialog,apiNames[i],16+i*134,99,126,delegate{route=1<<id;dialog.Close();});
+            }
+            dialog.CancelButton=ActionButton(dialog,"Cancel",418,99,111,delegate{dialog.Close();});
+            dialog.ShowDialog(this);
+        }
+        return route;
+    }
+    static bool HardwareReady(Device d,Snapshot sample){
+        return LaunchDevice(d) && d.Wddm && d.Current && d.Stage=="8" && !d.ResetPending &&
+            (sample.Caps&6)==6 && sample.Power==1 && sample.Pci==((Convert.ToUInt32(d.Id,16)<<16)|0x1002u);
+    }
+    static string HardwareBlock(Device d,Snapshot sample){
+        if(HardwareReady(d,sample))return "";
+        if(!d.Wddm)return "This display-only driver has no 3D engine. Check the driver options on Home.";
+        if((sample.Caps&6)==6 && sample.Power!=1)return "GPU is outside D0. Resume Windows and refresh the panel.";
+        string advice=d.StartupAdvice(sample.Caps,sample.Power);
+        if(advice.Length==0)advice=d.CanRequest8?"Stage 0 is ready. Review the Stage 8 warnings on Home before testing.":"Check Graphics tests > Startup details and save a report.";
+        return d.BootStatus(sample.Caps,sample.Power)+"\n\n"+advice;
+    }
+    static void RequireGameFiles(string file,int routes){
+        if(GameType(file)!="64-bit")throw new InvalidOperationException("Require PS4 GPU only verifies x64 games. Choose the game's 64-bit executable.");
+        if(HasSoftwareReceipt(file))throw new InvalidOperationException("Use Check game > Undo CPU OpenGL before testing the PS4 GPU.");
+        string dir=Path.GetDirectoryName(file);
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll"}){
+            int api=dll=="vulkan-1.dll"?VkRoute:dll=="dxgi.dll" || dll=="d3d11.dll"?DxRoute:GlRoute;
+            if((routes&api)!=0 && File.Exists(Path.Combine(dir,dll)))
+                throw new InvalidOperationException("The game's local "+dll+" can override the verified GPU route. Use Check game to review local files. Clean launch skips GPU verification.");
+        }
+    }
+    // The probe loads the pinned file directly. Some games also accept a search
+    // path. Keep this DLL read-locked while tracking the game, and leave the
+    // parent environment, game directory and Windows runtime untouched.
+    FileStream gameLoader;
+    static string LoaderFolder {get{return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Vulkan");}}
+    static bool MissingVulkan(){
+        try{File.GetAttributes(Path.Combine(Environment.SystemDirectory,"vulkan-1.dll"));return false;}
+        catch(FileNotFoundException){return true;}
+    }
+    static FileStream UsePrivateLoader(ProcessStartInfo info,string dir){
+        const string sha="0F02AF6F59E99A2C05843D73601F4BFD78C04877846C8B0B426A221C416B7869"; // native/loader_hash.h
+        const string error="Cannot verify the private Vulkan loader. Extract the original kit or install the x64 Vulkan Runtime.";
+        dir=Path.GetFullPath(dir);
+        if(dir.Contains(";") || dir.StartsWith(@"\\",StringComparison.Ordinal))throw new IOException(error);
+        for(var parent=new DirectoryInfo(dir);parent!=null;parent=parent.Parent)
+            if((parent.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(error);
+        foreach(string entry in Directory.EnumerateFileSystemEntries(dir)){
+            string name=Path.GetFileName(entry);
+            if((File.GetAttributes(entry)&(FileAttributes.ReparsePoint|FileAttributes.Directory))!=0 ||
+               !(name=="vulkan-1.dll" || name=="NOTICE.txt"))throw new IOException(error);
+        }
+        string path=Path.Combine(dir,"vulkan-1.dll");
+        var held=File.OpenRead(path);
+        try{
+            if(Gpu.Digest(path)!=sha)throw new IOException(error);
+            string old=info.EnvironmentVariables["PATH"];
+            info.EnvironmentVariables["PATH"]=String.IsNullOrEmpty(old)?dir:dir+";"+old;
+            return held;
+        }catch{held.Dispose();throw;}
+    }
+    void CheckGpuLaunch(string root,Action<bool,string> check){
+        check(profiles[1][5]==1 && HardwareTests==3 && apiCodes[2]=="dx" && apiCodes[3]=="warp","Balanced requests hardware and CPU comparisons stay opt-in");
+        check(DirectRoutes("Direct imports    opengl32.dll, fmod.dll\nMissing d3d11.dll")==GlRoute &&
+            DirectRoutes("Direct imports    vulkan-1.dll, d3d11.dll")== (VkRoute|DxRoute) &&
+            DirectRoutes("Direct imports    dxgi.dll, libGLESv2.dll")==0,"Match complete direct API imports only");
+        check(!ProbeSucceeded(0,"Passed    CPU rendering only") && !ProbeSucceeded(2,"Passed    D3D11 WARP (software)") &&
+            !ProbeSucceeded(1,"Timeout    GPU readback passed") && ProbeSucceeded(2,"Passed    D3D11 via DXVK + RADV"),"Reject software or stale results at GPU launch");
+        check(ProbeSucceeded(0,"Pixel readback and swap calls passed (GLSL)    OpenGL x64 / PS4 ICD loaded True") &&
+            ProbeSucceeded(1,"Passed    Panel-only loader in use. 4 KiB GPU readback passed."),"Allow the expected hardware GL and Vulkan probe results");
+        var unit=new Device{Id="9924",Service="ps4gpu",Version="1.1.0.6",Marker="MCFG",Bound=true,Healthy=true,Stage="8"};
+        var sample=new Snapshot{Caps=7,Power=1,Pci=0x99241002};
+        check(HardwareReady(unit,sample),"Live WDDM in D0 with matching PCI ID");
+        sample.Caps=3;check(!HardwareReady(unit,sample),"A saved Stage 8 request cannot enable launch");
+        sample.Caps=7;sample.Power=4;check(!HardwareReady(unit,sample),"No launch in D3");
+        sample.Power=1;sample.Pci=0x99231002;check(!HardwareReady(unit,sample),"No launch using a different GPU");
+        var child=new ProcessStartInfo{UseShellExecute=false};string old=Environment.GetEnvironmentVariable("PATH");
+        using(var held=UsePrivateLoader(child,LoaderFolder))
+            check(held.CanRead && child.EnvironmentVariables["PATH"].StartsWith(LoaderFolder,StringComparison.OrdinalIgnoreCase) &&
+                old==Environment.GetEnvironmentVariable("PATH"),"Pinned Vulkan loader is offered only on the game PATH");
+        string fixture=Path.Combine(root,"loader-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixture);
+        string file=Path.Combine(fixture,"vulkan-1.dll"),extra=Path.Combine(fixture,"unexpected.dll");
+        try{
+            File.WriteAllText(file,"incorrect hash");
+            bool blocked=false;try{UsePrivateLoader(child,fixture).Dispose();}catch(IOException){blocked=true;}
+            check(blocked,"Reject modified game Vulkan runtime");
+            File.Copy(Path.Combine(LoaderFolder,"vulkan-1.dll"),file,true);File.WriteAllText(extra,"unrelated");
+            blocked=false;try{UsePrivateLoader(child,fixture).Dispose();}catch(IOException){blocked=true;}
+            check(blocked,"Reject unexpected files in game loader folder");
+        }finally{File.Delete(extra);File.Delete(file);Directory.Delete(fixture);}
+    }
+    string ProfileStamp(Game g){
+        return String.Join("/",g.Options)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
+            g.Priority+"/"+g.ReserveCpu+"/"+ReadCpuPolicy(dev.Id).Summary+"/"+(g==Selected?args.Text:g.Arguments);
+    }
+    async Task<bool> CheckLaunchGpu(Game g,Device source,int routes,bool usePrivate){
+        int generation=deviceGeneration;
+        var selected=Selected;
+        string file=g.Exe,stamp=ProfileStamp(g);
+        var modified=File.GetLastWriteTimeUtc(file);
+        SetTesting(true);
+        try{
+            for(int i=0;i<HardwareTests;i++){
+                if((routes&(1<<i))==0)continue;
+                string value=await ProbeOne(i,generation);
+                if(IsDisposed || Disposing)return false;
+                RefreshDevice();
+                if(value==null || generation!=deviceGeneration || dev.Generation!=source.Generation ||
+                   !HardwareReady(dev,live) || active!=null || installing || drawing || selected!=Selected ||
+                   !entries.Contains(g) || g.Exe!=file || modified!=File.GetLastWriteTimeUtc(file) || stamp!=ProfileStamp(g))
+                    throw new InvalidOperationException("Game, profile or driver state changed during GPU testing. Review the settings and try again.");
+                if(!ProbeSucceeded(i,value)){
+                    SelectPage(7);notice.Text="Launch stopped. "+apiNames[i]+" GPU test failed.";
+                    Details(notice.Text,value);return false;
+                }
+                if(i==1 && value.Contains("Panel-only loader")!=usePrivate)
+                    throw new InvalidOperationException("Vulkan loader changed or failed. Check the system x64 Vulkan Runtime.");
+            }
+            RequireGameFiles(file,routes);
+            if((routes&VkRoute)!=0 && MissingVulkan()!=usePrivate)throw new IOException("Vulkan runtime changed. Try again.");
+            return true;
+        }finally{SetTesting(false);}
+    }
+    async void StartGame(Game g,bool unmodified=false,int comparison=0){
+        try{await PrepareLaunch(g,unmodified,comparison);}
+        catch(Exception e){if(!IsDisposed && !Disposing)Error(e);}
+    }
+    async Task PrepareLaunch(Game g,bool unmodified,int comparison){
         if(g==null || !Available)return;
-        var current=Device.Scan();if(!LaunchDevice(current) || current.Instance!=dev.Instance || current.Version!=dev.Version || current.Service!=dev.Service){RefreshDevice();return;}
+        var previousDevice=dev;RefreshDevice();
+        var current=dev;if(!Available || current.Instance!=previousDevice.Instance || current.Version!=previousDevice.Version || current.Service!=previousDevice.Service)return;
         if(Selected!=null)Save();
         var info=unmodified?g.CleanLaunch():g.LaunchInfo(profiles[global.SelectedIndex]);
         launchType=GameType(info.FileName);
+        bool gpu=!unmodified && (g.Options[5]==0?profiles[global.SelectedIndex][5]:g.Options[5])==1;
+        int routes=0;bool usePrivate=false;
+        string stamp=gpu?ProfileStamp(g):"";
+        DateTime modified=gpu?File.GetLastWriteTimeUtc(g.Exe):DateTime.MinValue;
         string warning=current.Id=="9924" && launchType=="32-bit"?"The Pro driver has no 32-bit GPU support.\n":
             (live.Caps&4)==0?"Full WDDM is unconfirmed. Check System > Graphics tests.\n":"";
+        if(gpu){
+            string block=HardwareBlock(current,live);
+            if(block.Length!=0){SelectPage(7);Details("Launch stopped • PS4 GPU unavailable",block);return;}
+            routes=DirectRoutes(GameCheck.Scan(g.Exe));
+            if(routes==0){RequireGameFiles(g.Exe,0);routes=ChooseRoute();}
+            if(routes==0)return;
+            RequireGameFiles(g.Exe,routes);
+            var names=new List<string>();
+            for(int i=0;i<HardwareTests;i++)if((routes&(1<<i))!=0)names.Add(apiNames[i]);
+            warning="Test "+String.Join(", ",names)+" on the PS4 GPU first. Games may choose a different renderer after launch.\n";
+            usePrivate=(routes&VkRoute)!=0 && MissingVulkan();
+            if(usePrivate)warning+="System Vulkan loader missing. Try the verified loader on this game's PATH only. Some games still require the x64 Vulkan Runtime.\n";
+        }
         if(comparison!=0){
             if(!current.Pro3D || !current.Current || launchType!="64-bit" || !unmodified)return;
             info.EnvironmentVariables[comparison==1?"PS4_GL_GDI":"LIBGL_ALWAYS_SOFTWARE"]="1";
@@ -271,16 +447,25 @@ partial class Dashboard {
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
         string prompt=unmodified?"Start without saved arguments, profile or capture?":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
+        if(gpu){
+            if(!Available || g.Exe!=info.FileName || stamp!=ProfileStamp(g) || modified!=File.GetLastWriteTimeUtc(g.Exe))
+                throw new InvalidOperationException("Launch settings or game files changed. Review your profile and try again.");
+            if(!await CheckLaunchGpu(g,current,routes,usePrivate))return;
+        }
+        gameGpu=gamePeak=-1;gameSamples=0;
         plain=unmodified;launchSerial++;
         lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType+(comparison==1?"    GL GDI":comparison==2?"    GL CPU":plain?"    clean":"    profiled")+"    local graphics files    "+LocalGraphics(g.Exe);
+        if(gpu)lastGame+="    GPU preflight passed"+(usePrivate?"    private Vulkan loader offered via PATH":"");
         UpdateTestSummary();
         if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
         try{
+            if(usePrivate)gameLoader=UsePrivateLoader(info,LoaderFolder);
             launchedUtc=DateTime.UtcNow;
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");
             try{launchedUtc=active.StartTime.ToUniversalTime();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         }catch(Exception ex){
+            if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
             var win=ex as System.ComponentModel.Win32Exception;
             lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
             if(!plain)File.Delete(pending);
@@ -289,20 +474,18 @@ partial class Dashboard {
         purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;LaunchState();
         notice.Text="Playing   /   "+Path.GetFileName(g.Exe);
         if(plain)return;
-        if(g.ReserveCpu)try{
-            long mask=active.ProcessorAffinity.ToInt64() & ~1L;
-            if(mask!=0)active.ProcessorAffinity=new IntPtr(mask);
-        }catch(Exception){notice.Text="Game running with unchanged CPU affinity.";}
-        if(g.Priority!=0)try{active.PriorityClass=g.Priority==1?ProcessPriorityClass.BelowNormal:ProcessPriorityClass.AboveNormal;}catch(Exception){notice.Text="Game running with unchanged priority.";}
+        ApplyCpuPolicy(current,g);
         if(capture.Checked)StartTrace();
     }
     void FinishGame(){
         if(active==null)return;
+        if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
         StopTrace();elapsed.Stop();playing.Seconds+=(long)elapsed.Elapsed.TotalSeconds;
         bool exited=active.HasExited;
         int code=exited?active.ExitCode:0;
         string detail=exited?ExitDetail(code,elapsed.Elapsed.TotalSeconds):"Panel closed while running.";
-        lastGame+="    "+detail;
+        lastGame+="    "+detail+"    "+GameGpuSummary();
+        gameGpu=-1;
         if(exited && code!=0 && toolsStarted)MatchCrash(launchSerial,Path.GetFileName(playing.Exe),active.Id,launchedUtc);
         active.Dispose();active=null;playing=null;
         // A handled child failure is different from an interrupted panel or OS session.

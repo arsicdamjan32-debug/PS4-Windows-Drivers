@@ -109,11 +109,33 @@ internal sealed class GlProbe : Form {
             error==0?"no Win32 error supplied":"0x"+error.ToString("X8")+" "+new Win32Exception(error).Message,IcdLoaded());
         return code;
     }
-    static int Draw(IntPtr dc,Size size){
+    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern uint GlDeviceId(IntPtr dc,StringBuilder status);
+    static bool IsSoftware(string renderer){
+        return renderer.IndexOf("softpipe",StringComparison.OrdinalIgnoreCase)>=0 ||
+               renderer.IndexOf("llvmpipe",StringComparison.OrdinalIgnoreCase)>=0 ||
+               renderer.IndexOf("GDI Generic",StringComparison.OrdinalIgnoreCase)>=0;
+    }
+    // The PS4 ICD can also expose softpipe. Both packaged variants identify
+    // the hardware family as Liverpool in si_init_renderer_string (si_get.c).
+    internal static bool Ps4Renderer(string renderer,bool icd,bool live){
+        if(!icd || !live || String.IsNullOrEmpty(renderer) || IsSoftware(renderer))return false;
+        return renderer.StartsWith("AMD Gladius (PlayStation 4 Pro) (radeonsi, liverpool,",StringComparison.OrdinalIgnoreCase) ||
+               renderer.StartsWith("AMD Radeon (PS4 Liverpool) (radeonsi, liverpool,",StringComparison.OrdinalIgnoreCase);
+    }
+    static int Draw(IntPtr dc,Size size,bool host){
         Step("glGetString");
         string version=TextOf(0x1F02),renderer=TextOf(0x1F01);
-        bool software=renderer.IndexOf("softpipe",StringComparison.OrdinalIgnoreCase)>=0 || renderer.IndexOf("llvmpipe",StringComparison.OrdinalIgnoreCase)>=0 || renderer=="GDI Generic";
-        Console.WriteLine("OpenGL x64 {0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,IcdLoaded(),software?" / CPU rendering":"");
+        bool software=IsSoftware(renderer),icd=IcdLoaded();
+        Console.WriteLine("OpenGL x64 {0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,icd,software?" / CPU rendering":"");
+        if(!host){
+            if(!icd || software){Console.WriteLine("Check the x64 PS4 ICD and live WDDM Stage 8.");return 10;}
+            Step("PS4 WGL adapter check");
+            var status=new StringBuilder(512);
+            uint id=GlDeviceId(dc,status);
+            Console.WriteLine(status.ToString());
+            if(!Ps4Renderer(renderer,icd,id!=0) || (id==0x9924)!=renderer.StartsWith("AMD Gladius",StringComparison.OrdinalIgnoreCase))return 10;
+        }
         if(version.Length<2 || version[0]<'2' || version[0]>'9')return 4;
         Step("GLSL program");
         try{if(!Program())return 8;}
@@ -135,7 +157,31 @@ internal sealed class GlProbe : Form {
         }
         return 0;
     }
-    int Attempt(PixelFormat request,ref int previous){
+    // ChoosePixelFormat can prefer a closer GDI format over an available ICD
+    // format. Inspect the advertised hardware options before committing the DC.
+    const uint generic=0x40; // PFD_GENERIC_FORMAT
+    internal static int IcdRank(uint flags,int type,int color,int depth,int stencil,int minDepth,int minStencil){
+        if(type!=0 || (flags&(DrawSwapGl|generic))!=DrawSwapGl || color<24 || depth<16)return 0;
+        // The two-triangle probe has no stencil dependency. Prefer full depth,
+        // but retain a usable ICD if the only exact match is a GDI format.
+        return depth>=minDepth && stencil>=minStencil?2:1;
+    }
+    static int PreferIcd(IntPtr dc,int chosen,PixelFormat request){
+        PixelFormat fmt;
+        int count=DescribePixelFormat(dc,chosen,request.Size,out fmt);
+        if(count<=0 || count>4096 || (fmt.Flags&generic)==0)return chosen;
+        int best=0;
+        for(int i=1;i<=count;i++){
+            if(DescribePixelFormat(dc,i,request.Size,out fmt)==0)continue;
+            int rank=IcdRank(fmt.Flags,fmt.Type,fmt.ColorBits,fmt.DepthBits,fmt.StencilBits,request.DepthBits,request.StencilBits);
+            if(rank==2){best=i;break;}
+            if(rank==1 && best==0)best=i;
+        }
+        if(best==0)return chosen;
+        Console.WriteLine("Windows chose generic PFD #{0}. Trying ICD PFD #{1}.",chosen,best);
+        return best;
+    }
+    int Attempt(PixelFormat request,ref int previous,bool host){
         Show();Application.DoEvents();
         IntPtr hwnd=Handle;
         Step("GetDC");
@@ -148,6 +194,7 @@ internal sealed class GlProbe : Form {
             Step("ChoosePixelFormat");
             int idx=ChoosePixelFormat(dc,ref request);
             if(idx==0)return Failed(2,"ChoosePixelFormat");
+            if(!host)idx=PreferIcd(dc,idx,request);
             if(idx==previous)return 2; // The alternate request mapped to the same rejected format.
             previous=idx;
             PixelFormat actual;
@@ -162,7 +209,7 @@ internal sealed class GlProbe : Form {
             if(context==IntPtr.Zero)return Failed(3,"wglCreateContext");
             Step("wglMakeCurrent");
             current=wglMakeCurrent(dc,context);
-            result=current?Draw(dc,ClientSize):Failed(3,"wglMakeCurrent");
+            result=current?Draw(dc,ClientSize,host):Failed(3,"wglMakeCurrent");
         }finally{
             if(current){
                 Step("wglMakeCurrent(NULL)");
@@ -176,7 +223,7 @@ internal sealed class GlProbe : Form {
         }
         return result;
     }
-    internal static int Test(){
+    internal static int Test(bool host){
         // Let the Windows OpenGL dispatcher initialize before GDI chooses a PFD.
         // Keep this module reference for the lifetime of the short-lived child.
         Step("LoadLibraryEx(opengl32)");
@@ -190,7 +237,7 @@ internal sealed class GlProbe : Form {
             new PixelFormat{Size=40,Version=1,Flags=DrawSwapGl,ColorBits=32,AlphaBits=8,DepthBits=24,StencilBits=8},
             new PixelFormat{Size=40,Version=1,Flags=DrawSwapGl,ColorBits=24,DepthBits=16}}){
             using(var form=new GlProbe{FormBorderStyle=FormBorderStyle.None,ShowInTaskbar=false,ClientSize=new Size(64,64),StartPosition=FormStartPosition.CenterScreen}){
-                int result=form.Attempt(request,ref previous);
+                int result=form.Attempt(request,ref previous,host);
                 if(result!=2 && result!=3)return result;
                 if(first==0)first=result;
             }
@@ -200,7 +247,7 @@ internal sealed class GlProbe : Form {
     [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
     internal static int Dispatch(string option){
         SetErrorMode(3); // No critical-error or crash dialog blocking our child.
-        if(option=="--probe-gl")return Test();
+        if(option=="--probe-gl" || option=="--probe-gl-host")return Test(option=="--probe-gl-host");
         var msg=new System.Text.StringBuilder(512);
         int result;
         switch(option){
@@ -250,11 +297,9 @@ internal sealed class GlProbe : Form {
         bool software=probe=="gl-soft";
         info.UseShellExecute=false;info.RedirectStandardOutput=true;info.RedirectStandardError=software;
         info.WorkingDirectory=Environment.SystemDirectory;info.CreateNoWindow=true;
-        if(software || probe=="gl"){
-            // Do not let per-game or inherited Mesa options skew the comparison.
-            foreach(string key in new[]{"LIBGL_ALWAYS_SOFTWARE","GALLIUM_DRIVER","PS4_GL_GDI","WGL_SWAP_INTERVAL","WGL_FORCE_MSAA","MESA_GL_VERSION_OVERRIDE","MESA_GLSL_VERSION_OVERRIDE"})
-                info.EnvironmentVariables.Remove(key);
-        }
+        bool gl=probe=="gl" || probe=="gl-host";
+        if(software || gl)Game.ConfigureGl(info,probe=="gl");
+        if(probe=="dx" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
         using(var proc=Process.Start(info)){
             var output=proc.StandardOutput.ReadToEndAsync();
             var errors=software?proc.StandardError.ReadToEndAsync():null;
@@ -265,7 +310,7 @@ internal sealed class GlProbe : Form {
             }
             string text=output.Wait(1000)?output.Result.Trim():"";
             string last="";
-            if(probe=="gl"){
+            if(gl){
                 var details=new StringBuilder();
                 foreach(string line in text.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
                     if(line.StartsWith("@step ",StringComparison.Ordinal))last=line.Substring(6);
@@ -282,8 +327,8 @@ internal sealed class GlProbe : Form {
                 string detail=errors.Wait(1000)?errors.Result.Trim():"";
                 return "Failed    CPU OpenGL test exit 0x"+code.ToString("X8")+". "+(detail.Length>384?detail.Substring(0,384):detail);
             }
-            string[] reason={"Pixel readback and swap calls passed (GLSL)","No display context","Pixel format failed","WGL setup failed","OpenGL 2.0 unavailable","Pixel test failed","Swap failed","OpenGL component unavailable","GLSL compilation or link failed","WGL cleanup failed"};
-            string status=probe=="gl" && code>=0 && code<reason.Length?reason[code]:
+            string[] reason={"Pixel readback and swap calls passed (GLSL)","No display context","Pixel format failed","WGL setup failed","OpenGL 2.0 unavailable","Pixel test failed","Swap failed","OpenGL component unavailable","GLSL compilation or link failed","WGL cleanup failed","Failed    PS4 OpenGL hardware route unconfirmed."};
+            string status=gl && code>=0 && code<reason.Length?reason[code]:
                 code==0?"Passed":code==1?"Failed":"Probe exit 0x"+code.ToString("X8")+"."+last;
             return status+"    "+text;
         }

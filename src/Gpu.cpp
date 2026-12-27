@@ -188,8 +188,31 @@ API int ReadSnapshot(Monitor* m,PS4GPU_QUERY* output){
 API void ReadExtras(Monitor* m,int* gpu,int* mem,int* vram){
     *gpu=m?m->gpuMHz:-1;*mem=m?m->memMHz:-1;*vram=m?m->used:-1;
 }
-API void Sample(Monitor* m, int* deciC, int* load){
-    *deciC=*load=-1;
+// The game and adapter use one PDH sample at the same timestamp. Match a
+// whole PID and a whole engine identifier so PID 42 never counts PID 420.
+static int engineOwner(const wchar_t* name,const wchar_t* engine,UINT pid){
+    if(!name || !engine || !*engine || _wcsnicmp(name,L"pid_",4)!=0)return 0;
+    auto p=name+4;
+    if(*p<L'0' || *p>L'9')return 0;
+    UINT owner=0;
+    while(*p>=L'0' && *p<=L'9'){
+        UINT digit=UINT(*p++-L'0');
+        if(owner>(UINT_MAX-digit)/10u)return 0;
+        owner=owner*10u+digit;
+    }
+    if(_wcsicmp(p,engine)!=0)return 0;
+    return pid && owner==pid?2:1;
+}
+API int CheckEngineCounters(){
+    const auto id=L"_luid_0x00000000_0x00001234_phys_0_eng_0_engtype_3D";
+    return engineOwner(L"pid_42_luid_0x00000000_0x00001234_phys_0_eng_0_engtype_3D",id,42)==2 &&
+           engineOwner(L"pid_420_luid_0x00000000_0x00001234_phys_0_eng_0_engtype_3D",id,42)==1 &&
+           !engineOwner(L"pid_42_luid_0x00000000_0x00001235_phys_0_eng_0_engtype_3D",id,42) &&
+           !engineOwner(L"pid_42_luid_0x00000000_0x00001234_phys_0_eng_0_engtype_3D_extra",id,42) &&
+           !engineOwner(L"pid_4294967338_luid_0x00000000_0x00001234_phys_0_eng_0_engtype_3D",id,42);
+}
+API void SampleGame(Monitor* m,UINT pid,int* game,int* deciC,int* load){
+    *game=*deciC=*load=-1;
     if(!m) return;
     m->gpuMHz=m->memMHz=m->used=-1;
     if(m->adapter){
@@ -221,17 +244,63 @@ API void Sample(Monitor* m, int* deciC, int* load){
         status=PdhGetFormattedCounterArrayW(m->busy,PDH_FMT_DOUBLE,&size,&count,items);
     }
     if(status || count>m->buffer.size()/sizeof(*items))return;
-    bool found=false;
-    double sum=0;
+    bool found=false,child=false;
+    double sum=0,usage=0;
     for(DWORD i=0;i<count;i++) {
         auto &v=items[i].FmtValue;
         if(v.CStatus>PDH_CSTATUS_NEW_DATA || !std::isfinite(v.doubleValue)) continue;
-        if(StrStrIW(items[i].szName,m->identifier)) {sum+=v.doubleValue;found=true;}
+        if(v.doubleValue<0)continue;
+        const int match=engineOwner(items[i].szName,m->identifier,pid);
+        if(match){sum+=v.doubleValue;found=true;}
+        if(match==2){usage+=v.doubleValue;child=true;}
     }
     if(found) *load=(int)std::clamp(sum+0.5,0.0,100.0);
+    if(child) *game=(int)std::clamp(usage+0.5,0.0,100.0);
+}
+API void Sample(Monitor* m,int* deciC,int* load){
+    int ignored;SampleGame(m,0,&ignored,deciC,load);
 }
 
 #include "DxProbe.h"
+
+// The WGL dispatcher can select a software pixel format or another adapter.
+// Match this particular window to the same live PS4 miniport as the GPU tests.
+// Keep the extra entrypoint optional on stripped Windows images.
+API UINT GlDeviceId(HDC dc,wchar_t* msg){
+    if(!msg || !dc)return 0;
+    DxSelection match(false);
+    if(!dxStageReady(match,msg,false))return 0;
+    DxLibrary gdi(L"gdi32.dll");
+    auto open=gdi.entry<decltype(&D3DKMTOpenAdapterFromHdc)>("D3DKMTOpenAdapterFromHdc");
+    D3DKMT_OPENADAPTERFROMHDC target{};target.hDc=dc;
+    if(!open || open(&target)<0 || !target.hAdapter){
+        wcscpy_s(msg,512,L"Cannot confirm the WGL window's display adapter.");return 0;
+    }
+    D3DKMT_CLOSEADAPTER close{target.hAdapter};D3DKMTCloseAdapter(&close);
+    if(!sameLuid(target.AdapterLuid,match.luid)){
+        wcscpy_s(msg,512,L"The WGL window is on a different adapter from ps4gpu.");return 0;
+    }
+    swprintf_s(msg,512,L"PS4 1002:%04X, live WDDM, D0, window adapter matched.",match.pci>>16);
+    return match.pci>>16;
+}
+
+// The independent loader probe can still report a missing runtime or a failed
+// enumeration without a PS4. It must not submit work to an unmatched GPU.
+int probeVulkanAdapter(bool host,UINT pci,LUID luid,wchar_t* msg);
+API int VulkanTest(int host,wchar_t* msg){
+    if(!msg || (host!=0 && host!=1))return 0;
+    if(host)return probeVulkanAdapter(true,0,{},msg);
+    DxSelection match(false);
+    wchar_t state[512]{};
+    const bool ready=dxStageReady(match,state,false);
+    int ok=probeVulkanAdapter(false,ready?match.pci:0,match.luid,msg);
+    if(!ready){
+        size_t used=wcslen(msg);
+        if(used<511)_snwprintf_s(msg+used,512-used,_TRUNCATE,L" %s",state);
+        return 0;
+    }
+    return ok;
+}
 
 // Draw a full-screen triangle and verify two distinct shader outputs through a staging resource.
 #define TRY(call) do { HRESULT hr=(call); if(FAILED(hr))return dx.fail(L## #call,hr); } while(0)

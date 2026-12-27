@@ -34,6 +34,12 @@ internal partial class Device {
     internal bool CurrentEngine {get{return ThisBoot(EngineUtc);}}
     internal bool MayQueue {get{return CurrentStart && CurrentEngine && EngineUtc<=StartUtc &&
         StageRead && ArmMatches && GuardClear && !AttemptHeld && !InvalidReceipt && RequestUtc<=EngineUtc;}}
+    // A saved request alone cannot identify which restart, if any, is safe.
+    bool CanContinue8 {get{return Stage=="8" && CanArm && !FullStart && !StartupProblem && !EngineProblem && !QueuePending;}}
+    internal bool FirstRestartReady {get{return CanContinue8 && !Queued && ReadyDesktop && TokenPresent &&
+        !InvalidReceipt && ThisBoot(RequestUtc) && RequestUtc>EngineUtc && RequestUtc>=StartUtc;}}
+    internal bool SecondRestartReady {get{return CanContinue8 && Queued && DesktopConfirmed && MayQueue &&
+        (Version!="1.1.0.6" || RequestUtc!=DateTime.MinValue);}}
     internal void ObserveArm(int? request,int? arm,int? attempt,int? attemptArm,int? count){
         StageRead=true;
         TokenPresent=request.HasValue && request.Value>0;
@@ -93,12 +99,40 @@ internal partial class Device {
             "    /    Vulkan "+Registration(driver.GetValue("VulkanDriverName"),"radeon_icd.x86_64.json")+
             "    /    D3D11 "+Registration(driver.GetValue("UserModeDriverName"),"bc250d3d_router.dll");
     }
+    string SavedStage {
+        get {
+            if(ResetPending)return "Stage 0 saved / Restart once";
+            if(Stage=="unknown")return "Saved stage unknown / Check startup details";
+            if(Stage!="8")return "Stage "+Stage+" saved";
+            if(OldWddm)return "Stage 8 saved / Return to Stage 0 before updating";
+            if((CurrentEngine && EngineProblem) || (CurrentStart && StartupProblem))return "Stage 8 saved / Save a report and return to Stage 0";
+            if(CurrentStart && FullStart)return "Verify with Draw test";
+            if(AttemptHeld)return "Stage 8 saved / Stop and save a report";
+            if(CurrentEngine && (QueuePending || (Queued && CurrentStart && !DesktopConfirmed)))
+                return "Stage 8 saved / Wait for desktop confirmation";
+            if(FirstRestartReady)return "Stage 8 saved / Restart 1 of 2";
+            if(SecondRestartReady)return "Stage 8 queued / Restart 2 of 2 if stable";
+            return "Stage 8 saved / Stop and save a report";
+        }
+    }
+    internal string StartupAdvice(uint caps,uint power){
+        if(Stage=="8" && Bound && Wddm){
+            if((caps&4)!=0)return (caps&2)!=0 && power==1?
+                "Stage 8 is active. Run Draw test, then Run GPU tests. Check the result for the API your game uses.":
+                "Stage 8 is active. Confirm GPU power is D0 before running tests.";
+            if((caps&1)!=0 && CurrentStart && FullStart)return "Live display only conflicts with the startup record. Stop and save a report.";
+        }
+        return StageAdvice;
+    }
     internal string BootStatus(uint caps,uint power){
         if(!Found || Excluded || !Bound || !Edk)return Reason;
         if(!Wddm)return "Display only   /   "+Service+" "+Version+"   /   Hardware 3D unavailable";
         string active=(caps&4)!=0?"Live WDDM Stage 8"+((caps&2)==0?"   /   Power unknown":power==1?"   /   D0":"   /   GPU not in D0"):
             (caps&1)!=0?"Live display only":CurrentStart && FullStart?"Stage 8 recorded, live state unknown":
             CurrentStart && StartupProblem?"Startup failed":CurrentStart && StartLevel==0?"Display-only startup recorded":"Live state unconfirmed";
-        return active+"   /   Requested "+Stage+"   /   "+Service+" "+Version;
+        string next=SavedStage;
+        if(Stage=="8" && (caps&4)!=0)next=(caps&2)!=0 && power==1?"Verify with Draw test":"Check GPU power";
+        else if(Stage=="8" && (caps&1)!=0 && CurrentStart && FullStart)next="Stage 8 saved / Save a report";
+        return active+"   /   "+next+"   /   "+Service+" "+Version;
     }
 }

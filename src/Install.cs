@@ -128,10 +128,21 @@ internal static class Install {
         }
         return 0;
     }
-    internal static int Elevated(string id){
+    // Re-evaluate the optional first-install choice on each side of elevation
+    // and again immediately before Plug and Play. A stale choice must never
+    // silently switch a display-only install to the renderer or vice versa.
+    internal static void SelectPayload(Device d,string id,bool freshRender){
+        RequireMatch(d,id);
+        if(!freshRender)return;
+        if(!d.CanInstallFresh3D)throw new InvalidOperationException("Pro 3D setup requires a healthy unbound Pro with matching firmware. Refresh first.");
+        d.ExplicitRender=true;
+        RequireMatch(d,id);
+        if(d.Payload!="9924-render")throw new InvalidOperationException("Unexpected 3D package selection.");
+    }
+    internal static int Elevated(string id,bool freshRender){
         var principal=new WindowsPrincipal(WindowsIdentity.GetCurrent());
         if(!principal.IsInRole(WindowsBuiltInRole.Administrator))throw new UnauthorizedAccessException("Administrator rights required.");
-        var d=Device.Scan(); RequireMatch(d,id);
+        var d=Device.Scan(); SelectPayload(d,id,freshRender);
         if(MessageBox.Show("Install the experimental "+(d.Select3D?"Gladius x64 3D test driver (Stage 0 first, Stage 8 optional, untested on hardware)":d.Liverpool?"Liverpool WDDM driver (starts in display-only mode)":"1080p display-only driver (no 3D acceleration)")+" on "+d.Name+" (1002:"+d.Id+")?\n\nThis replaces the active display driver and uses the console's PS4 UEFI Test certificate. If missing, a new test certificate is created and trusted on this console. Save work and keep a recovery USB ready. A display failure can require Safe Mode. No automatic restart.","Confirm PS4 display driver",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);
         foreach(var sid in new[]{WellKnownSidType.BuiltinAdministratorsSid,WellKnownSidType.LocalSystemSid})
@@ -140,7 +151,7 @@ internal static class Install {
         Directory.CreateDirectory(dir,acl);
         try{
             Verify(d,dir);Sign(dir,d.Target,d.Select3D);
-            var current=Device.Scan();RequireMatch(current,id);
+            var current=Device.Scan();SelectPayload(current,id,freshRender);
             if(current.Service!=d.Service || current.Version!=d.Version || current.Hardware!=d.Hardware || !String.Equals(current.Instance,d.Instance,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Display instance changed during preparation.");
             if(current.Payload!=d.Payload)throw new InvalidOperationException("Package selection changed.");
             if(current.Liverpool || current.Select3D)DisarmPreviousRequest();
