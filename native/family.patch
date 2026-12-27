@@ -223,22 +223,28 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -354,8 +383,12 @@
+@@ -354,10 +383,16 @@
          now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
 -    GuardLog("liverpool: presents for %u s, confirming this start 0x%08X", LIVERPOOL_CONFIRM_SECONDS,
 -             (ULONG)GuardConfirmStartDurable());
+-    LiverpoolStageConfirm(Device);
+-    InteropStartConfirmed(Device);
 +    {
 +        NTSTATUS confirmed = GuardConfirmStartDurable();
 +        GuardLog("liverpool: start confirmation 0x%08X", (ULONG)confirmed);
 +        Ps4ConfirmQueue(Device, confirmed);
++        if (NT_SUCCESS(confirmed)) {
++            LiverpoolStageConfirm(Device);
++            InteropStartConfirmed(Device);
++        }
 +        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);
 +    }
-     LiverpoolStageConfirm(Device);
-     InteropStartConfirmed(Device);
  }
-@@ -393,7 +426,7 @@
+ 
+ // ---- the device life cycle ------------------------------------------------------------------------------------
+@@ -393,7 +428,7 @@
      // The full table must name the real timing of the mode it keeps (dxgkrnl refuses unspecified frequencies there:
      // EnumVidPnCofuncModality failed with STATUS_GRAPHICS_INVALID_FREQUENCY on the console). The firmware (Ps4Pkg's
      // GOP) sets CEA-861 VIC 16, 1920x1080 in 2200x1125 at 148.5 MHz; the CRTC totals read above confirm it.
@@ -247,7 +253,7 @@
          D3DKMDT_VIDEO_SIGNAL_INFO* signal = &Device->InheritedSignal;
          RtlZeroMemory(signal, sizeof(*signal));
          signal->VideoStandard = D3DKMDT_VSS_OTHER;
-@@ -452,6 +485,7 @@
+@@ -452,6 +487,7 @@
          // starts over, and the start goes on as stage 0. On the full table (which DriverEntry only takes with a
          // count of 0) there is no stage 0; it starts as it is, once, and the record keeps the next load off it.
          LiverpoolStageStop(Device);
@@ -255,7 +261,7 @@
          GuardStage(StageRefusedByGuard);
          GuardLog("liverpool: guard refused the start (0x%08X): count reset, this start runs as stage 0", (ULONG)status);
          GuardResetUnconfirmedStarts();
-@@ -514,12 +548,18 @@
+@@ -514,12 +550,18 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -276,7 +282,7 @@
      GuardStartStep(L"AcquirePostDisplayOwnership");
      status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
      GuardStartStep(L"PostDisplayGeometry");
-@@ -530,8 +570,9 @@
+@@ -530,8 +572,9 @@
      // display to hand over (after a full-table run, or any owner that did not hand it back).
      GuardStartStep(L"LiverpoolProbe");
      probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
@@ -288,7 +294,7 @@
              Device->Post = scanout;
              status = STATUS_SUCCESS;
              GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
-@@ -552,6 +593,8 @@
+@@ -552,6 +595,8 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -297,7 +303,7 @@
      status = DisplayMapFramebuffer(Device);
      if (!NT_SUCCESS(status)) goto failed;
      GuardLog("liverpool: framebuffer mapped %s, %llu bytes",
-@@ -571,19 +614,50 @@
+@@ -571,19 +616,50 @@
      // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
      // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
      GuardStartStep(L"LiverpoolStage");
@@ -349,7 +355,7 @@
      if (Device->FullWddm) {
          GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
          // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
-@@ -602,6 +676,7 @@
+@@ -602,6 +678,7 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -357,7 +363,7 @@
      return status;
  }
  
-@@ -611,6 +686,8 @@
+@@ -611,6 +688,8 @@
  
      if (Device->StopDone) return STATUS_SUCCESS;
      wasStarted = Device->Started;
@@ -366,7 +372,7 @@
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -678,6 +755,11 @@
+@@ -678,6 +757,11 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {
@@ -410,7 +416,7 @@
  }
  
  static NTSTATUS RecordWrite(ULONG Level, ULONG Arm)
-@@ -308,6 +314,24 @@
+@@ -308,6 +314,26 @@
  // of the levels: a full-table start writes it before it touches anything, and a DriverEntry that finds it under the
  // armed arm value stays on the display-only table, at every load, until set-stage.cmd arms a new attempt.
  static BOOLEAN g_EntryFullTable;
@@ -419,8 +425,10 @@
 +static ULONG g_PendingArm;
 +static ULONG g_ValidatedArm;
 +static BOOLEAN g_EntryClear, g_FactoryPending;
++static BOOLEAN g_HoldRecord;
 +extern BOOLEAN Ps4FactoryPending(void);
 +#define LVP_PS4_UNCONFIRMED L"UnconfirmedStarts"
++#include "ps4_recovery.h"
 +static NTSTATUS g_QueueStatus;
 +static BOOLEAN g_QueueAttempt;
 +extern void Ps4RecordEngine(BC250_DEVICE*,ULONG,NTSTATUS);
@@ -435,7 +443,7 @@
  
  // A full-table start that failed: the next driver load takes the display-only table, whatever is armed.
  void LiverpoolFullTableDisarm(void)
-@@ -329,18 +353,30 @@
+@@ -329,18 +355,30 @@
  {
      ULONG arm = 0, recordLevel = 0, recordArm = 0;
      const NTSTATUS armStatus = DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm);
@@ -473,7 +481,7 @@
               NT_SUCCESS(armStatus) ? "the armed attempt died: display-only table" : "display-only table");
      return g_EntryFullTable;
  }
-@@ -353,12 +389,39 @@
+@@ -353,12 +391,39 @@
      ULONG armed = 0;
      NTSTATUS status;
  
@@ -517,7 +525,7 @@
                   (ULONG)status);
      } else if (Requested != LVP_STAGE_FULL_TABLE && NT_SUCCESS(status)) {
          DeleteValue(key, LVP_VALUE_FULL_ARM);
-@@ -367,6 +430,76 @@
+@@ -367,6 +432,128 @@
      }
      ZwClose(key);
      return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
@@ -541,6 +549,8 @@
 +void Ps4CancelQueue(NTSTATUS Reason)
 +{
 +    g_PendingArm = g_ValidatedArm = 0;
++    g_RecoverArm = g_RecoverLevel = 0;
++    g_FirstDisplay = g_FirstChecked = FALSE;
 +    g_RequestStatus = Reason;
 +}
 +
@@ -552,17 +562,31 @@
 +    ULONG starts = 0, level = 0, token = 0;
 +    const ULONG pending = g_PendingArm;
 +    NTSTATUS status;
-+    if (!pending) return;
++    ULONG problem = 12;
++    if (!pending && !g_FirstDisplay) return;
 +    g_PendingArm = 0;
 +    status = DriverStateRawNumber(LVP_PS4_UNCONFIRMED, &starts);
 +    if (NT_SUCCESS(status) && (!g_EntryClear || starts != 1)) status = STATUS_INVALID_DEVICE_STATE;
-+    if (NT_SUCCESS(status)) status = ReadRequest(Device, &level, &token);
-+    if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending)) status = STATUS_INVALID_DEVICE_STATE;
-+    if (!NT_SUCCESS(status)) Ps4RecordEngine(Device,12,status);
-+    else if (!Bar.QuadPart || Bytes < LVP_MMIO_MIN_BYTES) Ps4RecordEngine(Device,10,STATUS_DEVICE_CONFIGURATION_ERROR);
-+    else if (!Message) Ps4RecordEngine(Device,13,STATUS_DEVICE_CONFIGURATION_ERROR);
-+    else if (!Surface) Ps4RecordEngine(Device,14,STATUS_DEVICE_CONFIGURATION_ERROR);
-+    else if (!Timing) Ps4RecordEngine(Device,11,STATUS_GRAPHICS_INVALID_FREQUENCY);
++    if (pending && NT_SUCCESS(status)) {
++        status = ReadRequest(Device, &level, &token);
++        if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending)) status = STATUS_INVALID_DEVICE_STATE;
++    }
++    if (NT_SUCCESS(status)) {
++        if (!Bar.QuadPart || Bytes < LVP_MMIO_MIN_BYTES) { problem = 10; status = STATUS_DEVICE_CONFIGURATION_ERROR; }
++        else if (!Message) { problem = 13; status = STATUS_DEVICE_CONFIGURATION_ERROR; }
++        else if (!Surface) { problem = 14; status = STATUS_DEVICE_CONFIGURATION_ERROR; }
++        else if (!Timing) { problem = 11; status = STATUS_GRAPHICS_INVALID_FREQUENCY; }
++    }
++    if (g_FirstDisplay && !pending) {
++        // PnP can start the display *before* the installer can publish the
++        // requested level. Save only a volatile preflight for that first boot.
++        g_FirstDisplay = FALSE;
++        g_FirstChecked = TRUE;
++        g_FirstResult = status;
++        g_FirstProblem = problem;
++        return;
++    }
++    if (!NT_SUCCESS(status)) Ps4RecordEngine(Device,problem,status);
 +    else {
 +        // A successful probe cannot establish that the desktop is stable.
 +        // Hold only a volatile token until the driver's one-shot confirmation.
@@ -576,10 +600,27 @@
 +void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
 +{
 +    ULONG level = 0, token = 0, starts = 0;
-+    const ULONG pending = g_ValidatedArm;
++    const BOOLEAN first = g_FirstChecked;
++    ULONG pending = g_ValidatedArm;
 +    NTSTATUS status = Confirmation;
-+    if (!pending) return;
++    if (!NT_SUCCESS(status)) g_HoldRecord = TRUE;
 +    g_ValidatedArm = 0;
++    if (g_RecoverArm) {
++        ULONG arm = g_RecoverArm;
++        g_RecoverArm = 0;
++        if (NT_SUCCESS(status)) status = Ps4RetireAttempt(Device, g_RecoverLevel, arm);
++        Ps4RecordEngine(Device,15,status);
++        return;
++    }
++    if (g_FirstChecked && !pending) {
++        g_FirstChecked = FALSE;
++        if (!NT_SUCCESS(status)) return;
++        status = ReadRequest(Device, &level, &token);
++        if (!NT_SUCCESS(status) || level != LVP_STAGE_FULL_TABLE || !Ps4StageReceipt(Device, level, token)) return;
++        if (!NT_SUCCESS(g_FirstResult)) { Ps4RecordEngine(Device,g_FirstProblem,g_FirstResult); return; }
++        pending = token;
++    }
++    if (!pending) return;
 +    if (NT_SUCCESS(status)) status = DriverStateRawNumber(LVP_PS4_UNCONFIRMED, &starts);
 +    if (NT_SUCCESS(status) && starts != 0) status = STATUS_INVALID_DEVICE_STATE;
 +    if (NT_SUCCESS(status)) status = ReadRequest(Device, &level, &token);
@@ -590,11 +631,39 @@
 +        return;
 +    }
 +    (void)FullTableFollow(level, token);
++    // The installer or an explicit reset can race the flush. Never report a
++    // queue for a request that changed. Remove only our own publication.
++    if (NT_SUCCESS(g_QueueStatus)) {
++        HANDLE key;
++        ULONG published;
++        status = ReadRequest(Device, &level, &token);
++        if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending ||
++            (first && !Ps4StageReceipt(Device, level, token)))) status = STATUS_INVALID_DEVICE_STATE;
++        if (!NT_SUCCESS(status)) {
++            g_QueueStatus = status;
++            if (NT_SUCCESS(DriverStateOpenData(&key))) {
++                if (NT_SUCCESS(ReadValue(key, LVP_VALUE_FULL_ARM, &published)) && published == pending) {
++                    DeleteValue(key, LVP_VALUE_FULL_ARM);
++                    (void)ZwFlushKey(key);
++                }
++                ZwClose(key);
++            }
++        }
++    }
 +    Ps4ReportQueue(Device);
  }
  
  // ---- the level sequence ------------------------------------------------------------------------------------------
-@@ -408,17 +541,23 @@
+@@ -393,7 +580,7 @@
+ // restart soon after is not taken for the aftermath of a hang.
+ static void Abandon(_Inout_ LVP_HW* Hw)
+ {
+-    if (Hw->Recorded && !Hw->Confirmed) RecordClear();
++    if (!g_HoldRecord && Hw->Recorded && !Hw->Confirmed) RecordClear();
+     Hw->Recorded = FALSE;
+     Hw->Level = 0;
+ }
+@@ -408,17 +595,35 @@
      NTSTATUS status;
  
      if (hw != NULL) hw->Level = 0;
@@ -613,9 +682,21 @@
 +    g_PendingArm = g_ValidatedArm = 0;
 +    // DriverStateActivateDevice has completed. Check the new generation
 +    // before GuardCheckAndCountStart creates its first durable count.
-+    if (g_FactoryPending) g_EntryClear = Ps4ConsumeFactoryStart();
++    g_HoldRecord = g_FirstDisplay = g_FirstChecked = FALSE;
++    g_RecoverArm = g_RecoverLevel = 0;
++    if (g_FactoryPending) {
++        g_EntryClear = Ps4ConsumeFactoryStart();
++        g_FirstDisplay = g_EntryClear;
++    }
 +    g_RequestStatus = ReadRequest(Device, &requested, &arm);
++    if (!NT_SUCCESS(g_RequestStatus) || requested != 0) g_FirstDisplay = FALSE;
 +    if (!NT_SUCCESS(g_RequestStatus)) return;
++    if (!g_EntryFullTable && !requested) Ps4CaptureRecovery(Device);
++    // Diagnostic Levels 1..7 may not replace a held or incomplete crash record either.
++    if (!g_EntryFullTable && requested && requested < LVP_STAGE_FULL_TABLE && !g_EntryClear) {
++        g_RequestStatus = STATUS_INVALID_DEVICE_STATE;
++        return;
++    }
 +    // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.
 +    if (g_EntryFullTable && (requested != LVP_STAGE_FULL_TABLE || arm != g_EntryArm)) {
 +        g_RequestStatus = STATUS_INVALID_DEVICE_STATE;
@@ -629,7 +710,7 @@
      status = DriverStateOpenData(&key);
      if (NT_SUCCESS(status)) {
          present = NT_SUCCESS(ReadValue(key, LVP_VALUE_TRYING, &recordLevel)) &&
-@@ -535,7 +674,9 @@
+@@ -535,7 +740,9 @@
      hw->InterruptIsMessage = InterruptIsMessage;
      hw->MmioPhysical = Bar;
      hw->MmioBytes = BarBytes;
@@ -639,7 +720,7 @@
          GuardLog("liverpool: stage: FAIL BAR5 0x%llX is %lu bytes, %lu needed", (ULONGLONG)Bar.QuadPart, BarBytes,
                   LVP_MMIO_MIN_BYTES);
          Abandon(hw);
-@@ -543,6 +684,7 @@
+@@ -543,6 +750,7 @@
      }
      hw->Mmio = (volatile UCHAR*)MmMapIoSpaceEx(Bar, BarBytes, PAGE_READWRITE | PAGE_NOCACHE);
      if (hw->Mmio == NULL) {
@@ -647,7 +728,7 @@
          GuardLog("liverpool: stage: FAIL BAR5 not mapped");
          Abandon(hw);
          return;
-@@ -552,11 +694,13 @@
+@@ -552,11 +760,13 @@
      LvpUvdProbe(hw);
      for (i = 0; i < RTL_NUMBER_OF(steps) && steps[i].Level <= hw->Level; i++) {
          GuardStartSubStep(NULL);
@@ -661,6 +742,31 @@
          if (!NT_SUCCESS(status)) break;
          hw->Reached = steps[i].Level;
      }
+@@ -593,7 +803,7 @@
+ {
+     LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
+ 
+-    if (hw == NULL || !hw->Recorded || hw->Confirmed) return;
++    if (g_HoldRecord || hw == NULL || !hw->Recorded || hw->Confirmed) return;
+     RecordClear();
+     hw->Confirmed = TRUE;
+     GuardLog("liverpool: stage: level %lu confirmed healthy, crash record cleared", hw->Reached);
+@@ -619,6 +829,7 @@
+         storm = (n <= 1 || now - last > 60ull * 10000000ull) ? 1 : storm + 1;
+         last = now;
+         if (storm != 3) return;
++        g_HoldRecord = TRUE;
+     }
+     if (!Device->FullWddm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+     if (!NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm))) return;
+@@ -641,6 +852,7 @@
+     if (!Device->FullWddm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+     if (!NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm))) return;
+     status = RecordWrite(LVP_STAGE_FULL_TABLE, arm);
++    g_HoldRecord = TRUE;
+     GuardLog("liverpool: the adapter reset failed: crash record written under arm 0x%08X (0x%08X), the next driver "
+              "loads are display-only", arm, (ULONG)status);
+ }
 --- a/driver/kmd/liverpool_wddm.c
 +++ b/driver/kmd/liverpool_wddm.c
 @@ -21,6 +21,7 @@

@@ -41,8 +41,10 @@ static NTSTATUS g_RequestStatus;
 static ULONG g_PendingArm;
 static ULONG g_ValidatedArm;
 static BOOLEAN g_EntryClear, g_FactoryPending;
+static BOOLEAN g_HoldRecord;
 extern BOOLEAN Ps4FactoryPending(void);
-#define LVP_PS4_UNCONFIRMED L"UnconfirmedStarts"'''),
+#define LVP_PS4_UNCONFIRMED L"UnconfirmedStarts"
+#include "ps4_recovery.h"'''),
         ('    Ps4RecordEngine(Device,g_QueueAttempt ?', '''    if (!NT_SUCCESS(g_RequestStatus)) {
         Ps4RecordEngine(Device,12u,g_RequestStatus);
         return;
@@ -144,6 +146,8 @@ static BOOLEAN Ps4ConsumeFactoryStart(void)
 void Ps4CancelQueue(NTSTATUS Reason)
 {
     g_PendingArm = g_ValidatedArm = 0;
+    g_RecoverArm = g_RecoverLevel = 0;
+    g_FirstDisplay = g_FirstChecked = FALSE;
     g_RequestStatus = Reason;
 }
 
@@ -155,17 +159,31 @@ void Ps4FinishQueue(BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG Bytes,
     ULONG starts = 0, level = 0, token = 0;
     const ULONG pending = g_PendingArm;
     NTSTATUS status;
-    if (!pending) return;
+    ULONG problem = 12;
+    if (!pending && !g_FirstDisplay) return;
     g_PendingArm = 0;
     status = DriverStateRawNumber(LVP_PS4_UNCONFIRMED, &starts);
     if (NT_SUCCESS(status) && (!g_EntryClear || starts != 1)) status = STATUS_INVALID_DEVICE_STATE;
-    if (NT_SUCCESS(status)) status = ReadRequest(Device, &level, &token);
-    if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending)) status = STATUS_INVALID_DEVICE_STATE;
-    if (!NT_SUCCESS(status)) Ps4RecordEngine(Device,12,status);
-    else if (!Bar.QuadPart || Bytes < LVP_MMIO_MIN_BYTES) Ps4RecordEngine(Device,10,STATUS_DEVICE_CONFIGURATION_ERROR);
-    else if (!Message) Ps4RecordEngine(Device,13,STATUS_DEVICE_CONFIGURATION_ERROR);
-    else if (!Surface) Ps4RecordEngine(Device,14,STATUS_DEVICE_CONFIGURATION_ERROR);
-    else if (!Timing) Ps4RecordEngine(Device,11,STATUS_GRAPHICS_INVALID_FREQUENCY);
+    if (pending && NT_SUCCESS(status)) {
+        status = ReadRequest(Device, &level, &token);
+        if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending)) status = STATUS_INVALID_DEVICE_STATE;
+    }
+    if (NT_SUCCESS(status)) {
+        if (!Bar.QuadPart || Bytes < LVP_MMIO_MIN_BYTES) { problem = 10; status = STATUS_DEVICE_CONFIGURATION_ERROR; }
+        else if (!Message) { problem = 13; status = STATUS_DEVICE_CONFIGURATION_ERROR; }
+        else if (!Surface) { problem = 14; status = STATUS_DEVICE_CONFIGURATION_ERROR; }
+        else if (!Timing) { problem = 11; status = STATUS_GRAPHICS_INVALID_FREQUENCY; }
+    }
+    if (g_FirstDisplay && !pending) {
+        // PnP can start the display *before* the installer can publish the
+        // requested level. Save only a volatile preflight for that first boot.
+        g_FirstDisplay = FALSE;
+        g_FirstChecked = TRUE;
+        g_FirstResult = status;
+        g_FirstProblem = problem;
+        return;
+    }
+    if (!NT_SUCCESS(status)) Ps4RecordEngine(Device,problem,status);
     else {
         // A successful probe cannot establish that the desktop is stable.
         // Hold only a volatile token until the driver's one-shot confirmation.
@@ -179,10 +197,27 @@ void Ps4FinishQueue(BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG Bytes,
 void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
 {
     ULONG level = 0, token = 0, starts = 0;
-    const ULONG pending = g_ValidatedArm;
+    const BOOLEAN first = g_FirstChecked;
+    ULONG pending = g_ValidatedArm;
     NTSTATUS status = Confirmation;
-    if (!pending) return;
+    if (!NT_SUCCESS(status)) g_HoldRecord = TRUE;
     g_ValidatedArm = 0;
+    if (g_RecoverArm) {
+        ULONG arm = g_RecoverArm;
+        g_RecoverArm = 0;
+        if (NT_SUCCESS(status)) status = Ps4RetireAttempt(Device, g_RecoverLevel, arm);
+        Ps4RecordEngine(Device,15,status);
+        return;
+    }
+    if (g_FirstChecked && !pending) {
+        g_FirstChecked = FALSE;
+        if (!NT_SUCCESS(status)) return;
+        status = ReadRequest(Device, &level, &token);
+        if (!NT_SUCCESS(status) || level != LVP_STAGE_FULL_TABLE || !Ps4StageReceipt(Device, level, token)) return;
+        if (!NT_SUCCESS(g_FirstResult)) { Ps4RecordEngine(Device,g_FirstProblem,g_FirstResult); return; }
+        pending = token;
+    }
+    if (!pending) return;
     if (NT_SUCCESS(status)) status = DriverStateRawNumber(LVP_PS4_UNCONFIRMED, &starts);
     if (NT_SUCCESS(status) && starts != 0) status = STATUS_INVALID_DEVICE_STATE;
     if (NT_SUCCESS(status)) status = ReadRequest(Device, &level, &token);
@@ -193,19 +228,57 @@ void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
         return;
     }
     (void)FullTableFollow(level, token);
+    // The installer or an explicit reset can race the flush. Never report a
+    // queue for a request that changed. Remove only our own publication.
+    if (NT_SUCCESS(g_QueueStatus)) {
+        HANDLE key;
+        ULONG published;
+        status = ReadRequest(Device, &level, &token);
+        if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending ||
+            (first && !Ps4StageReceipt(Device, level, token)))) status = STATUS_INVALID_DEVICE_STATE;
+        if (!NT_SUCCESS(status)) {
+            g_QueueStatus = status;
+            if (NT_SUCCESS(DriverStateOpenData(&key))) {
+                if (NT_SUCCESS(ReadValue(key, LVP_VALUE_FULL_ARM, &published)) && published == pending) {
+                    DeleteValue(key, LVP_VALUE_FULL_ARM);
+                    (void)ZwFlushKey(key);
+                }
+                ZwClose(key);
+            }
+        }
+    }
     Ps4ReportQueue(Device);
 }'''),
         ('    ReadRequest(Device, &requested, &arm);','''    g_PendingArm = g_ValidatedArm = 0;
     // DriverStateActivateDevice has completed. Check the new generation
     // before GuardCheckAndCountStart creates its first durable count.
-    if (g_FactoryPending) g_EntryClear = Ps4ConsumeFactoryStart();
+    g_HoldRecord = g_FirstDisplay = g_FirstChecked = FALSE;
+    g_RecoverArm = g_RecoverLevel = 0;
+    if (g_FactoryPending) {
+        g_EntryClear = Ps4ConsumeFactoryStart();
+        g_FirstDisplay = g_EntryClear;
+    }
     g_RequestStatus = ReadRequest(Device, &requested, &arm);
+    if (!NT_SUCCESS(g_RequestStatus) || requested != 0) g_FirstDisplay = FALSE;
     if (!NT_SUCCESS(g_RequestStatus)) return;
+    if (!g_EntryFullTable && !requested) Ps4CaptureRecovery(Device);
+    // Diagnostic Levels 1..7 may not replace a held or incomplete crash record either.
+    if (!g_EntryFullTable && requested && requested < LVP_STAGE_FULL_TABLE && !g_EntryClear) {
+        g_RequestStatus = STATUS_INVALID_DEVICE_STATE;
+        return;
+    }
     // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.
     if (g_EntryFullTable && (requested != LVP_STAGE_FULL_TABLE || arm != g_EntryArm)) {
         g_RequestStatus = STATUS_INVALID_DEVICE_STATE;
         return;
     }'''))
+    edit('liverpool_hw.c',
+         ('if (Hw->Recorded && !Hw->Confirmed) RecordClear();',
+          'if (!g_HoldRecord && Hw->Recorded && !Hw->Confirmed) RecordClear();'),
+         ('if (hw == NULL || !hw->Recorded || hw->Confirmed) return;',
+          'if (g_HoldRecord || hw == NULL || !hw->Recorded || hw->Confirmed) return;'),
+         ('if (storm != 3) return;', 'if (storm != 3) return;\n        g_HoldRecord = TRUE;'),
+         ('GuardLog("liverpool: the adapter reset failed:', 'g_HoldRecord = TRUE;\n    GuardLog("liverpool: the adapter reset failed:'))
     edit('liverpool.c',
          ('extern void Ps4ReportQueue(BC250_DEVICE*);','''extern void Ps4ReportQueue(BC250_DEVICE*);
 extern void Ps4CancelQueue(NTSTATUS);
@@ -213,6 +286,10 @@ extern void Ps4ConfirmQueue(BC250_DEVICE*, NTSTATUS);
 extern void Ps4FinishQueue(BC250_DEVICE*, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, BOOLEAN);'''),
          ('        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);',
           '''        Ps4ConfirmQueue(Device, confirmed);
+        if (NT_SUCCESS(confirmed)) {
+            LiverpoolStageConfirm(Device);
+            InteropStartConfirmed(Device);
+        }
         Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);'''),
          ('        GuardStage(StageRefusedByGuard);','''        Ps4CancelQueue(status);
         GuardStage(StageRefusedByGuard);'''),
@@ -222,6 +299,7 @@ extern void Ps4FinishQueue(BC250_DEVICE*, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOL
         goto failed;
     }'''))
     edit('liverpool.c',
+         ('    LiverpoolStageConfirm(Device);\n    InteropStartConfirmed(Device);\n',''),
          ('    LiverpoolStageRun(Device, bar, barBytes, message);','''    // Never start an engine on a guessed framebuffer or line interrupt.
     const BOOLEAN surfaceOk = scanout.Width && Ps4CompatiblePost(Device->Post.PhysicAddress.QuadPart,
         Device->Post.Width, Device->Post.Height, Device->Post.Pitch, scanout.Pitch);
