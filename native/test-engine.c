@@ -55,7 +55,6 @@ static NTSTATUS simulate(LVP_HW* hw){
 #define LvpSdmaStart simulate
 #define LvpVmStart simulate
 #define LvpPagingTest simulate
-#ifdef PRO_QUEUE
 #undef DriverStateOpenData
 #undef ReadValue
 #define STATUS_INVALID_DEVICE_STATE -10
@@ -71,7 +70,7 @@ static ULONG g_EntryArm,mockUnconfirmed;
 static NTSTATUS g_RequestStatus,openError,readError,trying=STATUS_OBJECT_NAME_NOT_FOUND,token=STATUS_OBJECT_NAME_NOT_FOUND;
 static BOOLEAN g_EntryFullTable;
 static int badReadback;
-#define LVP_PRO_UNCONFIRMED 4
+#define LVP_PS4_UNCONFIRMED 4
 #define STATUS_GRAPHICS_INVALID_FREQUENCY -14
 static ULONG g_ValidatedArm,g_PendingArm,mockLevel=8,mockToken=123;
 static BOOLEAN g_EntryClear,g_FactoryPending,FactoryPrepared,Candidate,HasActive,Data,canRead=TRUE;
@@ -85,17 +84,14 @@ static NTSTATUS ReadRequest(BC250_DEVICE *dev,ULONG *level,ULONG *request){
 }
 #define DriverStateOpenData(k) (*(k)=1,openError)
 static NTSTATUS DriverStateRawNumber(int name,ULONG *value){
-    if(name==LVP_PRO_UNCONFIRMED){*value=mockUnconfirmed;return countError;}
+    if(name==LVP_PS4_UNCONFIRMED){*value=mockUnconfirmed;return countError;}
     if(name==LVP_VALUE_TRYING)return trying;
     if(name==LVP_VALUE_TRYING_ARM)return token;
     *value=badReadback?0:arm;
     return readError?readError:arm?0:STATUS_OBJECT_NAME_NOT_FOUND;
 }
 #define ReadValue(k,n,p) DriverStateRawNumber(n,p)
-#include "engine-pro.inc"
-#else
 #include "engine-sequence.inc"
-#endif
 int main(void){
     LVP_HW hw={0}; BC250_DEVICE dev={&hw}; PHYSICAL_ADDRESS bar={1};
     for(int reason=0;reason<3;++reason){
@@ -106,7 +102,6 @@ int main(void){
     }
     writeStatus=flushStatus=0;arm=123;g_QueueAttempt=FALSE;
     assert(FullTableFollow(8,123)==0);Ps4ReportQueue(&dev);
-#ifdef PRO_QUEUE
     assert(step==9 && !code && LiverpoolEntryFullTable() && g_EntryArm==123);
     mockUnconfirmed=1; assert(!LiverpoolEntryFullTable());mockUnconfirmed=0;
     countError=STATUS_OBJECT_NAME_NOT_FOUND;assert(!LiverpoolEntryFullTable() && !g_EntryArm);
@@ -172,11 +167,8 @@ int main(void){
     }
     assert(LiverpoolEntryFullTable());
     puts("PASS publish only after durable confirmation, cancel, changed request, guard race and write rollback");
-    puts("PASS Pro deferred queue, crash counter, cancelled or changed request, MSI, BAR, scanout and timing checks");
-    puts("PASS Pro startup guard, partial and stale requests, rejected state reads and verified queue rollback");
-#else
-    assert(step==0);
-#endif
+    puts("PASS Fat/Slim/Pro deferred queue, crash counter, cancelled or changed request, MSI, BAR, scanout and timing checks");
+    puts("PASS Fat/Slim/Pro startup guard, partial and stale requests, rejected state reads and verified queue rollback");
     assert(FullTableFollow(0,123)==0 && !arm);
     assert(LvpEntryFullTable(1,123,0,0) && !LvpEntryFullTable(1,123,1,123));
     hw.Level=7;LiverpoolStageRun(&dev,bar,3,TRUE);assert(!hw.Level && step==10 && code==-1 && !calls);

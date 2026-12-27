@@ -247,12 +247,11 @@ assert '(count > 1 || Ps4FullRow(rects[0].left' in wddm and 'if (mirrorPost &&' 
 def extract(signature):
     pos=sequence.index(signature)
     return sequence[pos:sequence.index(chr(10)+'}',pos)+2]+chr(10)
-(b/'engine-sequence.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
-    extract('static ULONG FullTableFollow(')+extract('void LiverpoolStageRun('))
-sequence=pro_sequence
-activation=(b/'pro3d/tree/driver/kmd/state_kernel.c').read_text()
+assert sequence==pro_sequence, 'boot and stage policy diverged'
+activation=(b/'pro3d/source/state_kernel.c').read_text()
+assert activation==(b/'family/source/state_kernel.c').read_text()
 factory=activation[activation.index('BOOLEAN Ps4FactoryPending('):activation.index('NTSTATUS DriverStateRawNumber(')]
-(b/'engine-pro.inc').write_text(factory+extract('static NTSTATUS g_QueueStatus;')+
+(b/'engine-sequence.inc').write_text(factory+extract('static NTSTATUS g_QueueStatus;')+
     extract('BOOLEAN LiverpoolEntryFullTable(')+extract('static ULONG FullTableFollow(')+
     extract('static BOOLEAN Ps4ConsumeFactoryStart(')+extract('void Ps4CancelQueue(')+extract('void Ps4FinishQueue(')+extract('void Ps4ConfirmQueue(')+extract('void LiverpoolStageRun('))
 assert 'FullTableFollow(requested, arm)' not in extract('void LiverpoolStagePrepare(').split('g_PendingArm = arm;')[0]
@@ -268,8 +267,6 @@ sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c'
 sp.run([b/'model-tests.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-engine.exe'],cwd=b,check=True)
 sp.run([b/'test-engine.exe'],check=True)
-sp.run([clang,'-std=c11','-O2','-DPRO_QUEUE','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-pro-queue.exe'],cwd=b,check=True)
-sp.run([b/'test-pro-queue.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','../native/test-frame-copy.c','-o','test-frame-copy.exe'],cwd=b,check=True)
 sp.run([b/'test-frame-copy.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','../native/test-start.c','-o','test-start.exe'],cwd=b,check=True)

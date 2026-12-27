@@ -16,7 +16,8 @@ def generate(root,src,obj,pro):
         display=runpy.run_path(str(root/'native/display.py'))
         display['generate'](root,src,obj,obj/'initial.patch')
     changes=''
-    for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
+    stage=runpy.run_path(str(root/'native/stage.py'))
+    for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['state_kernel.c','liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name in ('liverpool.c','liverpool_hw.c') else original
@@ -380,7 +381,7 @@ BOOLEAN LiverpoolFrameCopy(''')
     store = (const PS4F_STORE*)(buf + PS4F_ACPI_HEADER_BYTES);''')
             code=replace(code,'    GuardLog("liverpool: ucode: ACPI PS4F unavailable (0x%08X), trying driver directory", (ULONG)status);','''    GuardLog("liverpool: ucode: missing or invalid PS4F (0x%08X)", (ULONG)status);
     return status;''')
-        if name not in ['liverpool_hw.c','display.c']:code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "ps4_model.h"')
+        if name not in ['liverpool_hw.c','display.c','state_kernel.c']:code=replace(code,'#include "bc250kmd.h"','#include "bc250kmd.h"\n#include "ps4_model.h"')
         if pro:
             if name=='liverpool_ucode.c':
                 code=replace(code,'!Ps4Liverpool(Hw->Device->PciId)','Hw->Device->PciId != 0x99241002u')
@@ -503,6 +504,7 @@ static void WddmCopyColorRow(''')
             code=replace(code,'        S->LiverpoolThermalLimits = 1;',"""        if (ReadTemperature) InterlockedExchange64(&Ps4Temp,S->TemperatureValid ?
             ((KeQueryInterruptTime()/10000u)<<16) | (ULONG)(S->TemperatureMc/100) : 0);
         S->LiverpoolThermalLimits = 1;""")
+        if not pro: code=stage['harden'](name,code)
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
     (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')
