@@ -78,7 +78,7 @@ partial class Dashboard {
         Caption(library,"CPU scheduling",185,210,280,26,10,white,true);
         AddSelector(library,priority,185,240,290);priority.Items.AddRange(new[]{"Use CPU tab","Below normal","Above normal"});priority.SelectedIndexChanged+=delegate{SaveIfSelected();};
         duration=Caption(library,"",502,201,428,34,9,muted);
-        reserve.SetBounds(503,239,425,30);reserve.Text="Leave CPU 0 free (overrides CPU tab)";library.Controls.Add(reserve);
+        reserve.SetBounds(503,239,425,30);reserve.Text="Leave CPU 0 free (overrides model affinity)";library.Controls.Add(reserve);
         reserve.CheckedChanged+=delegate{SaveIfSelected();};
         for(int n=0;n<6;n++){
             int x=22+n%3*310,y=316+n/3*67;
@@ -445,7 +445,7 @@ partial class Dashboard {
         }
         if(HasSoftwareReceipt(g.Exe))warning+="Local CPU OpenGL files were added to this folder. Use Check game to undo.\n";
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
-        string prompt=unmodified?"Start without saved arguments, profile or capture?":"Launch with this profile?";
+        string prompt=unmodified?"Start without saved arguments or profile? A visible HUD still measures presents.":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
         if(gpu){
             if(!Available || g.Exe!=info.FileName || stamp!=ProfileStamp(g) || modified!=File.GetLastWriteTimeUtc(g.Exe))
@@ -473,9 +473,8 @@ partial class Dashboard {
         }
         purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;LaunchState();
         notice.Text="Playing   /   "+Path.GetFileName(g.Exe);
-        if(plain)return;
-        ApplyCpuPolicy(current,g);
-        if(capture.Checked)StartTrace();
+        if(!plain)ApplyCpuPolicy(current,g);
+        SyncFrameCapture();
     }
     void FinishGame(){
         if(active==null)return;

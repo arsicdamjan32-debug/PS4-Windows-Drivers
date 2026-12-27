@@ -38,45 +38,30 @@ partial class Dashboard {
             desktopRate=String.Format(inv,"DWM displayed {0:0.0}/s    /    {1} dropped in {2:0.0}s    /    varies with activity",(shown-lastShown)/dt,drops-lastDropped,dt);
         lastShown=shown;lastDropped=drops;lastTime=now;
     }
-    NotifyIcon tray;Form hud;Label hudText;Chart hudChart;bool toolsStarted;
-    readonly CheckBox[] shown=new CheckBox[4];
+    NotifyIcon tray;PerformanceHud hud;bool toolsStarted;
     void StartTray(){
         toolsStarted=true;
         if(!RegisterHotKey(Handle,1,0x4006,0x4f))notice.Text="Ctrl+Shift+O unavailable. Use Performance to open the HUD.";
         if(!RegisterHotKey(Handle,2,0x4006,0x4c))notice.Text="Ctrl+Shift+L unavailable. Use Performance to record CSV.";
+        if(!RegisterHotKey(Handle,3,0x4006,0x4d))notice.Text="Ctrl+Shift+M unavailable. Use Performance to edit the HUD.";
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open Liverpool",null,delegate{ShowPanel();});
         var select=new ToolStripMenuItem("Global profile");menu.Items.Add(select);
         for(int i=0;i<PresetNames.Length;i++){int j=i;select.DropDownItems.Add(PresetNames[i],null,delegate{global.SelectedIndex=j;});}
         menu.Items.Add("Toggle HUD",null,delegate{ToggleHud();});
+        menu.Items.Add("HUD settings",null,delegate{EditHud();});
         menu.Items.Add("Reset launch settings",null,delegate{ShowPanel();SafeReset();});
         menu.Items.Add("Exit",null,delegate{Close();});
         tray=new NotifyIcon{Text="Liverpool • PS4 Graphics",Icon=Icon,ContextMenuStrip=menu,Visible=true};tray.DoubleClick+=delegate{ShowPanel();};
     }
     void ShowPanel(){Show();WindowState=FormWindowState.Normal;Activate();}
     protected override void WndProc(ref Message m){
-        if(m.Msg==0x312){try{if(m.WParam.ToInt32()==1)ToggleHud();else if(m.WParam.ToInt32()==2)ToggleLogging();}catch(Exception e){Error(e);}return;}
+        if(m.Msg==0x312){try{if(m.WParam.ToInt32()==1)ToggleHud();else if(m.WParam.ToInt32()==2)ToggleLogging();else if(m.WParam.ToInt32()==3)EditHud();}catch(Exception e){Error(e);}return;}
         base.WndProc(ref m);
-    }
-    void ToggleHud(){
-        if(hud!=null && !hud.IsDisposed){if(hud.Visible)hud.Hide();else hud.Show();return;}
-        hud=new Form{TopMost=true,ShowInTaskbar=false,FormBorderStyle=FormBorderStyle.None,StartPosition=FormStartPosition.Manual,BackColor=bg,Opacity=.91,ClientSize=new Size(258,157),Location=new Point(14,14)};
-        hudText=Caption(hud,"",12,3,238,82,10,white,true);
-        hudChart=new Chart{Ink=red,Bounds=new Rectangle(10,84,238,33),BackColor=panel};hud.Controls.Add(hudChart);
-        ActionButton(hud,"Metrics",9,121,108,delegate{hud.Width=hud.Width==258?425:258;}).Height=28;
-        ActionButton(hud,"Hide",126,121,122,delegate{hud.Hide();}).Height=28;
-        string[] labels={"Frame rate","GPU / CPU","Temperature","RAM"};
-        for(int i=0;i<4;i++){shown[i]=new CheckBox{Text=labels[i],Checked=true,Bounds=new Rectangle(270,5+i*27,146,25),ForeColor=white};hud.Controls.Add(shown[i]);}
-        ActionButton(hud,"Toggle CSV",267,121,143,ToggleLogging).Height=28;
-        hud.Show();PaintHud();
-    }
-    void PaintHud(){
-        hudText.Text=(shown[0].Checked?stats[4].Text+"    "+stats[5].Text+"\n":"")+(shown[1].Checked?(active==null?"GPU  "+stats[0].Text:"Game 3D  "+Percent(gameGpu))+"    CPU  "+stats[2].Text+"\n":"")+(shown[2].Checked?"APU  "+thermal.Text+"    ":"")+(shown[3].Checked?"RAM  "+stats[3].Text:"");
-        hudChart.Push(frames.Ms>0?(int)frames.Ms:-1);
     }
     void StopTools(){
         if(!toolsStarted)return;toolsStarted=false;
-        if(IsHandleCreated){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);}
+        if(IsHandleCreated){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);UnregisterHotKey(Handle,3);}
         if(tray!=null){tray.Visible=false;tray.ContextMenuStrip.Dispose();tray.Dispose();}
         if(hud!=null)hud.Dispose();if(cover.Image!=null)cover.Image.Dispose();
         StopTrace();try{StopLog();FinishGame();}catch(IOException){}

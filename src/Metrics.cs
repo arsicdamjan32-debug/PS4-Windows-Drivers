@@ -32,10 +32,20 @@ sealed class Chart:Control {
 internal sealed class FrameWindow {
     readonly double[] times=new double[2048],work=new double[2048];int count,index;
     internal double Fps,Low,VeryLow,Ms;
-    internal void Push(double ms){if(ms<=0 || ms>10000)return;times[index]=ms;index=(index+1)%2048;if(count<2048)count++;}
+    internal int Count {get{return count;}}
+    internal double Recent(int back){return back<0 || back>=count?0:times[(index+2047-back)%2048];}
+    internal void Push(double ms){if(!(ms>0 && ms<10000))return;times[index]=ms;index=(index+1)%2048;if(count<2048)count++;}
     internal void Reset(){count=index=0;Fps=Low=VeryLow=Ms=0;}
     double Rate(int n){if(n==0)return 0;double sum=0;for(int i=0;i<n;i++)sum+=work[count-1-i];return 1000*n/sum;}
-    internal void Compute(){Array.Copy(times,work,count);Array.Sort(work,0,count);Fps=Rate(count);Ms=Fps>0?1000/Fps:0;Low=Rate(count/100);VeryLow=Rate(count/1000);}
+    internal void Compute(){
+        // Respond to frame pacing changes within one second. The larger
+        // 2,048-interval window is retained only for meaningful tail lows.
+        int n=0;double total=0;
+        while(n<count && total<1000)total+=Recent(n++);
+        Ms=n>0?total/n:0;Fps=Ms>0?1000/Ms:0;
+        Array.Copy(times,work,count);Array.Sort(work,0,count);
+        Low=Rate(count/100);VeryLow=Rate(count/1000);
+    }
 }
 partial class Dashboard {
     [StructLayout(LayoutKind.Sequential,Pack=1)] internal struct Snapshot {
@@ -47,7 +57,13 @@ partial class Dashboard {
     [DllImport("LiverpoolGpu.dll")] static extern int ReadSnapshot(IntPtr m,out Snapshot s);
     [DllImport("LiverpoolGpu.dll")] static extern IntPtr TraceFrames(int pid,out uint error);
     [DllImport("LiverpoolGpu.dll")] static extern void EndFrames(IntPtr t);
-    [DllImport("LiverpoolGpu.dll")] static extern int ReadFrames(IntPtr t,[Out] long[] ticks,int capacity,out uint lost);
+    [DllImport("LiverpoolGpu.dll")] static extern int ReadFrameEvents(IntPtr t,[Out] long[] ticks,int capacity,out uint lost,out uint source);
+    [DllImport("LiverpoolGpu.dll")] static extern uint TryKernelPresents(IntPtr t);
+    long traceStarted;
+    uint traceError,frameSource,kernelError;
+    bool kernelTried;
+    bool HudActive {get{return hud!=null && !hud.IsDisposed && hud.Visible;}}
+    string SourceName {get{return frameSource==1?"DXGI":frameSource==2?"WDDM":"";}}
     [DllImport("LiverpoolGpu.dll")] static extern void ReadExtras(IntPtr m,out int gpu,out int mem,out int vram);
     int gpuClock=-1,memClock=-1,vram=-1;
     readonly Chart[] graphs=new Chart[9];readonly Label[] stats=new Label[9];
@@ -60,8 +76,9 @@ partial class Dashboard {
     }
     static readonly CultureInfo inv=CultureInfo.InvariantCulture;
     void BuildPerformance(){
-        var p=pages[3];string[] titles={"GPU 3D","APU TEMPERATURE","CPU","SYSTEM RAM","DXGI PRESENT RATE","MEAN FRAME TIME","GPU CLOCK","MEMORY CLOCK","DEDICATED VRAM"};
+        var p=pages[3];string[] titles={"GPU 3D","APU TEMPERATURE","CPU","SYSTEM RAM","GAME PRESENT RATE","MEAN FRAME TIME","GPU CLOCK","MEMORY CLOCK","DEDICATED VRAM"};
         Caption(p,"Performance",0,0,270,46,18,white,true);
+        ActionButton(p,"HUD settings   Ctrl+Shift+M",280,6,233,EditHud);
         ActionButton(p,"HUD   Ctrl+Shift+O",524,6,191,ToggleHud);
         logging=ActionButton(p,"Record CSV   Ctrl+Shift+L",726,6,234,ToggleLogging,true);
         for(int n=0;n<9;n++){
@@ -71,20 +88,68 @@ partial class Dashboard {
         }
         var bottom=Card(p,0,388,960,146);
         apiLabel=Caption(bottom,"",15,7,930,31,10,white,true);
-        capture.SetBounds(16,45,322,33);capture.Text="Capture DXGI frames for launched games";bottom.Controls.Add(capture);
-        capture.CheckedChanged+=delegate{if(!capture.Checked)StopTrace();else if(active!=null)StartTrace();};
-        traceStatus=Caption(bottom,"Launch a game to capture. Windows may restrict ETW access.",346,40,599,43,9,muted);
-        Caption(bottom,"60 samples per graph. Frame statistics use up to 2,048 intervals. 1% and 0.1% lows need 100 and 1,000 intervals.",16,87,921,45,9,muted);
+        capture.SetBounds(16,45,292,33);capture.Text="Keep capturing with HUD and CSV off";bottom.Controls.Add(capture);
+        capture.CheckedChanged+=delegate{SyncFrameCapture();};
+        traceStatus=Caption(bottom,"Open the HUD and launch a game through Liverpool to measure FPS.",317,38,628,48,9,white);
+        Caption(bottom,"The HUD measures game presents in windowed or borderless mode. Live FPS uses the latest second. 1% and 0.1% lows need 100 and 1,000 intervals. Use D3D11 overlay in Gaming > Graphics if Windows blocks tracing.",16,87,923,48,9,muted);
     }
     void ClearSamples(){
         live=new Snapshot();records=cursor=0;previous=0;frames.Reset();foreach(var c in graphs)c.Clear();foreach(var c in charts)c.Clear();
     }
-    void StartTrace(){
-        if(trace!=IntPtr.Zero || active==null)return;
-        previous=0;frames.Reset();uint error;trace=TraceFrames(active.Id,out error);
-        traceStatus.Text=trace!=IntPtr.Zero?"Waiting for DXGI presents…":"ETW unavailable (Windows error "+error+"). Hardware sampling continues.";
+    internal static bool WantsCapture(bool playing,bool clean,bool visible,bool keep,bool recording){
+        return playing && (visible || (!clean && (keep || recording)));
     }
-    void StopTrace(){if(trace!=IntPtr.Zero){EndFrames(trace);trace=IntPtr.Zero;}frames.Reset();previous=0;traceStatus.Text="Frame capture off";}
+    void SyncFrameCapture(){
+        // Opening the overlay opts into measuring only the tracked game. A
+        // Clean launch still requires an explicitly visible HUD for capture.
+        if(!WantsCapture(active!=null && !active.HasExited,plain,HudActive,capture.Checked,log!=null)){
+            StopTrace();return;
+        }
+        if(trace!=IntPtr.Zero)return;
+        previous=0;frames.Reset();frameSource=kernelError=0;kernelTried=false;
+        traceStarted=Stopwatch.GetTimestamp();trace=TraceFrames(active.Id,out traceError);
+        TraceLabel();
+    }
+    void StopTrace(){
+        if(trace!=IntPtr.Zero){EndFrames(trace);trace=IntPtr.Zero;}
+        frames.Reset();previous=traceStarted=0;frameSource=traceError=kernelError=0;kernelTried=false;
+        stats[4].Text=stats[5].Text="—";graphs[4].Clear();graphs[5].Clear();
+        TraceLabel();
+    }
+    string TraceHint(){
+        if(active==null)return "Launch a game through Liverpool.";
+        if(traceError==5)return "ETW access denied. Try D3D11 overlay.";
+        if(traceError!=0)return "ETW unavailable. Windows error "+traceError+".";
+        if(trace==IntPtr.Zero)return plain?"Open the HUD for clean launches.":"Open the HUD or start CSV for FPS.";
+        if(frames.Count>0)return "";
+        if(Stopwatch.GetTimestamp()-traceStarted<6*Stopwatch.Frequency)return "Waiting for game presents…";
+        if(kernelError!=0)return "No DXGI frames. WDDM error "+kernelError+".";
+        return "No presents. Launch the game EXE directly.";
+    }
+    void TraceLabel(){
+        string hint=TraceHint();
+        traceStatus.Text=hint.Length!=0?hint:SourceName+"   /   1% low   "+Rate(frames.Low," FPS")+"       0.1% low   "+Rate(frames.VeryLow," FPS");
+    }
+    void ReadTiming(int load,int temp,int cpu){
+        uint dropped,source;
+        int n=ReadFrameEvents(trace,times,times.Length,out dropped,out source);
+        long now=Stopwatch.GetTimestamp();
+        if(dropped>0 || source!=frameSource){frames.Reset();previous=0;frameSource=source;}
+        // Many GL/Vulkan titles skip DXGI. Listen for successful presents
+        // from this PID only after the DXGI provider had time to flush.
+        if(!kernelTried && source==0 && now-traceStarted>=3*Stopwatch.Frequency){
+            kernelTried=true;kernelError=TryKernelPresents(trace);
+        }
+        for(int i=0;i<n;i++){
+            double ms=(times[i]-previous)*1000.0/Stopwatch.Frequency;
+            if(previous!=0 && ms>0 && ms<3000){frames.Push(ms);if(log!=null)WriteSample(times[i],ms,load,temp,cpu);}
+            else frames.Reset();
+            previous=times[i];
+        }
+        if(previous>0 && now-previous>=3*Stopwatch.Frequency){frames.Reset();previous=0;}
+        else if(n>0)frames.Compute();
+        TraceLabel();
+    }
     void Tick(){
         try{
             if(active!=null && active.HasExited)FinishGame();
@@ -107,28 +172,18 @@ partial class Dashboard {
         if(gameGpu>=0){gamePeak=Math.Max(gamePeak,gameGpu);gameSamples++;}
         bool display=dev.Id=="9924" && !dev.Pro3D;
         string temperature=temp<0?"—":(temp/10.0).ToString("0.0")+" °C";
-        thermal.Text=temperature;
+        thermal.Text=temperature;UpdateCooling(temp);
         UpdateGraph(0,load,Percent(load));UpdateGraph(1,temp<0?-1:temp/10,temperature);UpdateGraph(2,cpu,Percent(cpu));UpdateGraph(3,ram,Percent(ram));
         values[0].Text=display?(dev.StartFrames==""?"—":dev.StartFrames):stats[0].Text;
         values[1].Text=display?(dev.StartVolume==""?"—":dev.StartVolume):temperature;
         values[2].Text=stats[2].Text;charts[0].Push(load);charts[1].Push(temp<0?-1:temp/10);charts[2].Push(cpu);
-        if(trace!=IntPtr.Zero){
-            uint dropped;int n=ReadFrames(trace,times,times.Length,out dropped);
-            if(dropped>0){frames.Reset();previous=0;traceStatus.Text="Capture overrun. Rebuilding frame window.";}
-            for(int i=0;i<n;i++){
-                double ms=(times[i]-previous)*1000.0/Stopwatch.Frequency;
-                if(previous!=0 && ms>0 && ms<10000){frames.Push(ms);if(log!=null)WriteSample(times[i],ms,load,temp,cpu);}
-                else frames.Reset();previous=times[i];
-            }
-            if(n>0)frames.Compute();else if(previous>0 && Stopwatch.GetTimestamp()-previous>3*Stopwatch.Frequency){frames.Reset();previous=0;}
-            traceStatus.Text="1% low   "+Rate(frames.Low," FPS")+"       0.1% low   "+Rate(frames.VeryLow," FPS");
-        }
+        if(trace!=IntPtr.Zero)ReadTiming(load,temp,cpu);else TraceLabel();
         UpdateGraph(4,frames.Fps>0?(int)Math.Min(9999,frames.Fps):-1,Rate(frames.Fps," FPS"));
         UpdateGraph(5,frames.Ms>0?(int)frames.Ms:-1,Rate(frames.Ms," ms"));
         UpdateGraph(6,gpuClock,gpuClock<0?"\u2014":gpuClock+" MHz");UpdateGraph(7,memClock,memClock<0?"\u2014":memClock+" MHz");
         UpdateGraph(8,vram,(vram<0?"\u2014":vram.ToString())+((live.Caps&32)!=0?" / "+(live.Vram>>20):"")+" MiB");
         apiLabel.Text=(active==null?"":"Game 3D   "+Percent(gameGpu)+"    /    ")+LiveText();if(page==5)health.Text=HealthText();
-        if(hud!=null && hud.Visible)PaintHud();
+        if(HudActive)PaintHud();
         if(log!=null){WriteSample(Stopwatch.GetTimestamp(),0,load,temp,cpu);log.Flush();}
         RememberSample(load,temp,cpu);
     }
@@ -137,14 +192,17 @@ partial class Dashboard {
         return ((live.Caps&4)!=0?"WDDM":"Display only")+"     /     "+live.Presents+" adapter presents     /     "+((live.Caps&32)!=0?(live.Vram>>20)+" MiB VRAM":"VRAM unknown")+"     /     "+(live.Interrupt==2?"MSI":live.Interrupt==1?"Line IRQ":"IRQ unknown")+"     /     "+(live.Power>0?"D"+(live.Power-1):"Power unknown");
     }
     void WriteSample(long time,double ms,int gpu,int temp,int cpu){
-        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu));
+        log.WriteLine(String.Format(inv,"{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12}",time,Stopwatch.Frequency,ms==0?"":ms.ToString("F4",inv),gpu,temp,cpu,ram,live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu,ms==0?"":SourceName));
     }
-    void StopLog(){if(log==null)return;var output=log;log=null;logging.Text="Record CSV   Ctrl+Shift+L";output.Dispose();}
+    void StopLog(){if(log==null)return;var output=log;log=null;logging.Text="Record CSV   Ctrl+Shift+L";
+        if(!HudActive && !capture.Checked)StopTrace();
+        if(HudActive)PaintHud();output.Dispose();}
     void ToggleLogging(){
         if(log!=null){StopLog();notice.Text="CSV recording stopped.";return;}
         var dir=Path.Combine(Path.GetDirectoryName(db),"Metrics");Directory.CreateDirectory(dir);
         string path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".csv");
-        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct");
+        log=new StreamWriter(path,false,Encoding.ASCII);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source");
+        SyncFrameCapture();if(HudActive)PaintHud();
         notice.Text="Recording   /   "+path;logging.Text="Stop CSV   Ctrl+Shift+L";
     }
 }

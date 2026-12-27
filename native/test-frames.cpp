@@ -21,6 +21,26 @@ int main(){
     LONG64 ticks[2048];unsigned lost;
     assert(ReadFrames(&sample,ticks,2048,&lost)==2048 && lost==2 && ticks[0]==2 && ticks[2047]==2049);
     puts("PASS ETW frame ring overrun and DXGI_PRESENT_TEST filter");
+    FrameTrace fallback;
+    fallback.pid=sample.pid;r.UserContext=&fallback;
+    auto& h=r.EventHeader;h.ProviderId=fallback.KernelProvider();h.EventDescriptor.Id=184;h.EventDescriptor.Version=1;
+    UINT present[11]={};r.UserData=present;r.UserDataLength=sizeof(present);
+    present[5]=4;present[6]=1;FrameTrace::Record(&r);assert(!fallback.write);
+    present[6]=0;present[5]=0x00200004;FrameTrace::Record(&r);assert(!fallback.write);
+    present[5]=4;--r.UserDataLength;FrameTrace::Record(&r);assert(!fallback.write);
+    ++r.UserDataLength;++h.ProcessId;FrameTrace::Record(&r);assert(!fallback.write);--h.ProcessId;
+    ++h.EventDescriptor.Version;FrameTrace::Record(&r);assert(!fallback.write);--h.EventDescriptor.Version;
+    h.TimeStamp.QuadPart=60;FrameTrace::Record(&r);
+    h.Flags=EVENT_HEADER_FLAG_32_BIT_HEADER;r.UserDataLength=32;present[4]=1;present[5]=0;
+    h.TimeStamp.QuadPart=70;FrameTrace::Record(&r);
+    unsigned source=0;
+    assert(ReadFrameEvents(&fallback,ticks,2048,&lost,&source)==2 && !lost && source==2 && ticks[0]==60 && ticks[1]==70);
+    // Late DXGI events supersede any queued kernel measurements exactly once.
+    h.TimeStamp.QuadPart=80;FrameTrace::Record(&r);
+    h.EventDescriptor.Id=42;h.ProviderId=fallback.Provider();h.TimeStamp.QuadPart=90;FrameTrace::Record(&r);
+    h.EventDescriptor.Id=184;h.ProviderId=fallback.KernelProvider();h.TimeStamp.QuadPart=91;FrameTrace::Record(&r);
+    assert(ReadFrameEvents(&fallback,ticks,2048,&lost,&source)==1 && !lost && source==1 && ticks[0]==90);
+    puts("PASS filtered DxgKrnl v1 presents for both pointer widths and no double-counting after DXGI takes over");
     ULONG error;auto t=TraceFrames(sample.pid,&error);
     if(!t){printf("SKIP live session (error %lu)\n",error);return 0;}
     HWND w=CreateWindowExW(0,L"STATIC",L"Liverpool test",WS_POPUP,-10000,-10000,64,64,nullptr,nullptr,nullptr,nullptr);
