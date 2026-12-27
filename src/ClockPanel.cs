@@ -88,6 +88,8 @@ partial class Dashboard {
         var save=ActionButton(dialog,"Use next launch",631,506,199,delegate{dialog.Tag=selected;dialog.DialogResult=DialogResult.OK;},true);
         dialog.CancelButton=ActionButton(dialog,"Cancel",485,506,134,delegate{dialog.Close();});
         var restore=ActionButton(dialog,"Restore Windows plan",22,506,230,delegate{ResetClockChoice();PowerCleanup(true);dialog.Close();});
+        var saved=ActionButton(dialog,"Saved targets",261,506,202,ViewFirmware);
+        saved.Enabled=firmwareProfile!=null;
         bool pendingRecovery=!preview && (powerSession!=null || File.Exists(PowerFile));
         restore.Enabled=pendingRecovery;
         consent.Enabled=!pendingRecovery && readable && active==null && !installing && !probing;

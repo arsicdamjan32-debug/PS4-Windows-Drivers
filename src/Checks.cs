@@ -473,7 +473,7 @@ internal static class Checks {
             for(int n=1;n<pages.Length;n++){
                 form.SelectPage(n);Capture(form,bmp,output+"."+n+".png");check(Has(form,pages[n]),"Dashboard "+pages[n]);
                 if(n==2)form.CheckProfileControls(check,delegate{Capture(form,bmp,output+".advanced.png");});
-                if(n==4){check(Has(form,"How to test the fan",true),"Firmware fan test guide");form.CheckCooling(check);}
+                if(n==4){check(Has(form,"How to test the fan",true),"Firmware fan test guide");form.CheckCooling(check,delegate{Capture(form,bmp,output+".firmware.png");});}
             }
             CheckSetupDialog(form.RenderEditor(advanced),output+".game-options.png","Inherit all",check);
             form.CheckNavigation(check);Capture(form,bmp,output+".8.png");
