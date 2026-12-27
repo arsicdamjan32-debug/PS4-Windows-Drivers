@@ -2,6 +2,21 @@
 
 This is a development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. The HAL, firmware and render paths need hardware validation before distribution as production software.
 
+## v0.8.3 driver and launcher changes
+
+| Severity | Driver | File or symbol | Root cause | Expected gain |
+|---|---|---|---|---|
+| High | Pro WDDM | native/render.py, Ps4ConfirmQueue | A valid display probe could arm the next boot before desktop confirmation. Hold the token in memory and recheck the request and guard at confirmation. | A canceled or unconfirmed preflight cannot authorize a new full-table boot. |
+| High | Launcher | src/Startup.cs, Setup.cs | Saved stage and live acceleration were easy to confuse. Match current engine, receipt, guard, startup and live state. | Avoid repeated requests and blind restarts. |
+| High | GPU tests | src/OpenGL.cs, Vulkan.cpp, DxProbe.h, Library.cs | A working software renderer or another adapter could mask the missing PS4 route. Check PS4 identity and API-specific work in separate processes. | Fail before a profiled game launch when its required hardware test fails. |
+| Medium | All displays | native/ps4_pixels.h and family.py | Odd-pixel starts lost aligned stores. Packed scans issued separate row copies. | Less per-row overhead without changing padding or cache policy. Console throughput remains unmeasured. |
+
+The Pro 1.1.0.6 engine record uses step 9 with STATUS_PENDING until desktop confirmation. Step 9 with STATUS_SUCCESS represents a queue result. The complete restart decision still requires matching records. No new IOCTL, register access, thermal limit or firmware command was added. INF driver versions and the payload manifest changed. The stage script checks the new package versions. The panel also understands the previous Pro 1.1.0.5 and Liverpool 1.0.10.0 startup records. The reminder is a local user file, grants no privileges and expires after 48 hours. The existing v1 telemetry ABI and registry layout remain intact. The CSV appends game_gpu_pct. Pro desktop composition remains on the CPU by default.
+
+Run the model, engine, stage, signing-plan, WDK and isolated loader checks in native/SOURCES.md. Run both extracted panels with --self-test and a writable absolute log path on a development PC. The test rejects the development GPU in PS4 mode. The Compact edition takes --self-test alone. These checks do not install a driver.
+
+TODO(HW-VERIFY) Collect the 42EDK II POST surface, translated BAR and interrupt resources, active CRTC timing and KD trace at each of the two Pro starts. Compare the first step 9 result with desktop confirmation, then check that a Stage 0 cancellation survives restart. On a successful boot verify matching D0 state and PS4 adapter identity, run each API readback and compare per-game engine samples against an ETW capture. Test resume, loss of HDMI and Safe Mode recovery on each model. No physical console or game result is claimed.
+
 ## v0.8.2 Pro startup and game testing
 
 The panel and the stage script use the same lock and verify the saved values. The driver key now contains optional Ps4GpuRequestTime and Ps4GpuResetTime (UTC FILETIME, QWORD) and Ps4GpuRequestArm (DWORD). These are evidence for the panel. Only the kernel may queue full WDDM. The driver reads the active generation's UnconfirmedStarts through the prepared handle at DriverEntry. Full entry requires a valid zero count, a valid arm and no partial or complete attempt record. The first display-only boot rechecks the request and a durable count of one after probing the inherited surface. It publishes and reads back the arm only when the existing BAR, interrupt, POST and timing checks pass. No new hardware access or IOCTL is required.
@@ -40,12 +55,12 @@ The source repository is the Liverpool Git checkout. The reference distribution 
 
 | Shipping project or input | Files and role |
 |---|---|
-| Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.10.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
-| Pro 9924 | Gladius/9924/ps4dod.inf, ps4dod.sys 1.0.0.8. native/display.py, gladius.patch, gladius_probe.h, gladius_packets.h and gladius_sdma.h. |
-| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.5. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
+| Fat 9920/9922 and Slim 9923 | ps4gpu/ps4gpu.inf, ps4gpu.sys 1.0.11.0, display-only start and guarded WDDM. ps4gpu/ps4-liverpool.patch plus native/telemetry.patch, adl.patch and family.patch. |
+| Pro 9924 | Gladius/9924/ps4dod.inf, ps4dod.sys 1.0.0.9. native/display.py, gladius.patch, gladius_probe.h, gladius_packets.h and gladius_sdma.h. |
+| Optional Pro 9924 render | Gladius/9924/Render/ps4gpu.inf, ps4gpu.sys 1.1.0.6. family.patch followed by gladius3d.patch. gladius-radv.patch for Mesa. gladius-gl.patch for x64 WGL and the D3D window bridge. |
 | Build and release | Liverpool.proj, Build.cmd, CMakeLists.txt, native/build.py, family.py, display.py, render.py, catalog.py, adl.cmd, radv.cmd, gl.cmd, kit.py, pro-kit.py, verify.ps1. The upstream list compiles 168 kernel translation units plus CRT per target. The display-only legacy and experimental build modes are outside these kits. |
 | Shared code | native/ps4_pixels.h, ps4_model.h, ps4_start.h, ps4gpu_ioctl.h and ps4_metrics.h. Firmware admission, start records, adapter counters and read contract. No new request queues or pool allocations in the kernel. |
-| User software | src/Panel.cs and Shell.cs for UI, Library.cs, Cache.cs, Metrics.cs, Tools.cs, Driver.cs and ConsoleDevice.cs. OpenGL.cs, Display.h, Gpu.cpp and Frames.h for DXGI, PDH, ETW and D3D11. Compact.cpp for the independent Win32 edition. Install.cs, Sign.ps1 and ps4gpu/set-stage.cmd and .ps1 handle privileged installation and stage changes. |
+| User software | src/Panel.cs and Shell.cs for UI, Library.cs, Cpu.cs, Setup.cs, Startup.cs, Cache.cs, Metrics.cs, Tools.cs, Driver.cs and ConsoleDevice.cs. OpenGL.cs, Display.h, Gpu.cpp and Frames.h for DXGI, PDH, ETW and D3D11. Compact.cpp for the independent Win32 edition. Install.cs, Sign.ps1 and ps4gpu/set-stage.cmd and .ps1 handle privileged installation and stage changes. |
 | Tests | src/Checks.cs, native/test.cmd, test-models.py, test-engine.c, test-gladius.c, test-start.c, test-query.c, test-frames.cpp, test-render.py, test-radv.py, test-radv.c, test-stage-plan.ps1 and test-signing-plan.ps1. |
 | External devices | The sibling 42EDK II distribution has ps4gbe, ps4sdio, ps4wdi, ps4wlan, ps4gpu and ps4hda INFs, install scripts, SDIO checks and Windows setup helpers. These are separate packages. No bus, StorPort, SATA, NVMe, USB miniport, PEP, WDF project, ASL or ACPI override is tracked in Liverpool. No NCQ, sector reporting, IOMMU or firmware edits here. |
 

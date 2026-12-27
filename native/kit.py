@@ -53,7 +53,7 @@ files['README.md']=root/'ACCELERATION.md'
 files['ACCELERATION.md']=root/'ACCELERATION.md'
 files['PS4-PRO.md']=root/'PS4-PRO.md'
 files['THIRD-PARTY.md']=root.parent/'PS4-Windows-Drivers/THIRD-PARTY.md'
-path=root/'Liverpool-v0.8.2-test.1.zip'
+path=root/'Liverpool-v0.8.3-test.1.zip'
 manifest={}
 with ZipFile(path.with_suffix('.tmp'),'w',ZIP_DEFLATED,compresslevel=3) as z:
     for key,file in sorted(files.items()):
