@@ -1,27 +1,26 @@
 # PS4 Windows Drivers
 
-**Liverpool v0.8.3 development build for PS4 Fat, Slim and Pro**
+**Liverpool v0.8.3 prerelease for PS4 Fat, Slim and Pro**
 
 Liverpool is an experimental Windows graphics driver and control panel for PlayStation 4 consoles running [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects the console model and offers the matching driver, game profiles, graphics tests and diagnostic reports.
 
-The 0.8.3 source tree updates the display paths on all models and changes how the Pro queues Stage 8. **Requested 8** in older panels means Windows saved a choice. To check an existing Pro 1.1.0.5 installation, open the 0.8.3 panel and follow [Startup details](PS4-PRO.md#checking-an-existing-installation). Do not repeat a pending Stage 8 request.
+This release updates the display drivers on all models and adds guided GPU setup on eligible Pro consoles. The new panel distinguishes a saved Stage 8 request from a confirmed queue and a live GPU. Hardware acceleration and game compatibility still need console testing.
 
-## Previous Windows x64 downloads for v0.8.2
-
-These links point to the older binaries. The version table and guides below describe the 0.8.3 source tree.
+## Download v0.8.3 for Windows x64
 
 Choose one complete driver ZIP. Each includes the launcher and a setup guide.
 
 | Console | Download | Release notes and checksums |
 | --- | --- | --- |
-| PS4 Pro (CUH-7xxx) | [Pro-only ZIP, 33.1 MB](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.2-pro.1/Liverpool-PS4-Pro-ONLY-v0.8.2-pro.1.zip) | [v0.8.2-pro.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.2-pro.1) |
-| PS4 Fat, Slim or Pro | [All-model ZIP, 101.4 MB](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.2-test.1/Liverpool-v0.8.2-test.1.zip) | [v0.8.2-test.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.2-test.1) |
+| PS4 Pro (CUH-7xxx) | [Pro-only ZIP, 33.1 MB](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.3-pro.1/Liverpool-PS4-Pro-ONLY-v0.8.3-pro.1.zip) | [v0.8.3-pro.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.3-pro.1) |
+| PS4 Fat, Slim or Pro | [All-model ZIP, 101.4 MB](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.3-test.1/Liverpool-v0.8.3-test.1.zip) | [v0.8.3-test.1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.3-test.1) |
 
-**Pro users with ps4gpu 1.1.0.4 and Requested 8** should read the [Pro upgrade guide](PS4-PRO.md#checking-an-existing-installation). For a driver update, choose **Stage 0**, restart and confirm a stable desktop before choosing **Update driver**. A saved Stage 8 request alone does not indicate hardware acceleration. Never repeat an outstanding request or clear a crash guard manually.
+**Already seeing Requested 8 on Pro?** The previous panel shows your saved choice. Extract the new kit and open **Panel/Liverpool.exe** to check **Graphics Tests > Startup details**. You can check ps4gpu 1.1.0.5 without reinstalling. Do not repeat an outstanding request. Follow the [Pro startup and recovery guide](PS4-PRO.md#checking-an-existing-installation). Return to **Stage 0**, restart and confirm a stable desktop before updating an existing WDDM driver.
 
 See the [all-model guide](ACCELERATION.md), [build instructions](native/SOURCES.md) and [driver audit](ENGINEERING.md).
 
-Both kits include a CPU OpenGL test. The optional [standalone software OpenGL x64 ZIP](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.2-test.1/Liverpool-Software-OpenGL-x64-v0.8.2.zip) provides the same test separately. Extract it to its own folder and follow README.txt. GitHub's automatic source archives omit the compiled drivers.
+Both kits include a CPU OpenGL test. The optional [standalone software OpenGL x64 ZIP](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.8.3-test.1/Liverpool-Software-OpenGL-x64-v0.8.3.zip) provides the same test separately. Extract it to its own folder and follow README.txt. GitHub's automatic source archives omit the compiled drivers.
+
 > [!WARNING]
 > No physical PS4 has been tested with this build. A display driver failure can leave Windows without video. Back up your system first and make sure you can reach Safe Mode.
 
@@ -54,7 +53,7 @@ The Pro display driver remains the default. The optional 3D package targets 64-b
 ## Getting started
 
 1. Start with a working 42EDK II installation of Windows x64 build 19041 or newer. The driver requires Test Mode. Read the [installation and recovery guide](ACCELERATION.md) before making changes.
-2. Extract one complete kit to a clean directory. For 0.8.3, [build the matching kit](native/SOURCES.md) before installing.
+2. Extract one complete kit to a new directory. Keep the included folders together.
 3. Open **Panel\Liverpool.exe**. Confirm your model and choose **System > Driver health > Save report** before installing. The panel requests administrator approval before installation. It uses a local test certificate, which can remain trusted after removal.
 4. Start in display mode. On Pro, verify a stable desktop for two minutes and save a report before following the [optional Pro 3D test](ACCELERATION.md#optional-pro-3d-test) or [2D test](ACCELERATION.md#optional-pro-2d-test). On Fat or Slim, verify a stable desktop and valid firmware before trying **Stage 8**. Follow the restart instructions in the guide and run **Draw test** to check the rendering path.
 
@@ -66,6 +65,6 @@ Development tests cover desktop OpenGL, Vulkan transfer, D3D11 and software rend
 
 - [Panel and installer](src) contain the Windows application, hardware detection, and Direct3D test.
 - [Kernel changes and tests](native) contain build scripts and patches on top of [NarYuki's PS4-EDK2](https://github.com/NarYuki/PS4-EDK2) and [D-Ogi's amdgpu-wddm](https://github.com/D-Ogi/amdgpu-wddm).
-- [Graphics library revisions](ps4gpu/licenses/SOURCES.txt) identify the original Fat and Slim Mesa, DXVK and vkd3d-proton components. The [multi-model release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.2-test.1) includes the corresponding vkd3d-proton source archive.
+- [Graphics library revisions](ps4gpu/licenses/SOURCES.txt) identify the original Fat and Slim Mesa, DXVK and vkd3d-proton components. The [multi-model release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.8.3-test.1) includes the corresponding vkd3d-proton source archive.
 
 The modified driver follows the [PolyForm Noncommercial 1.0.0 license](ps4gpu/LICENSE.md). See the [required notices](ps4gpu/NOTICE), [third-party credits](THIRD-PARTY.md) and [component licenses](ps4gpu/licenses). This is an unofficial community build.
