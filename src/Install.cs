@@ -21,7 +21,7 @@ internal static class Install {
             var part=line.Trim().Split(' ');if(part[0]!=d.Payload)continue;
             string file=Path.Combine(dir,part[1]);
             if(dest!=null){string copy=Path.Combine(dest,part[1]);File.Copy(file,copy,false);file=copy;}
-            if(!Gpu.Digest(file).Equals(part[2],StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Wrong or changed package file: "+part[1]+". Extract the complete driver ZIP again.");
+            if(!Gpu.Digest(file).Equals(part[2],StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Wrong or changed package file: "+part[1]+". Run Liverpool Setup again or extract a fresh copy of the complete ZIP.");
             if(part[1]==d.Target+".sys")sys=true;
             if(part[1]==d.Target+".inf")inf=true;
         }
@@ -31,8 +31,13 @@ internal static class Install {
         if(d.Reason!="")throw new InvalidOperationException(d.Reason);
         if(!d.Edk || d.Id!=id)throw new InvalidOperationException("The detected adapter changed. Refresh and try again.");
     }
-    static void Sign(string dir,string service,bool pro3D){
+    internal static string SigningHost(){
         string path=Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
+        if(!File.Exists(path))throw new InvalidOperationException("Driver setup needs Windows PowerShell 5.1. Restore it with the Windows signing and catalog components, then try again.");
+        return path;
+    }
+    static void Sign(string dir,string service,bool pro3D){
+        string path=SigningHost();
         var start=new ProcessStartInfo(path,"-NoProfile -NonInteractive -Command \"& ([scriptblock]::Create([Console]::In.ReadToEnd()))\""){
             UseShellExecute=false,WorkingDirectory=dir,RedirectStandardInput=true,RedirectStandardError=true,CreateNoWindow=true};
         start.EnvironmentVariables["LIVERPOOL_SERVICE"]=service;

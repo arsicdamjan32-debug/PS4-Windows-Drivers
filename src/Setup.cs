@@ -68,9 +68,11 @@ partial class Dashboard {
             MaximizeBox=false,MinimizeBox=false,AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.CenterParent,ClientSize=new Size(710,464)};
         Caption(f,"GPU setup",20,8,210,44,16,white,true);
         Caption(f,dev.Name,236,10,454,42,11,muted);
-        bool render=dev.Wddm && dev.Bound && dev.Current;
+        // A healthy Pro display-only driver counts as a working display. Its
+        // separate Stage 8 and hardware rows stay incomplete until WDDM starts.
+        bool display=dev.Bound && dev.Healthy && dev.Current;
         bool liveGpu=HardwareReady(dev,live);
-        bool[] done={dev.Edk && dev.Firmware && dev.TestMode && dev.SupportedOS,render,liveGpu || dev.SecondRestartReady,liveGpu};
+        bool[] done={dev.Edk && dev.Firmware && dev.TestMode && dev.SupportedOS,display,liveGpu || dev.SecondRestartReady,liveGpu};
         string[] names={"Firmware & Windows","Display driver","Stage 8","Hardware rendering"};
         string[] summary={dev.StoreStatus+"   /   Test Mode "+(dev.TestMode?"on":"unconfirmed"),dev.PnpStatus,
             liveGpu?"Active":dev.Wddm && dev.Bound?dev.SavedStage:dev.InstallNeedsRestart?"Restart once to start setup":"Requires ps4gpu",

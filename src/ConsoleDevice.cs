@@ -26,7 +26,9 @@ internal partial class Device {
         Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version==RenderVersion;}}
     public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7" || Version==ProVersion);}}
     public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
-    public bool Offer3D {get{return Id=="9924" && Bound && Healthy && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && Version==DisplayVersion;}}
+    // The active display service stays ps4dod even when setup now offers ps4gpu.
+    internal bool ProDisplayService {get{return Id=="9924" && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase);}}
+    public bool Offer3D {get{return ProDisplayService && Bound && Healthy && Version==DisplayVersion;}}
     bool InstallReady {get{return !Excluded && Edk && TestMode && SupportedOS && Firmware && !PendingCopy &&
         !String.IsNullOrEmpty(Hardware) && HardwareId(Id,new[]{Hardware})==Hardware;}}
     public bool CanInstall3D {get{return Offer3D && InstallReady;}}
@@ -335,7 +337,7 @@ internal partial class Device {
                     }
                     if(drv!=null && d.Id=="9924" && !d.Pro3D)
                         d.PendingCopy=Object.Equals(drv.GetValue("GladiusCopyOnce"),CopyOnce);
-                    if(drv!=null && d.Id=="9924" && !d.Pro3D && d.Service.Equals(d.Target,StringComparison.OrdinalIgnoreCase)){
+                    if(drv!=null && d.ProDisplayService){
                         var probe=drv.GetValue("GladiusLastProbe") as byte[];
                         d.ProReport=ReadProReport(probe);d.CopyReady=ValidProbe(probe);d.DriverKey=key;
                         d.CopyReport=ReadCopy(drv.GetValue("GladiusLastCopy") as byte[]);
