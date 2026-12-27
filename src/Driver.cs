@@ -90,11 +90,25 @@ public class Game {
             info.EnvironmentVariables.Remove(key);
         if(hardware){info.EnvironmentVariables["GALLIUM_DRIVER"]="radeonsi";info.EnvironmentVariables["PS4_GL_REQUIRE_GPU"]="1";}
     }
+    // A partial write from an older launcher must not lock users out of GPU setup.
+    // Preserve the original bytes. Never replace an existing backup, and let
+    // permission and I/O failures propagate instead of assuming invalid data.
+    internal static List<Game> LoadForStartup(string path,out string backup){
+        backup="";
+        try{return Load(path);}
+        catch(Exception ex){
+            if(!(ex is InvalidDataException || ex is ArgumentException || ex is InvalidOperationException ||
+                 ex is FormatException || ex is OverflowException || ex is System.Runtime.Serialization.SerializationException))throw;
+            backup=path+".invalid-"+Guid.NewGuid().ToString("N");
+            File.Move(path,backup);
+            return new List<Game>();
+        }
+    }
     public static List<Game> Load(string path){
         if(!File.Exists(path)) return new List<Game>();
         var games=new JavaScriptSerializer().Deserialize<List<Game>>(File.ReadAllText(path));
         if(games==null) throw new InvalidDataException("Unable to read game list.");
-        foreach(Game g in games)g.Validate();
+        foreach(Game g in games){if(g==null)throw new InvalidDataException("Missing game entry.");g.Validate();}
         return games;
     }
     public static void Save(string path,List<Game> games){

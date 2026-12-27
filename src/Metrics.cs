@@ -223,7 +223,7 @@ partial class Dashboard {
     void Tick(){
         try{
             if(active!=null && active.HasExited)FinishGame();
-            if(WindowState==FormWindowState.Minimized && log==null && !Capturing && (hud==null || !hud.Visible))return;
+            if((!Visible || WindowState==FormWindowState.Minimized) && log==null && !Capturing && !HudActive)return;
             CheckStartup();
             Poll();
         }catch(Exception e){StopLog();notice.Text=e.Message;}

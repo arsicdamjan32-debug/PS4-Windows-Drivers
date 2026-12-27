@@ -64,7 +64,8 @@ partial class Dashboard:Form {
         // fail on a stripped image. Self-tests never touch real power policy.
         if(!preview && File.Exists(PowerFile))try{powerStatus=GamePower.Recover(plans,PowerFile);}
         catch(Exception e){powerStatus="Check Power Options. Temporary plan recovery failed. "+e.Message;}
-        entries=preview?new List<Game>():Game.Load(db);
+        string recoveredFile="";
+        entries=preview?new List<Game>():Game.LoadForStartup(db,out recoveredFile);
         BuildShell();
         foreach(var g in entries)games.Items.Add(g);
         if(entries.Count>0) games.SelectedIndex=0;else LoadGame();
@@ -74,6 +75,7 @@ partial class Dashboard:Form {
             RefreshDevice();timer.Tick+=delegate{Tick();};timer.Start();StartTray();
             if(recover)notice.Text="Previous launch interrupted. Restored driver defaults. Profile backup retained.";
             if(powerStatus.Length>0)notice.Text=powerStatus;
+            if(recoveredFile!="")notice.Text="Could not read previous profiles. Saved the original as "+Path.GetFileName(recoveredFile)+" in %LOCALAPPDATA%"+(char)92+"Liverpool.";
         }
     }
     void RefreshDevice(){
@@ -124,11 +126,13 @@ partial class Dashboard:Form {
             else if(exit==0 && !enable)result.Text="Pending SDMA test cancelled.";
         }catch(Exception e){Error(e);}finally{copyTest.Enabled=dev.CanCopy || dev.PendingCopy;}
     }
-    async void InstallDriver(){
+    void InstallDriver(){
         if(installing || probing || drawing || active!=null){notice.Text="Close the game or finish the test first.";return;}
         installing=true;LaunchState();install.Enabled=false;install.Text="Checking…";
         try{
             var d=Device.Scan();Install.RequireMatch(d,dev.Id);
+            if(!String.Equals(d.Instance,dev.Instance,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The display device changed. Refresh before installing.");
             bool guided=false;
             if(!d.RecoveryUpgrade && (d.CanInstallFresh3D || (d.Firmware && (d.Liverpool || d.Select3D)))){
                 var choice=ChooseInstall(d);
@@ -136,40 +140,11 @@ partial class Dashboard:Form {
                 guided=choice==DialogResult.Yes;
             }
             bool fresh=guided && d.CanInstallFresh3D;
-            bool request=guided && (fresh || d.CanInstall3D);
             Install.SelectPayload(d,dev.Id,fresh);
-            await Task.Run(()=>Install.Verify(d));
-            install.Text="Installing…";
-            int exit=await Task.Run(()=>{
-                using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,(request?(fresh?"--install-render-8 ":"--install-8 "):"--install ")+d.Id){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
-                    p.WaitForExit();return p.ExitCode;
-                }
-            });
-            installing=false;RefreshDevice();
-            if(exit==0 || exit==3 || exit==Install.InstalledRequest){
-                startupTicks=0;setupPrompted=true;
-                if(File.Exists(SetupFile))File.Delete(SetupFile);
-                if(exit==Install.InstalledRequest){
-                    result.Text=dev.InstallNeedsRestart?"Stage 8 saved with the driver. Restart Windows once, wait two minutes and reopen Liverpool.":
-                        dev.Stage=="8" && dev.InstallReceipt?dev.StartupAdvice(live.Caps,live.Power):"Install request changed. Save a report before restarting.";
-                    notice.Text="Open GPU setup to check progress. Do not press Stage 8 again.";
-                    return;
-                }
-                if(guided){
-                    result.Text="Windows accepted the driver at Stage 0. Reopen Liverpool after restart for the Stage 8 prompt.";
-                    notice.Text="Stage 8 is pending. Let the desktop stabilize and check GPU setup before continuing.";
-                    Directory.CreateDirectory(Path.GetDirectoryName(SetupFile));
-                    using(var writer=new StreamWriter(new FileStream(SetupFile,FileMode.CreateNew,FileAccess.Write,FileShare.None)))
-                        writer.Write(d.SetupStamp(DateTime.UtcNow));
-                    return;
-                }
+            using(var progress=new DriverProgress(d)){
+                progress.Shown+=async delegate{await RunDriverInstall(progress,d,guided,fresh);};
+                if(progress.ShowDialog(this)==DialogResult.Retry)Report();
             }
-            if(exit==3)result.Text="Windows accepted the driver. Restart, then use Refresh to check the device.";
-            else if(exit==0)result.Text=dev.Current?"Installed and detected. Save a report for the driver version and recovery INF.":"Windows accepted the package. Driver binding is unconfirmed. Restart and check Device Manager.";
-            else if(exit==2)result.Text="Installation cancelled.";
-            else if(request && dev.LatestRender && dev.Instance==d.Instance)
-                result.Text="Windows selected the driver but setup could not verify Stage 8. Open GPU setup and save a report before restarting.";
-            else result.Text="Installation failed. Check the Windows setupapi.dev.log file.";
         }catch(Exception e){Error(e);}finally{
             installing=false;LaunchState();install.Text=InstallLabel();install.Enabled=dev.Reason=="";
         }
@@ -178,7 +153,7 @@ partial class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.9.0-pro.1 PS4 Pro only    ":"Liverpool v0.9.0-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.9.1-pro.1 PS4 Pro only    ":"Liverpool v0.9.1-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             report.AppendLine("Device status    "+dev.PnpStatus);
@@ -306,6 +281,7 @@ partial class Dashboard:Form {
 }
 static class App {
     [STAThread] public static int Main(string[] args){
+        if(args.Length==1 && args[0]=="--setup-detect")return SetupProbe.Run();
         if(args.Length==1 && args[0]=="--cpu-check-child"){System.Threading.Thread.Sleep(1500);return 0;}
         if(args.Length==1 && args[0].StartsWith("--probe-",StringComparison.Ordinal)){
             try{return GlProbe.Dispatch(args[0]);}catch(Exception ex){Console.WriteLine(ex.GetType().Name);return 7;}
@@ -318,11 +294,7 @@ static class App {
             if(args.Length==1 && (args[0]=="--stage-8" || args[0]=="--stage-0"))return Install.Stage(args[0]=="--stage-8");
             if(args.Length==2 && (args[0]=="--install" || args[0]=="--install-render-8" || args[0]=="--install-8"))
                 return Install.Elevated(args[1],args[0]=="--install-render-8",args[0]!="--install");
-            bool first;
-            using(var mutex=new System.Threading.Mutex(false,@"Local\Liverpool.Graphics.Panel",out first)){
-                if(!first){MessageBox.Show("Liverpool is already running. Open it from the system tray.");return 0;}
-                Application.Run(new Dashboard());return 0;
-            }
+            return PanelActivation.Run(args);
         }catch(Exception e){if(args.Length==2 && args[0]=="--self-test"){File.WriteAllText(args[1]+".error",e.ToString());return 1;}MessageBox.Show(e.Message,"Liverpool");return 1;}
     }
 }

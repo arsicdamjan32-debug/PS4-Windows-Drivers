@@ -116,6 +116,9 @@ internal static class Checks {
             check(proDevice.StartFrames=="581" && proDevice.StartReport.Contains("724 regions copied") &&
                 proDevice.StartVolume==4096.0.ToString("N1")+" MiB","Decode native startup record and 64-bit byte count");
         }
+        DriverProgress.Check(check);
+        CheckSetupDialog(DriverProgress.Preview(),output+".install-progress.png","Done",check);
+        check(SetupProbe.Describe(new Device())==100 && SetupProbe.Describe(new Device{Ambiguous=true})==101,"Offline and conflicting setup detection");
         var snapshot=new byte[28];Word(snapshot,0,unchecked((int)0x99240001u));Word(snapshot,4,2048);Word(snapshot,8,2048);
         Word(snapshot,12,1920);Word(snapshot,16,2);Word(snapshot,20,1);
         check(Device.ReadProReport(snapshot).Contains("consistent    IRQ MSI") && Device.ReadProReport(snapshot).Contains("POST missing"),"Decode Pro read-only snapshot");
@@ -157,6 +160,7 @@ internal static class Checks {
                 check(blocked,"Pro-only package guard "+did);
                 continue;
             }
+            check(SetupProbe.Describe(unit)==30000+int.Parse(did),"Setup identifies PCI, EDK and test mode for "+did);
             Install.RequireMatch(unit,did);
             bool mismatch=false;try{Install.RequireMatch(unit,did=="9923"?"9924":"9923");}catch(InvalidOperationException){mismatch=true;}
             check(mismatch,"Re-check selection "+did);
@@ -198,7 +202,11 @@ internal static class Checks {
                 unit.Version="1.0.0.7";unit.PendingCopy=true;check(unit.CancelOldCopy && unit.Reason!="","v0.6 pending copy");
                 unit.PendingCopy=false;check(unit.Upgrade && !unit.Offer3D,"v0.6 display upgrade");unit.Version="1.0.0.8";
                 unit.PendingCopy=true;check(unit.CancelOldCopy && !unit.CanInstall3D,"Cancel display .8 copy before upgrading");
-                unit.PendingCopy=false;check(unit.Upgrade,"Display .8 upgrade");unit.Version=Device.DisplayVersion;}
+                unit.PendingCopy=false;check(unit.Upgrade,"Display .8 upgrade");unit.Version=Device.DisplayVersion;
+                unit.Firmware=true;
+                check(unit.ProDisplayService && unit.Offer3D && unit.Target=="ps4gpu","Keep the Pro display service and probe while offering WDDM");
+                check(SetupProbe.Describe(unit)==79924,"Setup shows a Pro with firmware, EDK and Test Mode");
+                unit.Firmware=false;}
             if(unit.Liverpool){
                 check(!unit.CanArm && !unit.Upgrade,"Old 1.0.5.0 driver cannot arm "+did);
                 unit.Stage="0";check(unit.Upgrade,"Upgrade 1.0.5.0 at stage zero "+did);
@@ -432,6 +440,12 @@ internal static class Checks {
             check(valid,"Check all profile bounds for "+RenderOptions.Title[k]);
         }
         string path=output+".json";
+        foreach(string damaged in new[]{"[{", "[null]", "[{}]"}){
+            string backup,broken=path+".bad";
+            File.WriteAllText(broken,damaged);
+            check(Game.LoadForStartup(broken,out backup).Count==0 && !File.Exists(broken) && File.ReadAllText(backup)==damaged,
+                "Preserve damaged game settings without blocking setup");
+        }
         Game.Save(path,new List<Game>{advanced});
         check(String.Join("/",Game.Load(path)[0].Render)==String.Join("/",advanced.Render),"Per-game GL and Vulkan round-trip");
         Game.Save(path,new List<Game>{game});Game.Save(path,new List<Game>{game});

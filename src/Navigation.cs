@@ -174,7 +174,7 @@ partial class Dashboard {
         Glyph(captionBar,"Gaming Advisors",Mark.Help,1360,48,delegate{SelectPage(8);},true);
         Glyph(captionBar,"Minimize",Mark.Minimize,1408,48,delegate{WindowState=FormWindowState.Minimized;},true);
         Glyph(captionBar,"Maximize or restore",Mark.Maximize,1456,48,MaximizePanel,true);
-        Glyph(captionBar,"Close",Mark.Close,1504,47,Close,true);
+        Glyph(captionBar,ShellHasTray?"Hide in tray. Right-click the tray icon to exit.":"Exit Liverpool",Mark.Close,1504,47,HidePanel,true);
         upper=Box(0,S(32),ClientSize.Width,S(55));upper.BackColor=raised;
         var logo=ActionButton(upper,"",0,0,S(56),delegate{SelectPage(0);},true);logo.Height=upper.Height;logo.AccessibleName="Liverpool Home";
         logo.Paint+=delegate(object sender,PaintEventArgs e){

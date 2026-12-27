@@ -38,23 +38,49 @@ partial class Dashboard {
             desktopRate=String.Format(inv,"DWM displayed {0:0.0}/s    /    {1} dropped in {2:0.0}s    /    varies with activity",(shown-lastShown)/dt,drops-lastDropped,dt);
         lastShown=shown;lastDropped=drops;lastTime=now;
     }
-    NotifyIcon tray;PerformanceHud hud;bool toolsStarted;
+    NotifyIcon tray;PerformanceHud hud;bool toolsStarted;Icon applicationIcon;
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string className,string title);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    static bool ShellHasTray {get{return FindWindow("Shell_TrayWnd",null)!=IntPtr.Zero;}}
+    internal bool TrayReady {get{return tray!=null && tray.Visible && ShellHasTray;}}
     void StartTray(){
+        try{applicationIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);}
+        catch(ArgumentException){}catch(System.ComponentModel.Win32Exception){}
+        if(applicationIcon!=null)Icon=applicationIcon;
         toolsStarted=true;
         if(!RegisterHotKey(Handle,1,0x4006,0x4f))notice.Text="Ctrl+Shift+O unavailable. Use Performance to open the HUD.";
         if(!RegisterHotKey(Handle,2,0x4006,0x4c))notice.Text="Ctrl+Shift+L unavailable. Use Performance to record CSV.";
         if(!RegisterHotKey(Handle,3,0x4006,0x4d))notice.Text="Ctrl+Shift+M unavailable. Use Performance to edit the HUD.";
         var menu=new ContextMenuStrip();
         menu.Items.Add("Open Liverpool",null,delegate{ShowPanel();});
+        menu.Items.Add("GPU setup",null,delegate{ShowPanel(true);});
+        menu.Items.Add(new ToolStripSeparator());
         var select=new ToolStripMenuItem("Global profile");menu.Items.Add(select);
         for(int i=0;i<PresetNames.Length;i++){int j=i;select.DropDownItems.Add(PresetNames[i],null,delegate{global.SelectedIndex=j;});}
         menu.Items.Add("Toggle HUD",null,delegate{ToggleHud();});
         menu.Items.Add("HUD settings",null,delegate{EditHud();});
-        menu.Items.Add("Reset launch settings",null,delegate{ShowPanel();SafeReset();});
+        menu.Items.Add("Reset launch settings",null,delegate{ShowPanel();if(IsWindowEnabled(Handle))SafeReset();});
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit",null,delegate{Close();});
-        tray=new NotifyIcon{Text="Liverpool • PS4 Graphics",Icon=Icon,ContextMenuStrip=menu,Visible=true};tray.DoubleClick+=delegate{ShowPanel();};
+        tray=new NotifyIcon{Text="Liverpool • PS4 Graphics",Icon=Icon,ContextMenuStrip=menu,Visible=true};
+        tray.MouseClick+=delegate(object sender,MouseEventArgs e){if(e.Button==MouseButtons.Left)ShowPanel();};
     }
-    void ShowPanel(){Show();WindowState=FormWindowState.Normal;Activate();}
+    void HidePanel(){
+        // Minimal Windows images can run without the Explorer shell.
+        if(!TrayReady){Close();return;}
+        Hide();
+    }
+    internal void ShowPanel(bool setup=false){
+        if(IsDisposed || Disposing)return;
+        // A setup or permission dialog must remain the only active prompt.
+        if(!IsWindowEnabled(Handle)){SetForegroundWindow(GetLastActivePopup(Handle));return;}
+        if(!Visible)Show();
+        if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+        Activate();
+        if(setup)try{SelectPage(0);ShowSetup();}catch(Exception e){Error(e);}
+    }
     protected override void WndProc(ref Message m){
         if(m.Msg==0x312){try{if(m.WParam.ToInt32()==1)ToggleHud();else if(m.WParam.ToInt32()==2)ToggleLogging();else if(m.WParam.ToInt32()==3)EditHud();}catch(Exception e){Error(e);}return;}
         base.WndProc(ref m);
@@ -63,6 +89,7 @@ partial class Dashboard {
         if(!toolsStarted)return;toolsStarted=false;
         if(IsHandleCreated){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);UnregisterHotKey(Handle,3);}
         if(tray!=null){tray.Visible=false;tray.ContextMenuStrip.Dispose();tray.Dispose();}
+        if(applicationIcon!=null)applicationIcon.Dispose();
         if(hud!=null && !hud.IsDisposed){hud.SaveOptions();hud.Dispose();}if(cover.Image!=null)cover.Image.Dispose();
         PowerCleanup(false);
         StopTrace();try{StopLog();}catch(IOException){}
