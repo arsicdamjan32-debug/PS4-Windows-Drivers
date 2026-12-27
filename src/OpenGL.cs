@@ -277,6 +277,18 @@ internal sealed class GlProbe : Form {
         }
         return first;
     }
+    // The pinned native probes share a D3D11 adapter check. Change only its
+    // advice for D3D12. A real D3D11 UMD query in the inventory stays intact.
+    internal static string AdapterFailure(string probe,string text){
+        if(probe=="dx12")text=text.Replace("PS4 D3D11 needs full WDDM.","PS4 D3D12 needs full WDDM.")
+            .Replace("Check D3D11 driver registration.","Check D3D12 driver registration.");
+        // The native 512-WCHAR result can end partway through an adapter name,
+        // especially when a private Vulkan loader also reported a Win32 error.
+        int list=text.LastIndexOf(" / DXGI [",StringComparison.Ordinal);
+        if(list>=0 && !text.EndsWith("]",StringComparison.Ordinal))
+            text=text.TrimEnd(' ', ',')+" ... (adapter list truncated)]";
+        return text;
+    }
     [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint mode);
     internal static int Dispatch(string option){
         SetErrorMode(3); // No critical-error or crash dialog blocking our child.
@@ -302,7 +314,8 @@ internal sealed class GlProbe : Form {
             case "--probe-warp": result=Gpu.PresentTest(2,msg);break;
             default:return 7;
         }
-        Console.WriteLine(msg.ToString());return result==1?0:1;
+        Console.WriteLine(result==1?msg.ToString():AdapterFailure(option.Substring("--probe-".Length),msg.ToString()));
+        return result==1?0:1;
     }
 #if !WOW_PROBE
     // This comparison launches only the kit's native test. The panel never loads
@@ -388,6 +401,8 @@ internal sealed class GlProbe : Form {
             }
             if(timeout)return "Timeout after 20 seconds."+last+" "+text;
             int code=proc.ExitCode;
+            // The separately pinned WOW64 probe may predate the formatter.
+            if(code==1 && !gl && !software)text=AdapterFailure(probe,text);
             if(software){
                 if(code==0 && text.Contains("softpipe") && text.Contains("PASS bootstrap"))
                     return "Passed    CPU rendering only. "+text.Split('\n')[0].Trim()+". GLSL draw, readback and swaps passed.";

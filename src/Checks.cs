@@ -116,6 +116,12 @@ internal static class Checks {
             check(proDevice.StartFrames=="581" && proDevice.StartReport.Contains("724 regions copied") &&
                 proDevice.StartVolume==4096.0.ToString("N1")+" MiB","Decode native startup record and 64-bit byte count");
         }
+        const string adapterText="PS4 D3D11 needs full WDDM. Check D3D11 driver registration. / DXGI [D3D11 UMD";
+        string dx12=GlProbe.AdapterFailure("dx12",adapterText);
+        check(dx12.Contains("PS4 D3D12 needs") && dx12.Contains("D3D12 driver registration") && dx12.Contains("D3D11 UMD") &&
+            dx12.EndsWith("(adapter list truncated)]") && GlProbe.AdapterFailure("dx12",dx12)==dx12,
+            "Keep D3D11 inventory in D3D12 diagnostics and label truncation once");
+        check(GlProbe.AdapterFailure("dx",adapterText+"]")==adapterText+"]","Preserve complete D3D11 adapter inventory");
         DriverProgress.Check(check);
         SetupLog.Check(check);
         CheckSetupDialog(DriverProgress.Preview(),output+".install-progress.png","Done",check);
