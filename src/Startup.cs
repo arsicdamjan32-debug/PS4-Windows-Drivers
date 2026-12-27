@@ -16,7 +16,7 @@ internal partial class Device {
     internal int? StartCount;
     internal bool InstallReceipt,NoState;
     internal int? RecoveryToken;
-    internal bool RecoveryRequested;
+    internal bool RecoveryRequested,HandledAttempt;
     internal string RecoveryReport="";
     internal bool NewRequest {get{return LatestRender && Stage=="8" && InstallReceipt && ThisBoot(RequestUtc) && !InvalidReceipt && !AttemptHeld && !ArmPresent;}}
     internal bool InstallNeedsRestart {get{return NewRequest && Edk && SupportedOS && Firmware && TestMode && NoState && !CurrentEngine && !CurrentStart &&
@@ -73,10 +73,23 @@ internal partial class Device {
         AttemptHeld=attempt.HasValue || attemptArm.HasValue;
         RecoveryToken=TokenPresent && attemptArm==request && attempt.HasValue && ValidLevel(attempt.Value)?request:null;
         RecoveryRequested=Stage=="0" && RecoveryToken.HasValue && recovery==RecoveryToken;
+        HandledAttempt=RecoveryToken.HasValue && (attempt.Value&0x100)!=0;
+        // liverpool_hw.c records LVP_STAGE_MAX before touching the engines.
+        // Its value describes the requested level, never a completed step.
+        string guard="";
+        if(attempt.HasValue){
+            guard="    /    Guard 0x"+attempt.Value.ToString("X");
+            if(LatestRender && ArmMatches && RecoveryToken.HasValue && Stage=="8"){
+                switch(attempt.Value&~0x100){
+                    case 7:guard+=" (engine startup record)";break;
+                    case 8:guard+=" (adapter reset or repeated restarts)";break;
+                }
+            }
+        }
         StageState="Full-table request    "+(!arm.HasValue?"absent":ArmMatches?"matched":"different request")+
             "    /    Unconfirmed starts    "+(count.HasValue?count.Value.ToString():"unknown")+
             "    /    Attempt    "+(!AttemptHeld?"none":!attempt.HasValue || !attemptArm.HasValue?"incomplete guard":attemptArm!=request?"earlier request":
-            (attempt.Value&0x100)!=0?"previous attempt did not finish":"awaiting confirmation")+
+            (attempt.Value&0x100)!=0?"previous attempt did not finish":"awaiting confirmation")+guard+
             (Stage=="8"?Environment.NewLine+"Stage 8 token    "+(TokenPresent?"present":"missing or invalid")+
             "    /    Request time    "+(InvalidReceipt?"inconsistent":RequestUtc==DateTime.MinValue?"unavailable on older panels":RequestUtc.ToString("u")):"");
     }

@@ -117,7 +117,9 @@ internal static class Checks {
                 proDevice.StartVolume==4096.0.ToString("N1")+" MiB","Decode native startup record and 64-bit byte count");
         }
         DriverProgress.Check(check);
+        SetupLog.Check(check);
         CheckSetupDialog(DriverProgress.Preview(),output+".install-progress.png","Done",check);
+        CheckSetupDialog(DriverProgress.Preview(true),output+".install-partial.png","Save report",check);
         check(SetupProbe.Describe(new Device())==100 && SetupProbe.Describe(new Device{Ambiguous=true})==101,"Offline and conflicting setup detection");
         var snapshot=new byte[28];Word(snapshot,0,unchecked((int)0x99240001u));Word(snapshot,4,2048);Word(snapshot,8,2048);
         Word(snapshot,12,1920);Word(snapshot,16,2);Word(snapshot,20,1);
@@ -322,6 +324,16 @@ internal static class Checks {
                 unit.Stage="8";Word(step,8,9);unit.ReadEngine(step);
                 unit.ObserveArm(42,43,null,null,0);check(!unit.MayQueue && !unit.StageAdvice.Contains("restart once more"),"Reject stale request "+did);
                 unit.ObserveArm(42,42,263,42,0);check(!unit.MayQueue && unit.StageAdvice.Contains("Stage 0"),"Respect crash guard "+did);
+                Word(step,8,12);Word(step,12,unchecked((int)0xc0000184));unit.ReadEngine(step);
+                foreach(int held in new[]{0x107,0x108}){
+                    unit.ObserveArm(42,42,held,42,0);
+                    check(unit.StageState.Contains(held==0x107?"engine startup record":"adapter reset") &&
+                          unit.StageAdvice.Contains("Return to Stage 0") && !unit.MayQueue && !unit.CanRequest8 && !unit.SecondRestartReady,
+                          "Explain a handled attempt with zero unconfirmed starts "+did+" / "+held.ToString("X"));
+                }
+                unit.ObserveArm(42,42,0x108,41,0);
+                check(!unit.HandledAttempt && !unit.StageState.Contains("adapter reset"),"Do not attribute another request to this boot "+did);
+                Word(step,8,9);Word(step,12,0);unit.ReadEngine(step);
                 unit.ObserveArm(42,42,null,null,1);check(!unit.MayQueue,"Require durable start confirmation "+did);
                 unit.ObserveArm(42,42,null,null,0);
                 unit.StartUtc=DateTime.MinValue;check(!unit.MayQueue && !unit.StageAdvice.Contains("restart once more"),"Ignore stale stored records "+did);
@@ -480,7 +492,10 @@ internal static class Checks {
             form.DisplayDevice(pro);Capture(form,bmp,output+".saved.png");
             check(pro.FirstRestartReady && pro.BootStatus(0,0).Contains("Restart 1 of 2") && !Has(form,"Stage 8",true),"Pro .5 saved request after confirmed desktop");
             check(pro.StartupAdvice(7,1).Contains("Run GPU tests") && !pro.StartupAdvice(7,1).Contains("Restart"),"Live Stage 8 supersedes a saved request");
-            pro.Version=Device.ProVersion;pro.ReadStart(StartRecord("9924",8));
+            pro.Version=Device.ProVersion;pro.ObserveArm(42,42,0x107,42,0);pro.EngineProblem=true;
+            form.DisplayDevice(pro);
+            CheckSetupDialog(form.SetupWindow(),output+".setup-held.png","Return to Stage 0",check);
+            pro.EngineProblem=false;pro.ObserveArm(42,null,null,null,0);pro.ReadStart(StartRecord("9924",8));
             form.DisplayDevice(pro);Capture(form,bmp,output+".render.png");
             CheckSetupDialog(form.SetupWindow(),output+".setup.png","Return to Stage 0",check);
             check(Has(form,"Stage 8") && !Has(form,"Stage 8",true) && !Has(form,"Test 2D once"),"Avoid replacing an active Stage 8 request");

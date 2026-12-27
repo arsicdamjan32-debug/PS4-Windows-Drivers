@@ -156,6 +156,9 @@ partial class Dashboard:Form {
             report.AppendLine((Device.ProOnly?"Liverpool v0.9.1-pro.1 PS4 Pro only    ":"Liverpool v0.9.1-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
+            if(lastInstall!="")report.AppendLine(lastInstall);
+            string update=SetupLog.Summary(dev);
+            if(update!="")report.AppendLine(update);
             report.AppendLine("Device status    "+dev.PnpStatus);
             report.AppendLine("Stage 8 requested during setup    "+(dev.Stage=="8" && dev.InstallReceipt));
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);

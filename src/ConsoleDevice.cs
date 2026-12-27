@@ -68,6 +68,8 @@ internal partial class Device {
             if(ResetPending)return "Stage 0 saved. Restart Windows before updating or testing the driver.";
             if(OldWddm && Stage!="0")return "Older driver. Select Stage 0 and restart before using Update driver. Do not request Stage 8 again.";
             if(!Current)return "";
+            if(Stage=="8" && HandledAttempt && ArmMatches && CurrentStart && DesktopConfirmed && !FullStart)
+                return "The display driver started. A previous Stage 8 attempt did not finish. Save a report, then select Return to Stage 0. Do not reinstall or repeat Stage 8.";
             if(CurrentEngine && EngineProblem){
                 if(EngineReport.StartsWith("MSI "))return "No message interrupt assigned. Save a report and return to Stage 0. Leave firmware routing unchanged.";
                 if(EngineReport.StartsWith("POST "))return "The POST framebuffer and scanout do not match. Save a report and return to Stage 0.";
