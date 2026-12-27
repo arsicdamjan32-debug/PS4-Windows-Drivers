@@ -65,6 +65,19 @@ static long bridge(void *, unsigned long long va, unsigned, unsigned, unsigned, 
 int main()
 {
    CHECK(!release_test());
+   CHECK(wsi_win32_period(nullptr)==0 && wsi_win32_period("")==0);
+   const char* invalid[]={"0","1","23","241","060","-60","+60","60a","60 ","6000","99999999999999"};
+   for(auto text:invalid)CHECK(!wsi_win32_period(text));
+   for(unsigned fps=24;fps<=240;fps++){
+      char text[8];snprintf(text,sizeof(text),"%u",fps);
+      uint32_t period=wsi_win32_period(text);
+      CHECK(period==(1000000u+fps/2)/fps);
+      CHECK(!wsi_win32_remaining_us(0,999,period) && !wsi_win32_remaining_us(999,1,period));
+      CHECK(!wsi_win32_remaining_us(1,1+period,period));
+      for(unsigned delay=0;delay<period;delay+=37)
+         CHECK(wsi_win32_remaining_us(800,800+delay,period)==period-delay);
+   }
+   puts("PASS per-swapchain pacing from 24 to 240 FPS, invalid input, slow frames and clock resets");
    wsi_device dev{};
    dev.MapMemory = map_fake;
    dev.win32.get_memory_va = [](VkDevice, VkDeviceMemory mem) { return (uint64_t)(uintptr_t)mem; };
