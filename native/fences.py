@@ -1,7 +1,7 @@
 """Complete SDMA1 from the existing trap, drain the copy worker before stop."""
 
 
-def apply(name,code,replace):
+def _synchronize(name,code,replace):
     if name=='liverpool_hw.c':
         code=replace(code,'void LiverpoolDpc(_In_ BC250_DEVICE* Device)', '''extern void Ps4FrameSignal(void);
 void LiverpoolDpc(_In_ BC250_DEVICE* Device)''')
@@ -101,3 +101,90 @@ static void WddmLiverpoolFlipCopyDrain(void)
 }
 
 '''+code[end:]
+
+
+def apply(name,code,replace):
+    code=_synchronize(name,code,replace)
+    if name=='liverpool.c':
+        # The passive flip worker and a present submission can overlap. Keep the
+        # confirmation counter and the one-shot durable publication single-owner.
+        code=replace(code,'void LiverpoolPresented(_Inout_ BC250_DEVICE* Device)', '''static volatile LONG g_Ps4PresentOwner;
+static void Ps4ObservePresentation(_Inout_ BC250_DEVICE* Device)''')
+        return replace(code,'// ---- the device life cycle', '''void LiverpoolPresented(_Inout_ BC250_DEVICE* Device)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (InterlockedCompareExchange(&g_Ps4PresentOwner, 1, 0) != 0) return;
+    Ps4ObservePresentation(Device);
+    InterlockedExchange(&g_Ps4PresentOwner, 0);
+}
+
+// ---- the device life cycle''')
+    if name=='liverpool_wddm.c':
+        code=replace(code,'NTSTATUS LiverpoolGpuStartup(','''static void Ps4ResetFlipCache(void);
+NTSTATUS LiverpoolGpuStartup(''')
+        code=replace(code,'    Ps4FrameReset();','    Ps4ResetFlipCache();\n    Ps4FrameReset();')
+        code=replace(code,'static ULONG g_LvpFlipFirmwareSwap;', '''static ULONG g_LvpFlipFirmwareSwap;
+static volatile LONG g_Ps4FlipAsked;
+
+// PnP restart can reuse the image and inherit a different GOP surface. The
+// previous flip worker has drained and WddmStart has not published the new one.
+static void Ps4ResetFlipCache(void)
+{
+    g_LvpScanCard = 0;
+    g_LvpFlipFirmwareSaved = g_LvpFlipRefused = g_LvpFlipStuck = g_LvpFlipCount = g_Ps4FlipAsked = 0;
+    g_LvpFlipHighWritten = g_LvpFlipSwap = -1;
+    g_LvpFlipFirmwareLow = g_LvpFlipFirmwareHigh = g_LvpFlipFirmwareSwap = 0;
+}''')
+        code=replace(code,'    if (InterlockedCompareExchange(&g_LvpFlipFirmwareSaved, 1, 0) == 0) {','''    // This can run at DIRQL. A competing caller must never spin or observe
+    // partially populated firmware state, even on the bugcheck restore path.
+    const LONG cached = InterlockedCompareExchange(&g_LvpFlipFirmwareSaved, -1, 0);
+    if (cached < 0) return FALSE;
+    if (cached == 0) {''')
+        code=replace(code,'|| g_LvpFlipFirmwareLow == 0xFFFFFFFFu) {', '''|| g_LvpFlipFirmwareLow == 0xFFFFFFFFu ||
+            g_LvpFlipFirmwareHigh == 0xFFFFFFFFu || g_LvpFlipFirmwareSwap == 0xFFFFFFFFu) {''')
+        code=replace(code,'    }\n    if (g_LvpFlipRefused) return FALSE;', '''        InterlockedExchange(&g_LvpFlipFirmwareSaved, 1);
+    }
+    if (g_LvpFlipRefused) return FALSE;''')
+        code=replace(code,'|| !g_LvpFlipFirmwareSaved ||', '|| InterlockedCompareExchange(&g_LvpFlipFirmwareSaved, 1, 1) != 1 ||')
+        code=replace(code,'    static volatile LONG asked;\n','')
+        code=code.replace('&asked, 0','&g_Ps4FlipAsked, 0').replace('InterlockedIncrement(&asked)', 'InterlockedIncrement(&g_Ps4FlipAsked)')
+        code=replace(code,'        LvpFlipWrite(hw, (ULONG)(CardMc >> 32), (ULONG)CardMc);', '''        InterlockedExchange(&g_Ps4FlipAsked, 0);
+        LvpFlipWrite(hw, (ULONG)(CardMc >> 32), (ULONG)CardMc);''')
+    if name=='wddm.c':
+        start=code.index('// PS4 (Liverpool): flip by copy.')
+        end=code.index('#define LVP_FLIP_COPY_REFRESH_MS',start)
+        code=code[:start]+'''// Prefer a verified direct page flip. Otherwise keep scanning the GOP and
+// submit an exact visible rectangle on SDMA1. No CPU mapping of the primary.
+#include "ps4_scanout.h"
+'''+code[end:]
+        code=replace(code,'    ExInitializeRundownProtection(&g_LvpFlipReferences);','''    g_LvpFlipCopyBusy = g_LvpTickBusy = g_LvpVBlankTicks = g_LvpTimerTicks = 0;
+    g_LvpVBlankLast = 0;
+    ExInitializeRundownProtection(&g_LvpFlipReferences);''')
+        code=replace(code,'''    ULONG pitch, rows, y;
+    SIZE_T bytes;
+    BOOLEAN swap;
+    const UCHAR* map;
+    PHYSICAL_ADDRESS at;''','''    ULONG pitch, path;
+    BOOLEAN swap;
+    const ULONGLONG base = (ULONGLONG)device->VramPhysical.QuadPart;
+    const ULONGLONG dest = (ULONGLONG)post->PhysicAddress.QuadPart;''')
+        start=code.index('    // The firmware framebuffer itself (the POST primary):')
+        end=code.index('    {\n        const LONG ms =',start)
+        code=code[:start]+'''    path = Ps4ScanoutPath(base, device->VramLength, physical, dest, framebufferLength,
+                          post->Width, post->Height, pitch, post->Pitch, swap);
+    if (path == Ps4ScanDirect && LiverpoolFlipScanned() == 0) {
+        // The active primary IS the POST surface. This is a presentation,
+        // even though no bytes need moving. Preserve the desktop guard.
+        LiverpoolPresented(device);
+        goto out;
+    }
+    if (path != Ps4ScanCopy || dest - base > ~(ULONGLONG)0 - device->VramMcBase ||
+        LiverpoolFlipScanned() != 0 || card != InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0) ||
+        !LiverpoolRectCopy(device, (ULONGLONG)card, pitch, device->VramMcBase + (dest - base), post->Pitch,
+                           post->Width * 4u, post->Height)) {
+        InterlockedIncrement(&g_LvpFlipCopySkips);
+        goto out;
+    }
+'''+code[end:]
+        code=replace(code,'physical, pitch, wddm->PrimaryPlaneFormat, y, ms);', 'physical, pitch, wddm->PrimaryPlaneFormat, post->Height, ms);')
+    return code

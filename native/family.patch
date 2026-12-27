@@ -307,23 +307,58 @@
                   (toFlip ? "flipped surface" : "POST framebuffer"), mapFailed ? " (mapping failed, fell back)" : "");
  }
  
-@@ -10883,6 +10969,15 @@
+@@ -10867,14 +10953,9 @@
+                  wddm->Blits, wddm->BlitsToFirmware, wddm->BlitsToFlip, wddm->BlitSkips, wddm->BlitRowsLast);
+ }
+ 
+-// PS4 (Liverpool): flip by copy. This driver never writes a display register on Liverpool, so CRTC0 keeps scanning
+-// the firmware framebuffer whatever SetVidPnSourceAddress is told. A flip there only publishes the address (the flip
+-// gate is closed, WddmFlipTransaction) and the software VSync retires it with that address. What makes the flip
+-// visible is this copy: every software VSync tick (DISPATCH_LEVEL) looks at the published primary, and when it
+-// changed, or LVP_FLIP_COPY_REFRESH_MS went by, a system worker (PASSIVE_LEVEL) copies that surface into the
+-// firmware framebuffer. One worker at a time, coalesced: a flip that arrives during a copy is taken by the next one.
+-// Read-only mapping of the source, the existing write mapping of the framebuffer; no register; never blocks the
+-// flip, the VSync report or a submission.
++// Prefer a verified direct page flip. Otherwise keep scanning the GOP and
++// submit an exact visible rectangle on SDMA1. No CPU mapping of the primary.
++#include "ps4_scanout.h"
+ #define LVP_FLIP_COPY_REFRESH_MS 250ull
+ static WORK_QUEUE_ITEM g_LvpFlipCopyItem;
+ static volatile LONG g_LvpFlipCopyBusy;
+@@ -10882,6 +10963,17 @@
+ static volatile LONG64 g_LvpFlipCopyStamp;          // interrupt time of the last kick
  static volatile LONG g_LvpFlipCopies, g_LvpFlipCopySkips, g_LvpFlipCopyMaxMs, g_LvpFlipCopyLogged;
  static volatile LONG g_LvpFlipQueueMaxMs;  // kick (VSync DPC) to work-item start, per report window
- 
++
 +static EX_RUNDOWN_REF g_LvpFlipReferences;
 +static void WddmLiverpoolFlipCopyStart(void)
 +{
++    g_LvpFlipCopyBusy = g_LvpTickBusy = g_LvpVBlankTicks = g_LvpTimerTicks = 0;
++    g_LvpVBlankLast = 0;
 +    ExInitializeRundownProtection(&g_LvpFlipReferences);
 +    InterlockedExchange64(&g_LvpFlipCopyLast, 0);
 +    InterlockedExchange64(&g_LvpFlipCopyStamp, 0);
 +    g_LvpFlipCopies = g_LvpFlipCopySkips = g_LvpFlipCopyMaxMs = g_LvpFlipCopyLogged = g_LvpFlipQueueMaxMs = 0;
 +}
-+
+ 
  static VOID WddmLiverpoolFlipCopyWork(_In_ PVOID Parameter)
  {
-     BC250_DEVICE* device = (BC250_DEVICE*)Parameter;
-@@ -10912,7 +11007,7 @@
+@@ -10897,11 +10989,10 @@
+         const LONG queued = (LONG)((start - (ULONGLONG)InterlockedCompareExchange64(&g_LvpFlipCopyStamp, 0, 0)) / 10000ull);
+         if (queued > g_LvpFlipQueueMaxMs) InterlockedExchange(&g_LvpFlipQueueMaxMs, queued);
+     }
+-    ULONG pitch, rows, y;
+-    SIZE_T bytes;
++    ULONG pitch, path;
+     BOOLEAN swap;
+-    const UCHAR* map;
+-    PHYSICAL_ADDRESS at;
++    const ULONGLONG base = (ULONGLONG)device->VramPhysical.QuadPart;
++    const ULONGLONG dest = (ULONGLONG)post->PhysicAddress.QuadPart;
+ 
+     if (wddm == NULL || WddmStopping(wddm) || framebuffer == NULL || post->Width == 0 || post->Height == 0) goto out;
+     card = InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0);
+@@ -10912,42 +11003,36 @@
      if (wddm->PrimaryPlaneFormat > BC250_PLANE_FORMAT_ABGR8888 || pitch < post->Width * 4u ||
          !DcnTranslateCardAddress((ULONGLONG)card, device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
                                   device->VramLength, &physical)) {
@@ -332,25 +367,49 @@
          goto out;
      }
      InterlockedExchange64(&g_LvpFlipCopyLast, card);
-@@ -10921,7 +11016,7 @@
-     rows = post->Height;
-     bytes = (SIZE_T)pitch * rows;
-     if ((ULONGLONG)bytes > device->VramLength || physical - (ULONGLONG)device->VramPhysical.QuadPart > device->VramLength - bytes) {
+-    // The firmware framebuffer itself (the POST primary): nothing to copy.
+-    if (physical == (ULONGLONG)post->PhysicAddress.QuadPart) goto out;
+-    rows = post->Height;
+-    bytes = (SIZE_T)pitch * rows;
+-    if ((ULONGLONG)bytes > device->VramLength || physical - (ULONGLONG)device->VramPhysical.QuadPart > device->VramLength - bytes) {
 -        InterlockedIncrement(&g_LvpFlipCopySkips);
-+        InterlockedIncrement64(&Ps4Stats.FlipSkips); InterlockedIncrement(&g_LvpFlipCopySkips);
++    path = Ps4ScanoutPath(base, device->VramLength, physical, dest, framebufferLength,
++                          post->Width, post->Height, pitch, post->Pitch, swap);
++    if (path == Ps4ScanDirect && LiverpoolFlipScanned() == 0) {
++        // The active primary IS the POST surface. This is a presentation,
++        // even though no bytes need moving. Preserve the desktop guard.
++        LiverpoolPresented(device);
          goto out;
      }
-     // On the GPU or not at all: SDMA1 copies the rows when they line up with the firmware's surface (same pitch, same
-@@ -10935,7 +11030,7 @@
-         y = rows;
-         goto copied;
-     }
+-    // On the GPU or not at all: SDMA1 copies the rows when they line up with the firmware's surface (same pitch, same
+-    // byte order). A surface that does not is shown by the page flip (WddmLiverpoolFlipProgram: the CRTC scans it out,
+-    // red and blue crossed for R8G8B8A8); there is no copy through the processor.
+-    if (!swap && pitch == post->Pitch && bytes <= 0xFFFFFFFFull &&
+-        (ULONGLONG)post->PhysicAddress.QuadPart >= (ULONGLONG)device->VramPhysical.QuadPart &&
+-        LiverpoolFrameCopy(device, (ULONGLONG)card,
+-                           (ULONGLONG)post->PhysicAddress.QuadPart - (ULONGLONG)device->VramPhysical.QuadPart + device->VramMcBase,
+-                           (ULONG)bytes)) {
+-        y = rows;
+-        goto copied;
+-    }
 -    InterlockedIncrement(&g_LvpFlipCopySkips);
-+    InterlockedIncrement64(&Ps4Stats.FlipSkips); InterlockedIncrement(&g_LvpFlipCopySkips);
-     goto out;
- copied:
+-    goto out;
+-copied:
++    if (path != Ps4ScanCopy || dest - base > ~(ULONGLONG)0 - device->VramMcBase ||
++        LiverpoolFlipScanned() != 0 || card != InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0) ||
++        !LiverpoolRectCopy(device, (ULONGLONG)card, pitch, device->VramMcBase + (dest - base), post->Pitch,
++                           post->Width * 4u, post->Height)) {
++        InterlockedIncrement64(&Ps4Stats.FlipSkips); InterlockedIncrement(&g_LvpFlipCopySkips);
++        goto out;
++    }
      {
-@@ -10948,6 +11043,7 @@
+         const LONG ms = (LONG)((KeQueryInterruptTime() - start) / 10000ull);
+         const LONG n = InterlockedIncrement(&g_LvpFlipCopies);
+         if (ms > g_LvpFlipCopyMaxMs) InterlockedExchange(&g_LvpFlipCopyMaxMs, ms);
+         if (n <= 4) GuardLog("liverpool: flip copy %ld: card 0x%llX physical 0x%llX pitch %lu format %lu, %lu rows in %ld ms",
+-                             n, (ULONGLONG)card, physical, pitch, wddm->PrimaryPlaneFormat, y, ms);
++                             n, (ULONGLONG)card, physical, pitch, wddm->PrimaryPlaneFormat, post->Height, ms);
+     }
      LiverpoolPresented(device);
  out:
      InterlockedExchange(&g_LvpFlipCopyBusy, 0);
@@ -358,7 +417,7 @@
  }
  
  // From WddmFlipPublish, any IRQL (DIRQL inside dxgmms2's synchronized flip): the published primary becomes the
-@@ -10984,6 +11080,10 @@
+@@ -10984,6 +11069,10 @@
      } else if (card == InterlockedCompareExchange64(&g_LvpFlipCopyLast, 0, 0) && now - last < LVP_FLIP_COPY_REFRESH_MS * 10000ull)
          return;
      if (InterlockedCompareExchange(&g_LvpFlipCopyBusy, 1, 0) != 0) return;
@@ -369,7 +428,7 @@
      InterlockedExchange64(&g_LvpFlipCopyStamp, (LONG64)now);
  #pragma warning(suppress: 4996)     // ExQueueWorkItem: no device object of our own to give IoQueueWorkItem
      ExInitializeWorkItem(&g_LvpFlipCopyItem, WddmLiverpoolFlipCopyWork, Device);
-@@ -10993,17 +11093,14 @@
+@@ -10993,17 +11082,14 @@
      ExQueueWorkItem(&g_LvpFlipCopyItem, HyperCriticalWorkQueue);
  }
  
@@ -392,7 +451,7 @@
  }
  
  // From the interrupt DPC on the full table: one line every 10 s, the flip and VSync counters.
-@@ -12111,16 +12208,9 @@
+@@ -12111,16 +12197,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {
@@ -607,7 +666,17 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -354,10 +425,16 @@
+@@ -316,7 +387,8 @@
+ static ULONG g_PictureNowSeen;
+ #endif
+ 
+-void LiverpoolPresented(_Inout_ BC250_DEVICE* Device)
++static volatile LONG g_Ps4PresentOwner;
++static void Ps4ObservePresentation(_Inout_ BC250_DEVICE* Device)
+ {
+     ULONGLONG now;
+ 
+@@ -354,10 +426,24 @@
          now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
@@ -625,10 +694,18 @@
 +        }
 +        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);
 +    }
++}
++
++void LiverpoolPresented(_Inout_ BC250_DEVICE* Device)
++{
++    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
++    if (InterlockedCompareExchange(&g_Ps4PresentOwner, 1, 0) != 0) return;
++    Ps4ObservePresentation(Device);
++    InterlockedExchange(&g_Ps4PresentOwner, 0);
  }
  
  // ---- the device life cycle ------------------------------------------------------------------------------------
-@@ -393,7 +470,7 @@
+@@ -393,7 +479,7 @@
      // The full table must name the real timing of the mode it keeps (dxgkrnl refuses unspecified frequencies there:
      // EnumVidPnCofuncModality failed with STATUS_GRAPHICS_INVALID_FREQUENCY on the console). The firmware (Ps4Pkg's
      // GOP) sets CEA-861 VIC 16, 1920x1080 in 2200x1125 at 148.5 MHz; the CRTC totals read above confirm it.
@@ -637,7 +714,7 @@
          D3DKMDT_VIDEO_SIGNAL_INFO* signal = &Device->InheritedSignal;
          RtlZeroMemory(signal, sizeof(*signal));
          signal->VideoStandard = D3DKMDT_VSS_OTHER;
-@@ -438,6 +515,9 @@
+@@ -438,6 +524,9 @@
          GuardLog("liverpool: start refused, state activation 0x%08X", (ULONG)status);
          return status;
      }
@@ -647,7 +724,7 @@
      GuardStage(StageStartEnter);
      GuardLogKeepEpisode(L"start");
      GuardRecordStartAttempt();
-@@ -452,6 +532,7 @@
+@@ -452,6 +541,7 @@
          // starts over, and the start goes on as stage 0. On the full table (which DriverEntry only takes with a
          // count of 0) there is no stage 0; it starts as it is, once, and the record keeps the next load off it.
          LiverpoolStageStop(Device);
@@ -655,7 +732,7 @@
          GuardStage(StageRefusedByGuard);
          GuardLog("liverpool: guard refused the start (0x%08X): count reset, this start runs as stage 0", (ULONG)status);
          GuardResetUnconfirmedStarts();
-@@ -514,12 +595,18 @@
+@@ -514,12 +604,18 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -676,7 +753,7 @@
      GuardStartStep(L"AcquirePostDisplayOwnership");
      status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
      GuardStartStep(L"PostDisplayGeometry");
-@@ -530,9 +617,11 @@
+@@ -530,9 +626,11 @@
      // display to hand over (after a full-table run, or any owner that did not hand it back).
      GuardStartStep(L"LiverpoolProbe");
      probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
@@ -690,7 +767,7 @@
              status = STATUS_SUCCESS;
              GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
                       "inherited from the display engine", scanout.Width, scanout.Height, scanout.Pitch,
-@@ -552,11 +641,15 @@
+@@ -552,11 +650,15 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -706,7 +783,7 @@
      GuardStage(StageStartFramebufferMapped);
  
      status = probeStatus;
-@@ -571,19 +664,51 @@
+@@ -571,19 +673,51 @@
      // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
      // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
      GuardStartStep(L"LiverpoolStage");
@@ -759,7 +836,7 @@
      if (Device->FullWddm) {
          GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
          // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
-@@ -602,6 +727,8 @@
+@@ -602,6 +736,8 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -768,7 +845,7 @@
      return status;
  }
  
-@@ -611,6 +738,8 @@
+@@ -611,6 +747,8 @@
  
      if (Device->StopDone) return STATUS_SUCCESS;
      wasStarted = Device->Started;
@@ -777,7 +854,7 @@
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -678,6 +807,11 @@
+@@ -678,6 +816,11 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {
@@ -1213,24 +1290,26 @@
  #include "liverpool_hw.h"
  #include "lvp_cik_sdma.h"
  
-@@ -50,6 +51,12 @@
-         return STATUS_DEVICE_NOT_READY;
+@@ -51,6 +52,13 @@
      return STATUS_SUCCESS;
  }
-+
+ 
 +#define LVP_FRAME_COPY_POLL_US  200000u
 +#include "ps4gpu_ioctl.h"
 +#include "ps4_fence.h"
 +static FAST_MUTEX g_FrameCopyMutex;
 +static volatile LONG g_FrameCopyClosed;
- 
++
++static void Ps4ResetFlipCache(void);
  NTSTATUS LiverpoolGpuStartup(_Inout_ BC250_DEVICE* Device)
  {
-@@ -97,6 +104,12 @@
+     LVP_HW* hw = Hw(Device);
+@@ -97,6 +105,13 @@
          LvpWddmRelease(hw);
          return status;
      }
 +    // Single adapter. WddmStart publishes Device->Wddm only after this returns.
++    Ps4ResetFlipCache();
 +    Ps4FrameReset();
 +    ExInitializeFastMutex(&g_FrameCopyMutex);
 +    // A missing fence closes this start. Only a new, successful paging-node
@@ -1239,7 +1318,7 @@
      hw->PagingStarted = TRUE;
      // Node 0: VMID 1 spans the whole GpuMmu address space (liverpool.h LVP_VM_VA_BITS); its directory is set per job.
      if (hw->GfxRunning && hw->VmSaved) {
-@@ -111,6 +124,8 @@
+@@ -111,6 +126,8 @@
                   LvpRead(hw, LVP_mmVM_CONTEXT1_PAGE_TABLE_END_ADDR), hw->Node0Fence.Gpu);
          LvpCopyPathTest(hw);
      }
@@ -1248,7 +1327,7 @@
      // cik_sdma_set_trap_irq_state: the TRAP that ends each job raises IH source 224 on the MSI.
      LvpWrite(hw, LVP_mmSDMA0_CNTL, LvpRead(hw, LVP_mmSDMA0_CNTL) | LVP_SDMA_CNTL_TRAP_ENABLE);
      GuardLog("liverpool: wddm: paging node on SDMA0: ring %lu KiB at GART 0x%llX, IB area %lu KiB at 0x%llX, fence 0x%llX, "
-@@ -192,6 +207,7 @@
+@@ -192,6 +209,7 @@
      ring->Wptr = (wptr + n) & mask;
      KeMemoryBarrier();          // the IBs and the ring contents before the pointer that makes the engine read them
      ring->SetWptr(hw, ring);
@@ -1256,7 +1335,7 @@
      InterlockedIncrement(&hw->PagingJobs);
      InterlockedExchangeAdd(&hw->PagingWrites, (LONG)writes);
      if (Dwords > hw->PagingLargest) hw->PagingLargest = Dwords;
-@@ -241,6 +257,18 @@
+@@ -241,6 +259,18 @@
  // The paging engine did not retire its job: cik_sdma_soft_reset and a restart of both rings from position 0, the
  // trap enabled again. Only SDMA's SRBM bits (liverpool_sdma.c refuses when the display bit is set). PASSIVE_LEVEL,
  // with the paging node closed (GfxLiverpoolPagingRecover holds the ring lock around the pointer state).
@@ -1275,7 +1354,7 @@
  BOOLEAN LiverpoolSdmaRecover(_Inout_ BC250_DEVICE* Device)
  {
      LVP_HW* hw = Hw(Device);
-@@ -248,12 +276,24 @@
+@@ -248,12 +278,24 @@
      ULONG before;
  
      if (hw == NULL || hw->Mmio == NULL || !hw->PagingStarted) return FALSE;
@@ -1301,7 +1380,7 @@
      GuardLog("liverpool: wddm: SDMA reset for the adapter reset: status before 0x%08X, after 0x%08X, resume 0x%08X",
               before, LvpRead(hw, LVP_mmSDMA0_STATUS_REG), (ULONG)status);
      return NT_SUCCESS(status) && hw->SdmaRunning;
-@@ -268,47 +308,32 @@
+@@ -268,47 +310,32 @@
  // caller at a time (the callers serialize). A fence that does not come closes the path for the rest of the start:
  // the callers fall back to the CPU, nothing is submitted to SDMA1 again.
  #define LVP_FRAME_COPY_CHUNK    0x100000u
@@ -1359,15 +1438,87 @@
          InterlockedExchange(&g_FrameCopyClosed, 1);
          GuardLog("liverpool: frame copy: FAIL no fence after %lu us (0x%X, want 0x%X), rptr 0x%X status 0x%08X: SDMA1 "
                   "closed for this start", waited, hw->WbData[LVP_WB_SDMA1_FENCE], seq,
-@@ -384,6 +409,7 @@
+@@ -349,6 +376,17 @@
+ // such a primary is scanned out as it is - no conversion pass, on no processor.
+ static volatile LONG g_LvpFlipSwap = -1;        // the crossbar this driver wrote last: 0 straight, 1 red/blue; -1 none
+ static ULONG g_LvpFlipFirmwareSwap;
++static volatile LONG g_Ps4FlipAsked;
++
++// PnP restart can reuse the image and inherit a different GOP surface. The
++// previous flip worker has drained and WddmStart has not published the new one.
++static void Ps4ResetFlipCache(void)
++{
++    g_LvpScanCard = 0;
++    g_LvpFlipFirmwareSaved = g_LvpFlipRefused = g_LvpFlipStuck = g_LvpFlipCount = g_Ps4FlipAsked = 0;
++    g_LvpFlipHighWritten = g_LvpFlipSwap = -1;
++    g_LvpFlipFirmwareLow = g_LvpFlipFirmwareHigh = g_LvpFlipFirmwareSwap = 0;
++}
+ 
+ static void LvpFlipSwapWrite(_In_ LVP_HW* Hw, LONG Swap)
+ {
+@@ -364,13 +402,18 @@
+     if (hw == NULL || hw->Mmio == NULL || !g_LiverpoolPageFlip || CardMc == 0 || (CardMc & 0xFFFull) != 0 ||
+         (CardMc >> 40) != 0)
+         return FALSE;
+-    if (InterlockedCompareExchange(&g_LvpFlipFirmwareSaved, 1, 0) == 0) {
++    // This can run at DIRQL. A competing caller must never spin or observe
++    // partially populated firmware state, even on the bugcheck restore path.
++    const LONG cached = InterlockedCompareExchange(&g_LvpFlipFirmwareSaved, -1, 0);
++    if (cached < 0) return FALSE;
++    if (cached == 0) {
+         const ULONG update = LvpRead(hw, LVP_mmGRPH_UPDATE);
+         g_LvpFlipFirmwareLow = LvpRead(hw, LVP_mmGRPH_PRIMARY_SURFACE_ADDRESS);
+         g_LvpFlipFirmwareHigh = LvpRead(hw, LVP_mmGRPH_PRIMARY_SURFACE_ADDRESS_HIGH);
+         g_LvpFlipFirmwareSwap = LvpRead(hw, LVP_mmGRPH_SWAP_CNTL);
+         // A firmware that left the update lock on would never take a flip: stay with the copy.
+-        if (update == 0xFFFFFFFFu || (update & LVP_GRPH_UPDATE_LOCK) != 0 || g_LvpFlipFirmwareLow == 0xFFFFFFFFu) {
++        if (update == 0xFFFFFFFFu || (update & LVP_GRPH_UPDATE_LOCK) != 0 || g_LvpFlipFirmwareLow == 0xFFFFFFFFu ||
++            g_LvpFlipFirmwareHigh == 0xFFFFFFFFu || g_LvpFlipFirmwareSwap == 0xFFFFFFFFu) {
+             InterlockedExchange(&g_LvpFlipRefused, 1);
+             GuardLog("liverpool: page flip: REFUSED, GRPH_UPDATE 0x%08X surface 0x%02X%08X", update, g_LvpFlipFirmwareHigh,
+                      g_LvpFlipFirmwareLow);
+@@ -379,11 +422,14 @@
+             GuardLog("liverpool: page flip: on, firmware surface 0x%02X%08X, GRPH_UPDATE 0x%08X", g_LvpFlipFirmwareHigh,
+                      g_LvpFlipFirmwareLow, update);
+         }
++        InterlockedExchange(&g_LvpFlipFirmwareSaved, 1);
+     }
+     if (g_LvpFlipRefused) return FALSE;
      LvpFlipSwapWrite(hw, SwapRedBlue ? 1 : 0);
      if ((ULONGLONG)InterlockedExchange64(&g_LvpScanCard, (LONG64)CardMc) != CardMc) {
++        InterlockedExchange(&g_Ps4FlipAsked, 0);
          LvpFlipWrite(hw, (ULONG)(CardMc >> 32), (ULONG)CardMc);
 +        InterlockedIncrement64(&Ps4Stats.PageFlips);
          InterlockedIncrement(&g_LvpFlipCount);
      }
      return TRUE;
-@@ -420,6 +446,18 @@
+@@ -395,7 +441,7 @@
+ {
+     LVP_HW* hw = Hw(Device);
+ 
+-    if (hw == NULL || hw->Mmio == NULL || !g_LvpFlipFirmwareSaved || g_LvpFlipRefused) return;
++    if (hw == NULL || hw->Mmio == NULL || InterlockedCompareExchange(&g_LvpFlipFirmwareSaved, 1, 1) != 1 || g_LvpFlipRefused) return;
+     if (InterlockedExchange64(&g_LvpScanCard, 0) == 0) return;
+     LvpFlipSwapWrite(hw, 0);                    // the firmware's surface is B8G8R8A8
+     LvpFlipWrite(hw, g_LvpFlipFirmwareHigh, g_LvpFlipFirmwareLow);
+@@ -405,21 +451,32 @@
+ // flip that stays pending for 8 asks is reported as taken, and said once: the desktop must not stall on a bit.
+ BOOLEAN LiverpoolFlipPending(_Inout_ BC250_DEVICE* Device, ULONGLONG CardMc)
+ {
+-    static volatile LONG asked;
+     LVP_HW* hw = Hw(Device);
+ 
+     if (hw == NULL || hw->Mmio == NULL || CardMc == 0 || LiverpoolFlipScanned() != CardMc) return FALSE;
+     if ((LvpRead(hw, LVP_mmGRPH_UPDATE) & LVP_GRPH_SURFACE_UPDATE_PENDING) == 0) {
+-        InterlockedExchange(&asked, 0);
++        InterlockedExchange(&g_Ps4FlipAsked, 0);
+         return FALSE;
+     }
+-    if (InterlockedIncrement(&asked) < 8) return TRUE;
++    if (InterlockedIncrement(&g_Ps4FlipAsked) < 8) return TRUE;
+     if (InterlockedExchange(&g_LvpFlipStuck, 1) == 0) GuardLog("liverpool: page flip: SURFACE_UPDATE_PENDING does not clear");
+     return FALSE;
+ }
  
  LONG LiverpoolFlipCount(void) { return g_LvpFlipCount; }
  
@@ -1386,7 +1537,7 @@
  BOOLEAN LiverpoolFrameCopy(_Inout_ BC250_DEVICE* Device, ULONGLONG SourceMc, ULONGLONG DestinationMc, ULONG Bytes)
  {
      LVP_HW* hw = Hw(Device);
-@@ -427,9 +465,9 @@
+@@ -427,9 +484,9 @@
      BOOLEAN ok = FALSE;
  
      if (hw == NULL || hw->Mmio == NULL || !hw->SdmaRunning || g_FrameCopyClosed || Bytes == 0 ||
@@ -1398,7 +1549,7 @@
      ExAcquireFastMutex(&g_FrameCopyMutex);
      if (g_FrameCopyClosed) goto out;
      for (done = 0; done < Bytes; done += LVP_FRAME_COPY_CHUNK) {
-@@ -463,13 +501,18 @@
+@@ -463,13 +520,18 @@
      static volatile LONG rects;
  
      if (hw == NULL || hw->Mmio == NULL || !hw->SdmaRunning || g_FrameCopyClosed || RowBytes == 0 || Rows == 0 ||
@@ -1419,7 +1570,7 @@
      // One sub-window packet and one wait for the whole rectangle when it fits the packet's fields (it does for every
      // 32 bit surface up to 16383 pixels a side). Row by row, 16 rows a submission, a 1280x720 window present took
      // 90 ms (68 submissions, each waited for); Ps4GpuSubWindowCopy 0 goes back to that, to compare.
-@@ -642,6 +685,7 @@
+@@ -642,6 +704,7 @@
      KeReleaseSpinLock(&hw->CopyLock, irql);
      *Seq = seq;
      if (deferred) { InterlockedIncrement(&hw->Node0SdmaDeferred); LvpCopyPump(hw); }
@@ -1427,7 +1578,7 @@
      if (InterlockedIncrement(&hw->Node0SdmaJobs) <= 6)
          GuardLog("liverpool: node0: job %lu is a present copy on SDMA1: VMID %lu root 0x%llX, IB 0x%llX, %lu dwords%s", seq, vmid,
                   RootPhysical, Va, Bytes / 4, deferred ? ", behind a running job" : "");
-@@ -726,6 +770,7 @@
+@@ -726,6 +789,7 @@
      hw->Node0Root = RootPhysical;
      hw->Node0SdmaLast = FALSE;
      *Seq = seq;
@@ -1435,7 +1586,7 @@
      if (InterlockedIncrement(&hw->Node0Jobs) <= 8)
          GuardLog("liverpool: node0: job %lu: root 0x%llX, IB 0x%llX, %lu dwords", seq, RootPhysical, Va, Bytes / 4);
      return STATUS_SUCCESS;
-@@ -740,6 +785,7 @@
+@@ -740,6 +804,7 @@
      if (hw == NULL || !hw->Node0Ready) return TRUE;
      before = ((volatile ULONG*)hw->Node0Fence.Va)[0];
      if (before == hw->Node0Seq) return TRUE;
