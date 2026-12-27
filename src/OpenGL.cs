@@ -102,14 +102,15 @@ internal sealed class GlProbe : Form {
     static void Step(string name){
         Console.WriteLine("@step "+name);Console.Out.Flush();SetLastError(0);
     }
-    static bool IcdLoaded(){return GetModuleHandle("ps4gpu_gl.dll")!=IntPtr.Zero;}
+    static readonly string IcdName=IntPtr.Size==4?"ps4gpu_gl32.dll":"ps4gpu_gl.dll";
+    static bool IcdLoaded(){return GetModuleHandle(IcdName)!=IntPtr.Zero;}
     static int Failed(int code,string call){
         int error=Marshal.GetLastWin32Error();
         Console.WriteLine("{0} failed ({1}). PS4 ICD loaded {2}.",call,
             error==0?"no Win32 error supplied":"0x"+error.ToString("X8")+" "+new Win32Exception(error).Message,IcdLoaded());
         return code;
     }
-    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    [DllImport("LiverpoolGpu.dll",CallingConvention=CallingConvention.Cdecl,CharSet=CharSet.Unicode,ExactSpelling=true)]
     static extern uint GlDeviceId(IntPtr dc,StringBuilder status);
     static bool IsSoftware(string renderer){
         return renderer.IndexOf("softpipe",StringComparison.OrdinalIgnoreCase)>=0 ||
@@ -127,7 +128,7 @@ internal sealed class GlProbe : Form {
     [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module,string name);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate uint PresentCount(uint index);
     static PresentCount Presenter(){
-        IntPtr module=GetModuleHandle("ps4gpu_gl.dll");
+        IntPtr module=GetModuleHandle(IcdName);
         if(module==IntPtr.Zero)return null;
         IntPtr ptr=GetProcAddress(module,"PS4WglPresentCount");
         if(ptr==IntPtr.Zero)return null;
@@ -155,10 +156,10 @@ internal sealed class GlProbe : Form {
         Step("glGetString");
         string version=TextOf(0x1F02),renderer=TextOf(0x1F01);
         bool software=IsSoftware(renderer),icd=IcdLoaded();
-        Console.WriteLine("OpenGL x64 {0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,icd,software?" / CPU rendering":"");
+        Console.WriteLine((IntPtr.Size==4?"OpenGL x86 ":"OpenGL x64 ")+"{0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,icd,software?" / CPU rendering":"");
         PresentCount count=null;
         if(!host){
-            if(!icd || software){Console.WriteLine("Check the x64 PS4 ICD and live WDDM Stage 8.");return 10;}
+            if(!icd || software){Console.WriteLine("Check the matching PS4 ICD and live WDDM Stage 8.");return 10;}
             Step("PS4 WGL adapter check");
             var status=new StringBuilder(512);
             uint id=GlDeviceId(dc,status);
@@ -303,6 +304,7 @@ internal sealed class GlProbe : Form {
         }
         Console.WriteLine(msg.ToString());return result==1?0:1;
     }
+#if !WOW_PROBE
     // This comparison launches only the kit's native test. The panel never loads
     // its app-local DLL pair, and --probe-gl-soft is deliberately not dispatched.
     static string Software(){
@@ -331,8 +333,30 @@ internal sealed class GlProbe : Form {
         catch(Win32Exception ex){return "Failed to start SoftGL.exe. Win32 error "+ex.NativeErrorCode+".";}
         finally{foreach(var stream in held)if(stream!=null)stream.Dispose();}
     }
-    internal static string RunChild(string probe="gl",ProcessStartInfo game=null){
-        return probe=="gl-soft"?Software():Execute(new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe),probe,game);
+    internal static string RunChild(string probe="gl",ProcessStartInfo game=null,bool wow=false){
+        if(!wow)return probe=="gl-soft"?Software():Execute(new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe),probe,game);
+        if(probe!="gl" && probe!="vk" && probe!="dx" && probe!="gl-host" && probe!="vk-host" && probe!="dx-host")
+            return "Unavailable. 32-bit probes cover OpenGL, Vulkan and Direct3D 11.";
+        string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Win32");
+        string[] names={"Probe.exe","LiverpoolGpu.dll"};
+        var held=new FileStream[names.Length];
+        try{
+            var manifest=Assembly.GetExecutingAssembly().GetManifestResourceStream("probe32.sha256");
+            if(manifest==null)return "Unavailable. Extract the panel with its 32-bit probe catalog.";
+            using(var reader=new StreamReader(manifest)){
+                for(int i=0;i<names.Length;i++){
+                    string path=Path.Combine(dir,names[i]);
+                    held[i]=File.OpenRead(path);
+                    if(!String.Equals(reader.ReadLine(),Gpu.Digest(path)+"  "+names[i],StringComparison.OrdinalIgnoreCase))
+                        return "Failed. Mismatched 32-bit probe component. Extract the matching kit.";
+                }
+                if(reader.ReadLine()!=null)return "Failed. Unexpected 32-bit probe catalog.";
+            }
+            return Execute(new ProcessStartInfo(Path.Combine(dir,names[0]),"--probe-"+probe),probe,game);
+        }catch(IOException){return "Unavailable. Check the matching Panel\\Win32 folder.";}
+        catch(UnauthorizedAccessException){return "Unavailable. Cannot read 32-bit probe files.";}
+        catch(Win32Exception e){return "Failed to run x86 probe. Check WOW64 and .NET Framework. Win32 error "+e.NativeErrorCode+".";}
+        finally{foreach(var f in held)if(f!=null)f.Dispose();}
     }
     static string Execute(ProcessStartInfo info,string probe,ProcessStartInfo game=null){
         bool software=probe=="gl-soft";
@@ -376,4 +400,5 @@ internal sealed class GlProbe : Form {
             return status+"    "+text;
         }
     }
+#endif
 }

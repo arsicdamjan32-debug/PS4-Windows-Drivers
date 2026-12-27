@@ -15,6 +15,9 @@ set(software_catalog)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/softgl.sha256")
     set(software_catalog /resource:build/softgl.sha256,softgl.sha256)
 endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/build/probe32.sha256")
+    list(APPEND software_catalog /resource:build/probe32.sha256,probe32.sha256)
+endif()
 add_custom_target(Panel ALL
     COMMAND "${CMAKE_COMMAND}" -E env --unset=LIB "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /platform:x64
         /resource:src/payload.sha256,payload.sha256 /resource:src/Sign.ps1,Sign.ps1 ${software_catalog} /optimize+ /codepage:65001
@@ -28,4 +31,11 @@ target_compile_features(Compact PRIVATE cxx_std_17)
 set_property(TARGET Compact PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
 target_link_libraries(Compact PRIVATE gdi32 user32 comdlg32)
 add_dependencies(Panel Compact)
+# Private runtimes remain optional for a standalone panel build.
+foreach(folder IN ITEMS Win32 Vulkan)
+    if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/Panel/${folder}")
+        add_custom_command(TARGET Panel POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_SOURCE_DIR}/Panel/${folder}" "$<TARGET_FILE_DIR:LiverpoolGpu>/${folder}" VERBATIM)
+    endif()
+endforeach()
 target_link_libraries(FrameTest PRIVATE d3d11 user32)

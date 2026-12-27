@@ -30,7 +30,7 @@ for f in (family/'licenses').rglob('*'):
     if f.is_file():files['ps4gpu/'+f.relative_to(family).as_posix()]=f
 for f in ['NOTICE','LICENSE.md','THIRD-PARTY.md','telemetry.patch']:
     files['ps4gpu/'+f]=family/f
-for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','stage.py','handoff.py','ps4_probe.h','ps4_probe_kernel.h','blit.py','fences.py','ps4_fence.h','ps4_scanout.h','test-scanout.c','test-fence.c','ps4_blit.h','ps4_recovery.h','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','gladius-gl.patch','gl.cmd','ps4_pixels.h','render.py','radv.cmd','test-render.py','test-umd.cmd','test-wow.cpp','gl32.cmd','radv32.cmd','test-gl.py','test-gl.cpp','test-radv.py','test-radv.c','test-radv.cpp','compat.py','compat.txt','panel-assets.py','loader.cmd','loader.py','loader_hash.h','loader_test.py','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','ps4gpu_ioctl.h','ps4_metrics.h','ps4_counters.h','counters.py','test-models.py','test-start.c','test-query.c','test-frames.cpp','test-telemetry.cpp','pattern.vert','pattern.frag','pattern.hlsl','shaders.py','verify.ps1','test-engine.c','test-frame-copy.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
+for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.py','catalog.py','SOURCES.md','family.py','stage.py','handoff.py','ps4_probe.h','ps4_probe_kernel.h','blit.py','fences.py','ps4_fence.h','ps4_scanout.h','test-scanout.c','test-fence.c','ps4_blit.h','ps4_recovery.h','family.patch','gladius.patch','gladius3d.patch','gladius-radv.patch','gladius-gl.patch','gl.cmd','ps4_pixels.h','render.py','radv.cmd','test-render.py','test-umd.cmd','test-wow.cpp','gl32.cmd','radv32.cmd','test-gl.py','test-gl.cpp','test-radv.py','test-radv.c','test-radv.cpp','compat.py','compat.txt','panel-assets.py','loader.cmd','loader32.cmd','probe32.cmd','loader.py','loader_hash.h','loader_hash32.h','loader_test.py','build.py','display.py','gladius_probe.h','gladius_sdma.h','gladius_packets.h','ps4_model.h','ps4_start.h','ps4gpu_ioctl.h','ps4_metrics.h','ps4_counters.h','counters.py','test-models.py','test-start.c','test-query.c','test-frames.cpp','test-telemetry.cpp','pattern.vert','pattern.frag','pattern.hlsl','shaders.py','verify.ps1','test-engine.c','test-frame-copy.c','test-gladius.c','test-stage-plan.ps1','test-signing-plan.ps1']:
     files['native/'+f]=root/'native'/f
 for f in ['Liverpool.exe','LiverpoolGpu.dll','Compact.exe']:files['Panel/'+f]=root/'Panel'/f
 for f in ['vulkan-1.dll','NOTICE.txt']:
@@ -39,6 +39,18 @@ for f in ['vulkan-1.dll','NOTICE.txt']:
     files[name]=root/name
 pin=bytes(int(s,16) for s in re.findall(r'0x([0-9a-f]{2})',(root/'native/loader_hash.h').read_text()))
 if sha256(files['Panel/Vulkan/vulkan-1.dll'].read_bytes()).digest()!=pin:raise ValueError('Vulkan loader hash')
+wow={line.split('  ',1)[1]:line.split('  ',1)[0] for line in (root/'build/probe32.sha256').read_text().splitlines()}
+if set(wow)!={'Probe.exe','LiverpoolGpu.dll'}:raise ValueError('WOW64 catalog')
+for name,digest in wow.items():
+    file=root/'Panel/Win32'/name
+    if sha256(file.read_bytes()).hexdigest()!=digest:raise ValueError(name)
+    files['Panel/Win32/'+name]=file
+for name in ['NOTICE.txt','vulkan-1.dll']:
+    file=root/'Panel/Win32/Vulkan'/name
+    if file.read_bytes()!=(root/'build/loader/panel32'/name).read_bytes():raise ValueError('WOW64 loader')
+    files['Panel/Win32/Vulkan/'+name]=file
+pin32=bytes(int(s,16) for s in re.findall(r'0x([0-9a-f]{2})',(root/'native/loader_hash32.h').read_text()))
+if sha256(files['Panel/Win32/Vulkan/vulkan-1.dll'].read_bytes()).digest()!=pin32:raise ValueError('WOW64 loader hash')
 soft={line.split('  ',1)[1]:line.split('  ',1)[0] for line in (root/'build/softgl.sha256').read_text().splitlines()}
 if set(soft)!={'SoftGL.exe','opengl32.dll','ps4gpu_gl.dll'}:raise ValueError('SoftwareGL catalog')
 for name,digest in soft.items():

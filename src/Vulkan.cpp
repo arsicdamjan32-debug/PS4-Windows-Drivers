@@ -5,7 +5,11 @@
 #define NOMINMAX
 #include <windows.h>
 #include <wincrypt.h>
+#ifdef _WIN64
 #include "../native/loader_hash.h"
+#else
+#include "../native/loader_hash32.h"
+#endif
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <vulkan/vulkan.h>
@@ -63,7 +67,7 @@ HMODULE panelLoader(const wchar_t*& reason) {
     if (!slash || slash-path+std::size(L"\\Vulkan\\vulkan-1.dll")>MAX_PATH) return nullptr;
     *slash=L'\0';
     wcscat_s(path,L"\\Vulkan");
-    reason=L"Extract Panel\\Vulkan from the matching kit.";
+    reason=sizeof(void*)==4?L"Extract Panel\\Win32\\Vulkan from the matching kit.":L"Extract Panel\\Vulkan from the matching kit.";
     ScopedLoaderFile dir{CreateFileW(path,FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                                      FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
     if (!dir.regular(true)) return nullptr;
@@ -138,18 +142,19 @@ struct VulkanProbe {
         module=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (module) return probe(host,msg);
         const DWORD code=GetLastError();
+        const wchar_t* system=sizeof(void*)==4?L"SysWOW64":L"System32";
         const DWORD attributes=GetFileAttributesW(path);
         const wchar_t* issue=systemLoaderIssue(code,attributes,GetLastError());
         const wchar_t* why=nullptr;
         module=panelLoader(why);
         if (!module) {
-            swprintf_s(msg,512,L"System32\\vulkan-1.dll %ls (Windows %lu). Install or repair the x64 Vulkan Runtime. %ls",issue,code,why);
+            swprintf_s(msg,512,L"%ls\\vulkan-1.dll %ls (Windows %lu). Install or repair the matching Vulkan Runtime. %ls",system,issue,code,why);
             return 0;
         }
         wchar_t detail[512]{};
         int passed=probe(host,detail);
-        swprintf_s(msg,512,L"Panel-only loader in use. %.285ls Separately, System32\\vulkan-1.dll %ls (Windows %lu). Install or repair the x64 Vulkan Runtime for games.",
-                   detail,issue,code);
+        swprintf_s(msg,512,L"Panel-only loader in use. %.285ls Separately, %ls\\vulkan-1.dll %ls (Windows %lu). Install or repair the matching Vulkan Runtime for games.",
+                   detail,system,issue,code);
         return passed;
     }
 
@@ -164,9 +169,9 @@ struct VulkanProbe {
         const VkResult result=(call); \
         if (result!=VK_SUCCESS) { \
             const wchar_t* hint=result==VK_ERROR_INITIALIZATION_FAILED ? \
-                                (host ? L" VK_ERROR_INITIALIZATION_FAILED. Check the x64 Vulkan driver (ICD)." : \
-                                 L" VK_ERROR_INITIALIZATION_FAILED. Check Startup details for Live WDDM Stage 8 and verify the x64 Vulkan driver (ICD).") : \
-                                result==VK_ERROR_INCOMPATIBLE_DRIVER ? L" Check the installed x64 Vulkan ICD." : \
+                                (host ? L" VK_ERROR_INITIALIZATION_FAILED. Check the matching Vulkan driver (ICD)." : \
+                                 L" VK_ERROR_INITIALIZATION_FAILED. Check Startup details for Live WDDM Stage 8 and verify the matching Vulkan driver (ICD).") : \
+                                result==VK_ERROR_INCOMPATIBLE_DRIVER ? L" Check the installed matching Vulkan ICD." : \
                                 result==VK_ERROR_EXTENSION_NOT_PRESENT ? L" Windows presentation support is missing." : L""; \
             swprintf_s(msg,512,L"%hs returned VkResult %d.%ls",#call,int(result),hint); \
             return 0; \
@@ -196,7 +201,7 @@ struct VulkanProbe {
             auto proc=reinterpret_cast<PFN_vkGetInstanceProcAddr>(reinterpret_cast<void*>(GetProcAddress(module,"vkGetInstanceProcAddr")));
             if(proc)properties2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(reinterpret_cast<void*>(proc(instance,"vkGetPhysicalDeviceProperties2")));
             if(!properties2){
-                wcscpy_s(msg,512,L"Vulkan 1.1 adapter identity queries are unavailable. Check the x64 runtime.");return 0;
+                wcscpy_s(msg,512,L"Vulkan 1.1 adapter identity queries are unavailable. Check the matching runtime.");return 0;
             }
         }
         bool identityMismatch=false;
@@ -237,7 +242,7 @@ struct VulkanProbe {
         if (!gpu) {
             wcscpy_s(msg,512,matched ? L"No Vulkan graphics queue supports Win32 presentation." :
                      identityMismatch ? L"The Vulkan device did not match the live PS4 PCI ID and adapter LUID. Check the installed ICD." :
-                     host ? L"No hardware Vulkan GPU found." : L"No PS4 Vulkan GPU found. Check the active x64 display driver and Vulkan ICD.");
+                     host ? L"No hardware Vulkan GPU found." : L"No PS4 Vulkan GPU found. Check the active matching display driver and Vulkan ICD.");
             return 0;
         }
         const float priority=1.f;

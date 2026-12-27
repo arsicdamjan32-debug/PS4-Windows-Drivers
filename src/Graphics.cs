@@ -137,14 +137,14 @@ partial class Dashboard {
         };
         var heading=GraphicText(p,"Global Gaming Experience",4,60,530,32,18,optionInk);
         heading.Font=new Font("Segoe UI Semibold",Math.Max(12,S(18)),FontStyle.Regular,GraphicsUnit.Pixel);
-        viewButton=ActionButton(p,"Basic View",S(1368),S(40),S(168),delegate{advanced=!advanced;SyncSwitches();});
+        viewButton=ActionButton(p,"Basic View",S(1348),S(40),S(188),delegate{advanced=!advanced;SyncSwitches();});
         viewButton.Height=S(40);viewButton.Font=Face(14);viewButton.BackColor=bg;viewButton.ForeColor=optionInk;
         viewButton.TextAlign=ContentAlignment.MiddleLeft;viewButton.Padding=new Padding(S(8),0,0,0);RoundPanel(viewButton);
         viewButton.FlatAppearance.BorderSize=S(2);viewButton.FlatAppearance.BorderColor=Color.FromArgb(65,65,65);
         viewButton.Paint+=delegate(object sender,PaintEventArgs e){
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             int a=S(advanced?23:17),b=S(advanced?17:23);
-            using(var pen=new Pen(soft,2))e.Graphics.DrawLines(pen,new[]{new Point(S(134),a),new Point(S(140),b),new Point(S(146),a)});
+            using(var pen=new Pen(soft,2))e.Graphics.DrawLines(pen,new[]{new Point(S(154),a),new Point(S(160),b),new Point(S(166),a)});
         };
         var header=Block(p,8,104,1528,181);RoundPanel(header);
         var info=Block(header,0,0,382,181);info.BackColor=Color.FromArgb(48,48,48);

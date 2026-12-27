@@ -9,17 +9,12 @@ using System.Text;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
 
-internal static class Gpu {
+internal static partial class Gpu {
     [DllImport("LiverpoolGpu.dll")] internal static extern IntPtr OpenMonitor(int host);
     [DllImport("LiverpoolGpu.dll")] internal static extern void CloseMonitor(IntPtr handle);
     [DllImport("LiverpoolGpu.dll")] internal static extern int CheckEngineCounters();
     [DllImport("LiverpoolGpu.dll")] internal static extern void SampleGame(IntPtr handle,int pid,out int game,out int temp,out int load);
     [DllImport("LiverpoolGpu.dll")] internal static extern void Sample(IntPtr handle, out int temp, out int load);
-    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int DrawTest(int host, StringBuilder text);
-    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int PresentTest(int host, StringBuilder text);
-    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int Dx12Test(int host,StringBuilder text);
-    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int VulkanTest(int host, StringBuilder text);
-    [DllImport("LiverpoolGpu.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] internal static extern int DxInventory(StringBuilder text);
     [DllImport("kernel32.dll")] internal static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
     internal static string Digest(string path) {
         using(var f=File.OpenRead(path)) using(var hash=SHA256.Create())

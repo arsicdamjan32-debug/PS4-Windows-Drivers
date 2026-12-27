@@ -8,7 +8,14 @@ partial class Dashboard {
     const int HardwareTests=4;
     static readonly string[] apiNames={"OpenGL","Vulkan","Direct3D 11","Direct3D 12","D3D11 WARP","CPU OpenGL"};
     static readonly string[] apiCodes={"gl","vk","dx","dx12","warp","gl-soft"};
-    readonly string[] outcomes=new string[apiNames.Length];
+    readonly string[] outcomes=new string[apiNames.Length],wowOutcomes=new string[3];
+    readonly bool[] showingWow=new bool[apiNames.Length];
+    Button runWow;
+    string ProbeDetails(int i){
+        var x64=outcomes[i];var x86=i<3?wowOutcomes[i]:null;
+        if(x64==null && x86==null)return apiResults[i].Text;
+        return (x64==null?"":"x64    "+x64)+(x86==null?"":(x64==null?"":"\n\n")+"x86    "+x86);
+    }
     readonly Label[] apiResults=new Label[apiNames.Length];
     readonly Button[] testButtons=new Button[apiNames.Length+1];
     Label gameOutcome,bootLabel;
@@ -16,7 +23,7 @@ partial class Dashboard {
     bool probing;
     int deviceGeneration;
     void ClearTests(){
-        deviceGeneration++;inventory="";
+        deviceGeneration++;inventory="";Array.Clear(wowOutcomes,0,wowOutcomes.Length);Array.Clear(showingWow,0,showingWow.Length);
         for(int i=0;i<outcomes.Length;i++){outcomes[i]=null;apiResults[i].Text="Not tested";apiResults[i].ForeColor=muted;}
     }
     void UpdateBootLabels(){
@@ -42,7 +49,9 @@ partial class Dashboard {
     }
     void BuildTests(){
         var p=pages[7];
-        Caption(p,"Graphics tests",0,0,300,42,16,white,true);
+        Caption(p,"Graphics tests",0,0,190,42,16,white,true);
+        runWow=ActionButton(p,"Run x86",199,4,112,delegate{Probe(-2);});
+        tips.SetToolTip(runWow,"Run the 32-bit OpenGL, Vulkan and D3D11 tests. Select a result to compare x86 and x64.");
         ActionButton(p,"Advisors",324,4,136,delegate{SelectPage(8);});
         ActionButton(p,"Startup details",472,4,146,delegate{Details("Startup details",bootLabel.Text+"\n"+dev.PnpStatus+"\n\n"+dev.StartupAdvice(live.Caps,live.Power)+"\n"+dev.StageState+"\n"+dev.StartReport+"\n"+dev.EngineReport+"\n"+dev.Components+"\n"+dev.RecoveryReport+"\n"+DriverReport()+"\n"+inventory);});
         testButtons[apiNames.Length]=ActionButton(p,"Run GPU tests",631,4,153,delegate{Probe(-1);},true);
@@ -58,8 +67,8 @@ partial class Dashboard {
             Caption(title,details[i],12,25,151,25,9,muted);
             var l=apiResults[i]=Caption(line,"",184,1,647,53,9,muted);
             var accent=Card(line,166,0,3,55);
-            l.TextChanged+=delegate{accent.BackColor=l.Text=="Running..."?hot:outcomes[id]==null?control:Passed(id)?Color.FromArgb(83,188,151):Color.Salmon;};
-            l.Cursor=Cursors.Hand;l.Click+=delegate{Details(apiNames[id],outcomes[id]??l.Text);};
+            l.TextChanged+=delegate{accent.BackColor=l.Text=="Running..."?hot:(showingWow[id]?wowOutcomes[id]:outcomes[id])==null?control:Passed(id,showingWow[id])?Color.FromArgb(83,188,151):Color.Salmon;};
+            l.Cursor=Cursors.Hand;l.Click+=delegate{Details(apiNames[id],ProbeDetails(id));};
             testButtons[i]=ActionButton(line,"Run",848,10,95,delegate{Probe(id);});
         }
         var summary=Card(p,0,453,960,81);
@@ -74,14 +83,15 @@ partial class Dashboard {
         if(id==2 && value.Contains("only software"))return "Only software adapters were found. Open Advisors to check the PS4 driver startup.";
         return value;
     }
-    static async Task<string> RunDiagnostic(string command,System.Diagnostics.ProcessStartInfo game=null){
-        try{return await Task.Run(()=>GlProbe.RunChild(command,game));}
+    static async Task<string> RunDiagnostic(string command,System.Diagnostics.ProcessStartInfo game=null,bool wow=false){
+        try{return await Task.Run(()=>GlProbe.RunChild(command,game,wow));}
         catch(Exception ex){return "Probe unavailable ("+ex.GetType().Name+")";}
     }
     void SetTesting(bool value){
         probing=value;
         if(IsDisposed || Disposing)return;
         foreach(var b in testButtons)b.Enabled=!value;
+        runWow.Enabled=!value;
         LaunchState();arm.Enabled=!value && !installing && dev.CanRequest8;reset.Enabled=!value && !installing && dev.CanRender;
         if(!value){
             foreach(var label in apiResults)if(label.Text=="Waiting" || label.Text=="Running...")label.Text="Skipped";
@@ -98,18 +108,22 @@ partial class Dashboard {
     }
     // Launch preflight uses exactly the same isolated tests as this page. A
     // previous pass, CPU comparison or free-form diagnostic text never suffices.
-    async Task<string> ProbeOne(int i,int generation,System.Diagnostics.ProcessStartInfo game=null){
-        notice.Text="Testing "+apiNames[i]+" in a separate process...";
-        outcomes[i]=null;apiResults[i].Text="Running...";apiResults[i].ForeColor=white;
+    async Task<string> ProbeOne(int i,int generation,System.Diagnostics.ProcessStartInfo game=null,bool wow=false){
+        if(wow && i>=wowOutcomes.Length)throw new InvalidOperationException("This 32-bit API is unavailable.");
+        string arch=wow?"x86":"x64";
+        notice.Text="Testing "+arch+" "+apiNames[i]+" in a separate process...";
+        showingWow[i]=wow;
+        var records=wow?wowOutcomes:outcomes;
+        records[i]=null;apiResults[i].Text="Running...";apiResults[i].ForeColor=white;
         if(game==null && i<HardwareTests){
             var test=new Game{Exe=Application.ExecutablePath};
             test.Options[5]=1; // never turn a hardware test into a CPU comparison
             game=test.BuildInfo(profiles[global.SelectedIndex],ApiSettings);
         }
-        string value=await RunDiagnostic(apiCodes[i],game);
+        string value=await RunDiagnostic(apiCodes[i],game,wow);
         if(IsDisposed || Disposing || generation!=deviceGeneration)return null;
-        outcomes[i]=DateTime.UtcNow.ToString("u")+"    "+value;
-        apiResults[i].Text=BriefResult(i,value);
+        records[i]=DateTime.UtcNow.ToString("u")+"    "+value;
+        apiResults[i].Text=arch+"    "+BriefResult(i,value);
         apiResults[i].ForeColor=ProbeSucceeded(i,value)?white:Color.Salmon;
         return value;
     }
@@ -119,17 +133,19 @@ partial class Dashboard {
         int generation=deviceGeneration;
         SetTesting(true);
         try{
+            bool wow=target==-2;
+            int tests=wow?wowOutcomes.Length:target<0?HardwareTests:apiNames.Length;
             if(target<0){
-                for(int n=0;n<HardwareTests;n++){outcomes[n]=null;apiResults[n].Text="Waiting";apiResults[n].ForeColor=muted;}
+                for(int n=0;n<tests;n++){showingWow[n]=wow;(wow?wowOutcomes:outcomes)[n]=null;apiResults[n].Text="Waiting";apiResults[n].ForeColor=muted;}
                 notice.Text="Reading DXGI and kernel adapter state...";
                 string value=await RunDiagnostic("inventory");
                 if(IsDisposed || Disposing || generation!=deviceGeneration)return;
                 inventory=value;
                 if(inventory.StartsWith("Timeout")){notice.Text="Adapter query timed out. Save a report before retrying.";return;}
             }
-            for(int i=0;i<(target<0?HardwareTests:apiNames.Length);i++){
+            for(int i=0;i<tests;i++){
                 if(target>=0 && target!=i)continue;
-                string value=await ProbeOne(i,generation);
+                string value=await ProbeOne(i,generation,null,wow);
                 if(value==null)return;
                 if(value.StartsWith("Timeout")){
                     notice.Text="Timed out. Further tests stopped. Save the report and check driver health.";return;

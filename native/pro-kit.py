@@ -32,7 +32,7 @@ def package():
             if base.read(name) != (root/name).read_bytes():
                 raise ValueError('Rebuild the matching kit before packaging ' + name)
         for name in base.namelist():
-            if name.startswith(('ps4gpu/licenses/', 'Panel/Vulkan/', 'SoftwareGL/')) or name in (
+            if name.startswith(('ps4gpu/licenses/', 'Panel/Vulkan/', 'Panel/Win32/', 'SoftwareGL/')) or name in (
                 'Panel/LiverpoolGpu.dll', 'ps4gpu/set-stage.cmd', 'THIRD-PARTY.md',
                 'native/SOURCES.md', 'native/gladius-gl.patch', 'native/gladius-radv.patch',
                 'ps4gpu/NOTICE.txt', 'ps4gpu/NOTICE', 'ps4gpu/LICENSE.md', 'ps4gpu/THIRD-PARTY.md'):
@@ -62,7 +62,7 @@ def package():
         panel = Path(tmp) / 'Liverpool.exe'
         subprocess.run([csc, '/nologo', '/target:winexe', '/platform:x64', '/define:PRO_ONLY',
                         '/resource:' + str(manifest) + ',payload.sha256', '/resource:src/Sign.ps1,Sign.ps1',
-                        '/resource:build/softgl.sha256,softgl.sha256',
+                        '/resource:build/softgl.sha256,softgl.sha256', '/resource:build/probe32.sha256,probe32.sha256',
                         '/optimize+', '/codepage:65001', '/out:' + str(panel), '/reference:System.IO.Compression.dll',
                         '/reference:System.Web.Extensions.dll', *sorted((root / 'src').glob('*.cs'))], cwd=root, check=True)
         files['Panel/Liverpool.exe'] = panel.read_bytes()

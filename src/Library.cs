@@ -221,7 +221,7 @@ partial class Dashboard {
     internal static string LocalGraphics(string exe){
         var found=new List<string>();
         string dir=Path.GetDirectoryName(exe);
-        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll","d3d9.dll","libEGL.dll","libGLESv2.dll"})
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","ps4gpu_gl32.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll","d3d9.dll","libEGL.dll","libGLESv2.dll"})
             if(File.Exists(Path.Combine(dir,dll)))found.Add(dll);
         return found.Count==0?"None detected":String.Join(", ",found);
     }
@@ -320,10 +320,12 @@ partial class Dashboard {
         return d.BootStatus(sample.Caps,sample.Power)+"\n\n"+advice;
     }
     static void RequireGameFiles(string file,int routes){
-        if(GameType(file)!="64-bit")throw new InvalidOperationException("Require PS4 GPU only verifies x64 games. Choose the game's 64-bit executable.");
+        string architecture=GameType(file);
+        if(architecture!="64-bit" && architecture!="32-bit")throw new InvalidOperationException("Use a Windows x86 or x64 executable for a PS4 GPU launch.");
+        if(architecture=="32-bit" && (routes&Dx12Route)!=0)throw new InvalidOperationException("The PS4 Direct3D 12 driver is x64 only. Select the 64-bit game binary.");
         if(HasSoftwareReceipt(file))throw new InvalidOperationException("Use Check game > Undo CPU OpenGL before testing the PS4 GPU.");
         string dir=Path.GetDirectoryName(file);
-        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll"}){
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","ps4gpu_gl32.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll"}){
             int api=dll=="vulkan-1.dll"?VkRoute:dll=="dxgi.dll"?(DxRoute|Dx12Route):dll=="d3d11.dll"?DxRoute:dll=="d3d12.dll"?Dx12Route:GlRoute;
             if((routes&api)!=0 && File.Exists(Path.Combine(dir,dll)))
                 throw new InvalidOperationException("The game's local "+dll+" can override the verified GPU route. Use Check game to review local files. Clean launch skips GPU verification.");
@@ -334,13 +336,21 @@ partial class Dashboard {
     // parent environment, game directory and Windows runtime untouched.
     FileStream gameLoader;
     static string LoaderFolder {get{return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Vulkan");}}
-    static bool MissingVulkan(){
-        try{File.GetAttributes(Path.Combine(Environment.SystemDirectory,"vulkan-1.dll"));return false;}
+    static string WowLoaderFolder {get{return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Win32","Vulkan");}}
+    static string LoaderState(){
+        try{return "x64 "+(MissingVulkan(false)?"missing":"present")+"    /    x86 "+(MissingVulkan(true)?"missing":"present");}
+        catch(IOException){return "Loader status unavailable";}catch(UnauthorizedAccessException){return "Loader access unavailable";}
+    }
+    static bool MissingVulkan(bool wow){
+        string system=wow?Environment.GetFolderPath(Environment.SpecialFolder.SystemX86):Environment.SystemDirectory;
+        if(String.IsNullOrEmpty(system))throw new IOException("The WOW64 system directory is unavailable.");
+        try{File.GetAttributes(Path.Combine(system,"vulkan-1.dll"));return false;}
         catch(FileNotFoundException){return true;}
     }
-    static FileStream UsePrivateLoader(ProcessStartInfo info,string dir){
+    static FileStream UsePrivateLoader(ProcessStartInfo info,string dir,bool wow=false){
+        const string sha32="92FD925755F66D6A72F00C75F3D5A51753BC6E6689D26EB836C659384B60F123"; // native/loader_hash32.h
         const string sha="0F02AF6F59E99A2C05843D73601F4BFD78C04877846C8B0B426A221C416B7869"; // native/loader_hash.h
-        const string error="Cannot verify the private Vulkan loader. Extract the original kit or install the x64 Vulkan Runtime.";
+        const string error="Cannot verify the private Vulkan loader. Extract the original kit or install the matching Vulkan Runtime.";
         dir=Path.GetFullPath(dir);
         if(dir.Contains(";") || dir.StartsWith(@"\\",StringComparison.Ordinal))throw new IOException(error);
         for(var parent=new DirectoryInfo(dir);parent!=null;parent=parent.Parent)
@@ -353,7 +363,7 @@ partial class Dashboard {
         string path=Path.Combine(dir,"vulkan-1.dll");
         var held=File.OpenRead(path);
         try{
-            if(Gpu.Digest(path)!=sha)throw new IOException(error);
+            if(Gpu.Digest(path)!=(wow?sha32:sha))throw new IOException(error);
             string old=info.EnvironmentVariables["PATH"];
             info.EnvironmentVariables["PATH"]=String.IsNullOrEmpty(old)?dir:dir+";"+old;
             return held;
@@ -382,6 +392,10 @@ partial class Dashboard {
         using(var held=UsePrivateLoader(child,LoaderFolder))
             check(held.CanRead && child.EnvironmentVariables["PATH"].StartsWith(LoaderFolder,StringComparison.OrdinalIgnoreCase) &&
                 old==Environment.GetEnvironmentVariable("PATH"),"Pinned Vulkan loader is offered only on the game PATH");
+        using(var held=UsePrivateLoader(child,WowLoaderFolder,true))
+            check(held.CanRead && child.EnvironmentVariables["PATH"].StartsWith(WowLoaderFolder,StringComparison.OrdinalIgnoreCase),"Use the pinned WOW64 loader only for a 32-bit child");
+        bool wrong=false;try{UsePrivateLoader(child,LoaderFolder,true).Dispose();}catch(IOException){wrong=true;}
+        check(wrong,"Reject an x64 private loader for an x86 child");
         string fixture=Path.Combine(root,"loader-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixture);
         string file=Path.Combine(fixture,"vulkan-1.dll"),extra=Path.Combine(fixture,"unexpected.dll");
         try{
@@ -401,12 +415,13 @@ partial class Dashboard {
         int generation=deviceGeneration;
         var selected=Selected;
         string file=g.Exe,stamp=ProfileStamp(g);
+        bool wow=launchType=="32-bit";
         var modified=File.GetLastWriteTimeUtc(file);
         SetTesting(true);
         try{
             for(int i=0;i<HardwareTests;i++){
                 if((routes&(1<<i))==0)continue;
-                string value=await ProbeOne(i,generation,info);
+                string value=await ProbeOne(i,generation,info,wow);
                 if(IsDisposed || Disposing)return false;
                 RefreshDevice();
                 if(value==null || generation!=deviceGeneration || dev.Generation!=source.Generation ||
@@ -418,10 +433,11 @@ partial class Dashboard {
                     Details(notice.Text,value);return false;
                 }
                 if(i==1 && value.Contains("Panel-only loader")!=usePrivate)
-                    throw new InvalidOperationException("Vulkan loader changed or failed. Check the system x64 Vulkan Runtime.");
+                    throw new InvalidOperationException("Vulkan loader changed or failed. Check the system matching Vulkan Runtime.");
             }
             RequireGameFiles(file,routes);
-            if((routes&VkRoute)!=0 && MissingVulkan()!=usePrivate)throw new IOException("Vulkan runtime changed. Try again.");
+            if(GameType(file)!=launchType)throw new IOException("Game architecture changed. Try again.");
+            if((routes&VkRoute)!=0 && MissingVulkan(wow)!=usePrivate)throw new IOException("Vulkan runtime changed. Try again.");
             return true;
         }finally{SetTesting(false);}
     }
@@ -436,6 +452,7 @@ partial class Dashboard {
         if(Selected!=null)Save();
         var info=unmodified?g.CleanLaunch():g.LaunchInfo(profiles[global.SelectedIndex],ApiSettings);
         launchType=GameType(info.FileName);
+        bool wow=launchType=="32-bit";
         bool gpu=!unmodified && (g.Options[5]==0?profiles[global.SelectedIndex][5]:g.Options[5])==1;
         int routes=0;bool usePrivate=false;
         string stamp=gpu?ProfileStamp(g):"";
@@ -445,15 +462,16 @@ partial class Dashboard {
         if(gpu){
             string block=HardwareBlock(current,live);
             if(block.Length!=0){SelectPage(7);Details("Launch stopped • PS4 GPU unavailable",block);return;}
+            if(wow && !current.LatestRender)throw new InvalidOperationException("Update the PS4 driver for verified 32-bit hardware launches.");
             routes=DirectRoutes(GameCheck.Scan(g.Exe));
             if(routes==0){RequireGameFiles(g.Exe,0);routes=ChooseRoute();}
             if(routes==0)return;
             RequireGameFiles(g.Exe,routes);
             var names=new List<string>();
             for(int i=0;i<HardwareTests;i++)if((routes&(1<<i))!=0)names.Add(apiNames[i]);
-            warning="Test "+String.Join(", ",names)+" on the PS4 GPU first. Games may choose a different renderer after launch.\n";
-            usePrivate=(routes&VkRoute)!=0 && MissingVulkan();
-            if(usePrivate)warning+="System Vulkan loader missing. Try the verified loader on this game's PATH only. Some games still require the x64 Vulkan Runtime.\n";
+            warning="Test "+launchType+" "+String.Join(", ",names)+" on the PS4 GPU first. Games may choose a different renderer after launch.\n";
+            usePrivate=(routes&VkRoute)!=0 && MissingVulkan(wow);
+            if(usePrivate)warning+="System Vulkan loader missing. Try the verified loader on this game's PATH only. Some games still require the matching Vulkan Runtime.\n";
         }
         if(comparison!=0){
             if(!HardwareReady(current,live) || launchType!="64-bit" || !unmodified)return;
@@ -478,7 +496,7 @@ partial class Dashboard {
         UpdateTestSummary();
         if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
         try{
-            if(usePrivate)gameLoader=UsePrivateLoader(info,LoaderFolder);
+            if(usePrivate)gameLoader=UsePrivateLoader(info,wow?WowLoaderFolder:LoaderFolder,wow);
             launchedUtc=DateTime.UtcNow;
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");

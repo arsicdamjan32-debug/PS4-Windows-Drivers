@@ -128,7 +128,9 @@ struct DxProbe {
             wcscpy_s(msg,512,L"D3D11 returned an unexpected adapter or software route.");return 0;
         }
         if(!host){
-            if(!GetModuleHandleW(L"amdgpu_wddm_dxvk.dll") || !GetModuleHandleW(L"amdgpu_wddm_radv_d3d11.dll") || GetModuleHandleW(L"bc250d3d.dll")){
+            const wchar_t* dxvk=sizeof(void*)==8?L"amdgpu_wddm_dxvk.dll":L"amdgpu_wddm_dxvk32.dll";
+            const wchar_t* radv=sizeof(void*)==8?L"amdgpu_wddm_radv_d3d11.dll":L"amdgpu_wddm_radv_d3d1132.dll";
+            if(!GetModuleHandleW(dxvk) || !GetModuleHandleW(radv) || GetModuleHandleW(L"bc250d3d.dll") || GetModuleHandleW(L"bc250d3d32.dll")){
                 wcscpy_s(msg,512,L"The PS4 DXVK + RADV route could not be confirmed. Check stage 8 and CPU overrides.");return 0;
             }
             route=L"D3D11 via DXVK + RADV";

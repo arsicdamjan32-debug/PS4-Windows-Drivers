@@ -91,8 +91,8 @@ partial class Dashboard {
             ActionButton(row,actions[i],790,37,151,delegate{if(item==2)Report();else SelectPage(item);});
         }
     }
-    bool Passed(int i){
-        string record=outcomes[i];
+    bool Passed(int i,bool wow=false){
+        string record=wow?wowOutcomes[i]:outcomes[i];
         if(record==null)return false;
         int split=record.IndexOf("    ",StringComparison.Ordinal);
         return split>=0 && ProbeSucceeded(i,record.Substring(split+4));
@@ -116,9 +116,7 @@ partial class Dashboard {
         advice[1].Text=!wddm?"Confirm live Stage 8 before testing a GPU game. WARP and CPU OpenGL only verify software rendering.":
             outcomes[0]!=null && !Passed(0)?"Open the OpenGL test result. In Games > Check game, undo any local CPU OpenGL override and run the GPU test again.":
             "Run the GPU tests for the game's graphics API. Check game shows detected libraries and recent crash details.";
-        advice[2].Text=!System.IO.File.Exists(System.IO.Path.Combine(Environment.SystemDirectory,"vulkan-1.dll"))?
-            "No system loader found. Profiled x64 games may use the bundled loader. Install the official runtime for wider support. Run the Vulkan GPU test.":
-            "The system loader is present. Run the Vulkan test to check device discovery and the GPU transfer. Open the result for details.";
+        advice[2].Text=LoaderState()+". Run GPU tests for x64 or Run x86 for older games. Verified launches can try the bundled loader when a system file is missing.";
     }
     internal void CheckNavigation(Action<bool,string> check){
         if(!preview)throw new InvalidOperationException();

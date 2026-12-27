@@ -192,7 +192,7 @@ partial class Dashboard:Form {
                 report.AppendLine("From this boot    startup="+dev.CurrentStart+"    engine="+dev.CurrentEngine);
                 report.AppendLine("Stage advice    "+dev.StartupAdvice(live.Caps,live.Power));
             }
-            report.AppendLine("System32 Vulkan loader file    "+(File.Exists(Path.Combine(Environment.SystemDirectory,"vulkan-1.dll"))?"present":"absent or inaccessible"));
+            report.AppendLine("Vulkan system loaders    "+LoaderState());
             if(inventory!="")report.AppendLine("Adapter inventory    "+inventory);
             report.AppendLine(result.Text);
             if(lastDraw!="")report.AppendLine("Last draw test this session    "+lastDraw);
@@ -204,12 +204,14 @@ partial class Dashboard:Form {
             report.AppendLine(HealthText());
             report.AppendLine(modeInfo);
             report.AppendLine(DriverReport());
-            for(int i=0;i<apiNames.Length;i++)if(outcomes[i]!=null)report.AppendLine(apiNames[i]+" test    "+outcomes[i]);
+            for(int i=0;i<apiNames.Length;i++)if(outcomes[i]!=null)report.AppendLine(apiNames[i]+" x64 test    "+outcomes[i]);
+            for(int i=0;i<wowOutcomes.Length;i++)if(wowOutcomes[i]!=null)report.AppendLine(apiNames[i]+" x86 test    "+wowOutcomes[i]);
             if(lastGame!="")report.AppendLine("Last game launch    "+lastGame);
             if(Selected!=null){
                 string name=Path.GetFileName(Selected.Exe);
                 report.AppendLine("Selected game    "+name+"    "+GameType(Selected.Exe));
                 report.AppendLine(GameCheck.Scan(Selected.Exe));
+                report.AppendLine(RenderOptions.Describe(Selected.BuildInfo(profiles[global.SelectedIndex],ApiSettings)));
                 report.AppendLine("Game folder graphics files    "+LocalGraphics(Selected.Exe));
                 report.AppendLine("Local CPU OpenGL receipt    "+(HasSoftwareReceipt(Selected.Exe)?"present":"none"));
                 report.AppendLine(RecentGameFault(name));

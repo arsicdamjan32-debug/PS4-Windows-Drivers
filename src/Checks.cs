@@ -518,6 +518,12 @@ internal static class Checks {
             string value=GlProbe.RunChild(probe);check(value.StartsWith("Passed"),probe+"   "+value);
         }
         foreach(var probe in new[]{"gl","vk","dx","dx12","draw"})check(GlProbe.RunChild(probe).StartsWith("Failed"),"Reject development GPU in PS4 "+probe+" mode");
+        foreach(var api in new[]{"gl","vk","dx"}){
+            string result32=GlProbe.RunChild(api+"-host",null,true);
+            check(api=="gl"?result32.Contains("OpenGL x86") && result32.StartsWith("Pixel readback"):result32.StartsWith("Passed") && result32.Contains("pixels"),"x86 "+api+"    "+result32);
+            check(GlProbe.RunChild(api,null,true).StartsWith("Failed"),"Reject development GPU in x86 "+api+" console mode");
+        }
+        check(GlProbe.RunChild("dx12",null,true).StartsWith("Unavailable"),"No x86 D3D12 driver in this kit");
         check(Gpu.CheckEngineCounters()==1,"Match PS4 engine LUID and whole game PID, reject collisions and overflow");
         var monitor=Gpu.OpenMonitor(1);check(monitor!=IntPtr.Zero,"Host monitor");
         try{

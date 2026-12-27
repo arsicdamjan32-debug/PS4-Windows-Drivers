@@ -1,4 +1,4 @@
-"""Run from an x64 VS 2022 Developer prompt after building native/loader.cmd.
+"""Run from VS 2022 x64 after native/loader.cmd, or x86 with --wow after native/loader32.cmd.
 
 The test wrapper simulates a missing or malformed System32 loader in a temporary
 folder. No system files, registration or game files are changed. --gpu requires
@@ -28,7 +28,7 @@ int wmain(int argc, wchar_t** argv) {
 """
 
 
-def test(folder, gpu):
+def test(folder, gpu, wow):
     harness = folder/'check.cpp'
     harness.write_text(WRAPPER)
     exe = folder/'check.exe'
@@ -36,8 +36,8 @@ def test(folder, gpu):
                     '/I'+str(ROOT/'src'), '/I'+str(ROOT/'build/base/driver/kmd'),
                     '/I'+str(ROOT/'build/mesa-pro/mesa/include'), str(harness), 'advapi32.lib','user32.lib'],
                    cwd=folder, check=True)
-    loader = WORK/'panel/vulkan-1.dll'
-    pin = bytes(int(x,16) for x in re.findall(r'0x([\da-f]{2})', (ROOT/'native/loader_hash.h').read_text()))
+    loader = WORK/('panel32' if wow else 'panel')/'vulkan-1.dll'
+    pin = bytes(int(x,16) for x in re.findall(r'0x([\da-f]{2})', (ROOT/'native'/('loader_hash32.h' if wow else 'loader_hash.h')).read_text()))
     assert sha256(loader.read_bytes()).digest() == pin
     path = folder/'simulated-system32/vulkan-1.dll'
     path.parent.mkdir()
@@ -73,6 +73,7 @@ def test(folder, gpu):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--gpu', action='store_true')
+    parser.add_argument('--wow', action='store_true')
     args = parser.parse_args()
     with TemporaryDirectory(dir=WORK) as folder:
-        test(Path(folder), args.gpu)
+        test(Path(folder), args.gpu, args.wow)
