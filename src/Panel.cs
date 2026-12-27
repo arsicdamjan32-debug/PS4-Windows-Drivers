@@ -91,7 +91,7 @@ partial class Dashboard:Form {
         handoff.Text=dev.ProReport!=""?dev.ProReport:dev.StoreStatus+(pro?Environment.NewLine+"The Gladius driver records the display handoff when it starts.":"");
         startup.Text=dev.StartReport!=""?dev.StartReport:"No startup record available. After installing the driver, restart and let the desktop run for two minutes, then select Refresh.";
         install.Enabled=!installing && dev.Reason=="";
-        install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":installing?"Installing…":"Install driver";
+        install.Text=InstallLabel();
         if(!preview && dev.Bound && dev.Edk && !dev.Excluded)monitor=Gpu.OpenMonitor(0);
         if(!pro && !dev.Wddm)notice.Text="Connect a supported console to enable driver actions.";
         UpdateHome();
@@ -100,7 +100,7 @@ partial class Dashboard:Form {
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
         result.ForeColor=mint;result.Text=dev.Reason!=""?dev.Reason:dev.Offer3D?"Optional Pro x64 3D test. Back up Windows before replacing this display driver.":
-            dev.CanInstallFresh3D?"Install driver offers display only or experimental 3D setup. Both start in display mode.":
+            dev.CanInstallFresh3D?"Choose Install + Stage 8 for the Pro GPU test or choose the display-only option. Both start in display mode.":
             dev.StoreStatus+ (dev.Wddm?". Starts at Stage 0." : ". Install display first, then restart to check Pro 3D eligibility.");
         Poll();UpdateBootLabels();
     }
@@ -124,26 +124,33 @@ partial class Dashboard:Form {
             var d=Device.Scan();Install.RequireMatch(d,dev.Id);
             bool guided=false;
             if(d.CanInstallFresh3D || (d.Firmware && (d.Liverpool || d.Select3D))){
-                string normal=d.CanInstallFresh3D?"install the display-only driver":"install the driver at Stage 0 without a reminder";
-                var choice=MessageBox.Show(this,"Include experimental GPU setup for "+d.Name+"?\n\nYes installs the 3D driver at Stage 0. After restarting, reopen Liverpool to continue to Stage 8 once the desktop is confirmed.\n\nChoose No to "+normal+". Keep a recovery USB ready. The test driver can hang Windows or leave HDMI blank.","Liverpool driver setup",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2);
+                var choice=ChooseInstall(d);
                 if(choice==DialogResult.Cancel)return;
                 guided=choice==DialogResult.Yes;
             }
             bool fresh=guided && d.CanInstallFresh3D;
+            bool request=guided && (fresh || d.CanInstall3D);
             Install.SelectPayload(d,dev.Id,fresh);
             await Task.Run(()=>Install.Verify(d));
             install.Text="Installing…";
             int exit=await Task.Run(()=>{
-                using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,(fresh?"--install-render ":"--install ")+d.Id){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
+                using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,(request?(fresh?"--install-render-8 ":"--install-8 "):"--install ")+d.Id){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
                     p.WaitForExit();return p.ExitCode;
                 }
             });
             installing=false;RefreshDevice();
-            if(exit==0 || exit==3){
-                setupPrompted=true;
+            if(exit==0 || exit==3 || exit==Install.InstalledRequest){
+                startupTicks=0;setupPrompted=true;
                 if(File.Exists(SetupFile))File.Delete(SetupFile);
+                if(exit==Install.InstalledRequest){
+                    result.Text=dev.InstallNeedsRestart?"Stage 8 saved with the driver. Restart Windows once, wait two minutes and reopen Liverpool.":
+                        dev.Stage=="8" && dev.InstallReceipt?dev.StartupAdvice(live.Caps,live.Power):"Install request changed. Save a report before restarting.";
+                    notice.Text="Open GPU setup to check progress. Do not press Stage 8 again.";
+                    return;
+                }
                 if(guided){
-                    result.Text="Driver accepted. Restart Windows and reopen Liverpool to continue Stage 8 after desktop confirmation.";
+                    result.Text="Windows accepted the driver at Stage 0. Reopen Liverpool after restart for the Stage 8 prompt.";
+                    notice.Text="Stage 8 is pending. Let the desktop stabilize and check GPU setup before continuing.";
                     Directory.CreateDirectory(Path.GetDirectoryName(SetupFile));
                     using(var writer=new StreamWriter(new FileStream(SetupFile,FileMode.CreateNew,FileAccess.Write,FileShare.None)))
                         writer.Write(d.SetupStamp(DateTime.UtcNow));
@@ -153,18 +160,22 @@ partial class Dashboard:Form {
             if(exit==3)result.Text="Windows accepted the driver. Restart, then use Refresh to check the device.";
             else if(exit==0)result.Text=dev.Current?"Installed and detected. Save a report for the driver version and recovery INF.":"Windows accepted the package. Driver binding is unconfirmed. Restart and check Device Manager.";
             else if(exit==2)result.Text="Installation cancelled.";
+            else if(request && dev.Pro3D && dev.Version=="1.1.0.7" && dev.Instance==d.Instance)
+                result.Text="Windows selected the driver but setup could not verify Stage 8. Open GPU setup and save a report before restarting.";
             else result.Text="Installation failed. Check the Windows setupapi.dev.log file.";
         }catch(Exception e){Error(e);}finally{
-            installing=false;LaunchState();install.Text=dev.Offer3D?"Install 3D test":dev.Upgrade && !installing?"Update driver":dev.Bound?"Installed":"Install driver";install.Enabled=dev.Reason=="";
+            installing=false;LaunchState();install.Text=InstallLabel();install.Enabled=dev.Reason=="";
         }
     }
     void Report(){
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.8.3-pro.1 PS4 Pro only    ":"Liverpool v0.8.3-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.8.4-pro.1 PS4 Pro only    ":"Liverpool v0.8.4-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
+            report.AppendLine("Device status    "+dev.PnpStatus);
+            report.AppendLine("Stage 8 requested during setup    "+(dev.Stage=="8" && dev.InstallReceipt));
             report.AppendLine("Firmware table   "+dev.Marker+"    Test mode   "+dev.TestMode);
             report.AppendLine(dev.StoreStatus);
             if(dev.Wddm)report.AppendLine("Last engine step   "+(dev.EngineReport==""?"unavailable":dev.EngineReport));
@@ -185,6 +196,7 @@ partial class Dashboard:Form {
             if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
             report.AppendLine("CPU   "+values[2].Text);
             report.AppendLine(CpuReport());
+            report.AppendLine(CoolingStatus());
             if(active!=null)report.AppendLine(GameGpuSummary());
             report.AppendLine(HealthText());
             report.AppendLine(modeInfo);
@@ -281,6 +293,7 @@ partial class Dashboard:Form {
 }
 static class App {
     [STAThread] public static int Main(string[] args){
+        if(args.Length==1 && args[0]=="--cpu-check-child"){System.Threading.Thread.Sleep(1500);return 0;}
         if(args.Length==1 && args[0].StartsWith("--probe-",StringComparison.Ordinal)){
             try{return GlProbe.Dispatch(args[0]);}catch(Exception ex){Console.WriteLine(ex.GetType().Name);return 7;}
         }
@@ -289,7 +302,8 @@ static class App {
             if(args.Length==2 && args[0]=="--self-test")return Checks.Run(args[1]);
             if(args.Length==1 && (args[0]=="--copy-once" || args[0]=="--cancel-copy"))return Install.CopyTest(args[0]=="--copy-once");
             if(args.Length==1 && (args[0]=="--stage-8" || args[0]=="--stage-0"))return Install.Stage(args[0]=="--stage-8");
-            if(args.Length==2 && (args[0]=="--install" || args[0]=="--install-render"))return Install.Elevated(args[1],args[0]=="--install-render");
+            if(args.Length==2 && (args[0]=="--install" || args[0]=="--install-render-8" || args[0]=="--install-8"))
+                return Install.Elevated(args[1],args[0]=="--install-render-8",args[0]!="--install");
             bool first;
             using(var mutex=new System.Threading.Mutex(false,@"Local\Liverpool.Graphics.Panel",out first)){
                 if(!first){MessageBox.Show("Liverpool is already running. Open it from the system tray.");return 0;}

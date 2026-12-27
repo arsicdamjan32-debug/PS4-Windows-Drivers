@@ -47,7 +47,8 @@ partial class Dashboard {
         arm=ActionButton(hero,"Stage 8",302,121,98,delegate{Stage(8);});
         reset=ActionButton(hero,"Stage 0",411,121,98,delegate{Stage(0);});
         copyTest=ActionButton(hero,"Test 2D once",181,121,155,QueueCopy);
-        ActionButton(hero,"Advisors",520,121,111,delegate{SelectPage(8);});
+        ActionButton(hero,"GPU setup",520,121,115,ShowSetup);
+        ActionButton(hero,"Cooling",646,121,98,delegate{SelectPage(4);});
         var strip=Card(home,0,183,960,35);strip.BackColor=Color.FromArgb(25,25,25);
         Card(strip,0,0,3,35).BackColor=hot;
         result=Caption(strip,"",11,0,937,35,9,mint);
@@ -81,7 +82,7 @@ partial class Dashboard {
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.3    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.8.4    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
         adapterName.Text=(dev.Found?"AMD Radeon   /   "+(dev.Liverpool?"Liverpool":"Gladius")+"   /   ":"")+dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
         if(page==8)UpdateAdvisors();
         if(page==9)UpdateCpu();
@@ -100,34 +101,6 @@ partial class Dashboard {
             recent[i].Text=game==null?(i==0?"Add a game to save your first launch profile.":""):Path.GetFileNameWithoutExtension(game.Exe)+"     /     "+(game.LastPlayed==0?"Ready to play":game.Seconds/60+" min played");
             play[i].Visible=game!=null;play[i].Enabled=Available;
         }
-    }
-    void BuildCooling(){
-        var p=Card(pages[4],0,0,622,534);
-        Caption(p,"Fan response",22,16,340,42,18,white,true);
-        Caption(p,"42EDK II   /   REFERENCE CURVE",23,63,450,22,9,red,true);
-        var plot=Card(p,22,102,572,292);
-        plot.Paint+=delegate(object sender,PaintEventArgs e){
-            var g=e.Graphics;g.ScaleTransform(contentScale,contentScale);g.SmoothingMode=SmoothingMode.AntiAlias;
-            int[] temps={50,60,70,75,80},levels={0,15,40,70,100};var pts=new Point[5];
-            using(var grid=new Pen(control))using(var line=new Pen(red,3))using(var fill=new LinearGradientBrush(plot.ClientRectangle,Color.FromArgb(130,hot),Color.FromArgb(5,hot),90f)){
-                for(int i=0;i<5;i++){
-                    int y=243-54*i;g.DrawLine(grid,54,y,546,y);
-                    TextRenderer.DrawText(g,(25*i)+"%",Font,new Point(0,y-9),muted);
-                    int x=54+(temps[i]-50)*16;pts[i]=new Point(x,243-216*levels[i]/100);
-                    TextRenderer.DrawText(g,temps[i]+"°C",Font,new Point(x-17,258),muted);
-                }
-                var area=new Point[6];pts.CopyTo(area,0);area[5]=new Point(534,243);g.FillPolygon(fill,area);g.DrawLines(line,pts);
-                foreach(var pt in pts)g.FillEllipse(Brushes.White,pt.X-4,pt.Y-4,8,8);
-            }
-        };
-        Caption(p,"Firmware defaults at 50, 60, 70, 75 and 80 °C. The percentages adjust the controller threshold. They do not measure fan speed or show your active curve.",23,407,566,90,10,muted);
-        var side=Card(pages[4],634,0,326,534);
-        Caption(side,"APU TEMPERATURE",20,23,275,26,9,muted,true);thermal=Caption(side,"—",18,52,280,60,26,white,true);
-        Caption(side,"Firmware managed",20,137,285,36,14,white,true);
-        Caption(side,"Use 42EDK II Setup to choose Auto, Fixed or Curve. Leave Auto selected until you have verified cooling on your console.",20,179,278,115,10,muted);
-        Caption(side,"Experimental / Unverified Hardware",20,309,289,45,10,red,true);
-        Caption(side,"Fan writes, clock targets and power limits are unavailable on this driver.",20,359,282,72,10,muted);
-        ActionButton(side,"Apply tuning",20,461,280,delegate{}).Enabled=false;
     }
     void BuildSystem(){
         var p=Card(pages[5],0,0,960,534);

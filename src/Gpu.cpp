@@ -141,7 +141,7 @@ struct Monitor {
     unsigned pci{};
     PDH_HQUERY query{};
     PDH_HCOUNTER busy{},dedicated{};
-    int gpuMHz=-1,memMHz=-1,used=-1;
+    int gpuMHz=-1,memMHz=-1,used=-1,rpm=-1;
     D3DKMT_HANDLE adapter{};
     wchar_t identifier[80]{};
     ~Monitor(){
@@ -182,6 +182,7 @@ static int readSnapshot(Monitor* m,PS4GPU_QUERY* output,NTSTATUS* status){
        q.Bytes!=sizeof(q) || q.Pci!=m->pci || q.Reserved || !(q.Caps&PS4GPU_PRESENTS))return 0;
     *output=q;return 1;
 }
+API int FanRpm(Monitor* m){return m?m->rpm:-1;}
 API int ReadSnapshot(Monitor* m,PS4GPU_QUERY* output){
     NTSTATUS status{};return readSnapshot(m,output,&status);
 }
@@ -214,7 +215,7 @@ API int CheckEngineCounters(){
 API void SampleGame(Monitor* m,UINT pid,int* game,int* deciC,int* load){
     *game=*deciC=*load=-1;
     if(!m) return;
-    m->gpuMHz=m->memMHz=m->used=-1;
+    m->gpuMHz=m->memMHz=m->used=m->rpm=-1;
     if(m->adapter){
         D3DKMT_NODE_PERFDATA node{};
         D3DKMT_QUERYADAPTERINFO n{m->adapter,KMTQAITYPE_NODEPERFDATA,&node,sizeof(node)};
@@ -223,6 +224,7 @@ API void SampleGame(Monitor* m,UINT pid,int* game,int* deciC,int* load){
         D3DKMT_ADAPTER_PERFDATA data{};
         D3DKMT_QUERYADAPTERINFO q{m->adapter,KMTQAITYPE_ADAPTERPERFDATA,&data,sizeof(data)};
         if(D3DKMTQueryAdapterInfo(&q)>=0){
+            if(data.FanRPM>0 && data.FanRPM<=INT_MAX)m->rpm=static_cast<int>(data.FanRPM);
             if(data.Temperature>0 && data.Temperature<=1500)*deciC=data.Temperature;
             if(data.MemoryFrequency>=1000000 && data.MemoryFrequency<=20000000000ull)
                 m->memMHz=static_cast<int>(data.MemoryFrequency/1000000);
