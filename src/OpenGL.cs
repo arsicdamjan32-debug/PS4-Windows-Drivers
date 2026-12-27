@@ -116,30 +116,62 @@ internal sealed class GlProbe : Form {
                renderer.IndexOf("llvmpipe",StringComparison.OrdinalIgnoreCase)>=0 ||
                renderer.IndexOf("GDI Generic",StringComparison.OrdinalIgnoreCase)>=0;
     }
-    // The PS4 ICD can also expose softpipe. Both packaged variants identify
-    // the hardware family as Liverpool in si_init_renderer_string (si_get.c).
-    internal static bool Ps4Renderer(string renderer,bool icd,bool live){
-        if(!icd || !live || String.IsNullOrEmpty(renderer) || IsSoftware(renderer))return false;
-        return renderer.StartsWith("AMD Gladius (PlayStation 4 Pro) (radeonsi, liverpool,",StringComparison.OrdinalIgnoreCase) ||
-               renderer.StartsWith("AMD Radeon (PS4 Liverpool) (radeonsi, liverpool,",StringComparison.OrdinalIgnoreCase);
+    // Verify the actual renderer string built by si_init_renderer_string and
+    // the window's live miniport, including the two original Liverpool IDs.
+    internal static bool Ps4Renderer(string renderer,bool icd,uint device){
+        if(!icd || String.IsNullOrEmpty(renderer) || IsSoftware(renderer))return false;
+        string name=device==0x9924?"AMD Gladius (PlayStation 4 Pro)":device==0x9923?"AMD Liverpool (PlayStation 4 Slim)":
+            device==0x9922 || device==0x9920?"AMD Liverpool (PlayStation 4)":null;
+        return name!=null && renderer.StartsWith(name+" (radeonsi, liverpool,",StringComparison.OrdinalIgnoreCase);
+    }
+    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Ansi)] static extern IntPtr GetProcAddress(IntPtr module,string name);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate uint PresentCount(uint index);
+    static PresentCount Presenter(){
+        IntPtr module=GetModuleHandle("ps4gpu_gl.dll");
+        if(module==IntPtr.Zero)return null;
+        IntPtr ptr=GetProcAddress(module,"PS4WglPresentCount");
+        if(ptr==IntPtr.Zero)return null;
+        var read=(PresentCount)Marshal.GetDelegateForFunctionPointer(ptr,typeof(PresentCount));
+        return read(0)==0x50534701?read:null;
+    }
+    internal static bool Complete(uint start,uint queued,uint gpu,uint gdi,uint rejected,uint skipped,bool requireGpu){
+        // A fresh process has only one test window. Require all queued frames
+        // through our second swap, with no hidden errors or occluded presents.
+        return queued>=start && queued-start>=2 && (ulong)gpu+gdi==queued && rejected==0 && skipped==0 && (!requireGpu || gdi==0);
+    }
+    static int ConfirmPresents(PresentCount read,uint start){
+        Step("WGL window completion");
+        bool strict=Environment.GetEnvironmentVariable("PS4_GL_BRIDGE_ONLY")=="1";
+        var elapsed=Stopwatch.StartNew();
+        while(elapsed.ElapsedMilliseconds<3000 && read(4)==0 && read(6)==0 && (ulong)read(2)+read(3)<read(1)){
+            Application.DoEvents();System.Threading.Thread.Sleep(5);
+        }
+        uint queued=read(1),gpu=read(2),gdi=read(3),rejected=read(4),hr=read(5),skipped=read(6);
+        Console.WriteLine("WGL queued {0}, GPU bridge {1}, GDI copies {2}, rejected {3}, skipped {4}, last error 0x{5:X8}.",queued,gpu,gdi,rejected,skipped,hr);
+        if(!Complete(start,queued,gpu,gdi,rejected,skipped,strict))return 11;
+        Console.WriteLine("WGL presentation confirmed.");return 0;
     }
     static int Draw(IntPtr dc,Size size,bool host){
         Step("glGetString");
         string version=TextOf(0x1F02),renderer=TextOf(0x1F01);
         bool software=IsSoftware(renderer),icd=IcdLoaded();
         Console.WriteLine("OpenGL x64 {0} / {1} / PS4 ICD loaded {2}{3}",version,renderer,icd,software?" / CPU rendering":"");
+        PresentCount count=null;
         if(!host){
             if(!icd || software){Console.WriteLine("Check the x64 PS4 ICD and live WDDM Stage 8.");return 10;}
             Step("PS4 WGL adapter check");
             var status=new StringBuilder(512);
             uint id=GlDeviceId(dc,status);
             Console.WriteLine(status.ToString());
-            if(!Ps4Renderer(renderer,icd,id!=0) || (id==0x9924)!=renderer.StartsWith("AMD Gladius",StringComparison.OrdinalIgnoreCase))return 10;
+            if(!Ps4Renderer(renderer,icd,id))return 10;
+            count=Presenter();
+            if(count==null){Console.WriteLine("Update the PS4 OpenGL ICD. WGL completion counters unavailable.");return 11;}
         }
         if(version.Length<2 || version[0]<'2' || version[0]>'9')return 4;
         Step("GLSL program");
         try{if(!Program())return 8;}
         catch(EntryPointNotFoundException ex){Console.WriteLine("wglGetProcAddress failed for "+ex.Message);return 8;}
+        uint start=count==null?0:count(1);
         glViewport(0,0,size.Width,size.Height);
         for(int i=0;i<2;i++){
             Step("GLSL draw and readback");
@@ -155,7 +187,7 @@ internal sealed class GlProbe : Form {
             if(!SwapBuffers(dc))return Failed(6,"SwapBuffers");
             Application.DoEvents();
         }
-        return 0;
+        return host?0:ConfirmPresents(count,start);
     }
     // ChoosePixelFormat can prefer a closer GDI format over an available ICD
     // format. Inspect the advertised hardware options before committing the DC.
@@ -336,7 +368,7 @@ internal sealed class GlProbe : Form {
                 string detail=errors.Wait(1000)?errors.Result.Trim():"";
                 return "Failed    CPU OpenGL test exit 0x"+code.ToString("X8")+". "+(detail.Length>384?detail.Substring(0,384):detail);
             }
-            string[] reason={"Pixel readback and swap calls passed (GLSL)","No display context","Pixel format failed","WGL setup failed","OpenGL 2.0 unavailable","Pixel test failed","Swap failed","OpenGL component unavailable","GLSL compilation or link failed","WGL cleanup failed","Failed    PS4 OpenGL hardware route unconfirmed."};
+            string[] reason={"Pixel readback and swap calls passed (GLSL)","No display context","Pixel format failed","WGL setup failed","OpenGL 2.0 unavailable","Pixel test failed","Swap failed","OpenGL component unavailable","GLSL compilation or link failed","WGL cleanup failed","Failed    PS4 OpenGL hardware route unconfirmed.","Failed    WGL presentation incomplete."};
             string status=gl && code>=0 && code<reason.Length?reason[code]:
                 code==0?"Passed":code==1?"Failed":"Probe exit 0x"+code.ToString("X8")+"."+last;
             return status+"    "+text;

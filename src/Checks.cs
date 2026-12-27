@@ -461,9 +461,16 @@ internal static class Checks {
         check(true,"Pro UI fixture render");
         string cpuGl=GlProbe.RunChild("gl-soft");check(cpuGl.StartsWith("Passed") && cpuGl.Contains("softpipe"),cpuGl);
         string adapters=GlProbe.RunChild("inventory");check(adapters.StartsWith("Failed") && adapters.Contains("DXGI"),adapters);
-        string glPro="AMD Gladius (PlayStation 4 Pro) (radeonsi, liverpool, ACO, DRM 3.0)";
-        check(GlProbe.Ps4Renderer(glPro,true,true) && GlProbe.Ps4Renderer("AMD Radeon (PS4 Liverpool) (radeonsi, liverpool, ACO, DRM 3.0)",true,true),"Match both x64 PS4 RadeonSI renderers");
-        check(!GlProbe.Ps4Renderer(glPro,false,true) && !GlProbe.Ps4Renderer(glPro,true,false) && !GlProbe.Ps4Renderer("llvmpipe",true,true) && !GlProbe.Ps4Renderer("GDI Generic",true,true),"Never count software or unconfirmed OpenGL as hardware");
+        const string suffix=" (radeonsi, liverpool, ACO, DRM 3.0, WDDM)";
+        string glPro="AMD Gladius (PlayStation 4 Pro)"+suffix,slimGl="AMD Liverpool (PlayStation 4 Slim)"+suffix,baseGl="AMD Liverpool (PlayStation 4)"+suffix;
+        foreach(uint pci in new uint[]{0x9920,0x9922,0x9923,0x9924}){
+            string expected=pci==0x9924?glPro:pci==0x9923?slimGl:baseGl;
+            check(GlProbe.Ps4Renderer(expected,true,pci) && !GlProbe.Ps4Renderer(pci==0x9924?baseGl:glPro,true,pci),"Match RadeonSI renderer and PCI "+pci.ToString("X4"));
+        }
+        check(!GlProbe.Ps4Renderer(glPro,false,0x9924) && !GlProbe.Ps4Renderer(glPro,true,0) && !GlProbe.Ps4Renderer("llvmpipe",true,0x9923) && !GlProbe.Ps4Renderer("GDI Generic",true,0x9920),"Never count software or unconfirmed OpenGL as hardware");
+        check(GlProbe.Complete(0,2,2,0,0,0,true) && GlProbe.Complete(1,3,2,1,0,0,false) && !GlProbe.Complete(1,3,2,1,0,0,true) &&
+              !GlProbe.Complete(0,2,1,0,1,0,false) && !GlProbe.Complete(0,2,1,0,0,1,false) && !GlProbe.Complete(2,3,3,0,0,0,false) &&
+              !GlProbe.Complete(0,2,1,0,0,0,false),"Require two completed WGL presentations and reject skipped or stale swaps");
         check(GlProbe.IcdRank(0x25,0,32,24,8,24,8)==2 && GlProbe.IcdRank(0x25,0,24,16,0,24,8)==1 &&
             GlProbe.IcdRank(0x65,0,32,24,8,24,8)==0 && GlProbe.IcdRank(0x25,0,24,8,0,24,8)==0 &&
             GlProbe.IcdRank(0x24,0,24,16,0,24,8)==0,"Prefer full-depth ICD, retain Z16 without stencil, reject GDI and single buffer");

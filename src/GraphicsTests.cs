@@ -89,7 +89,7 @@ partial class Dashboard {
         }
     }
     static bool ProbeSucceeded(int i,string value){
-        if(i==0)return value.StartsWith("Pixel readback and swap calls passed",StringComparison.Ordinal) && value.Contains("PS4 ICD loaded True");
+        if(i==0)return value.StartsWith("Pixel readback and swap calls passed",StringComparison.Ordinal) && value.Contains("PS4 ICD loaded True") && value.Contains("WGL presentation confirmed.");
         if(!value.StartsWith("Passed    ",StringComparison.Ordinal))return false;
         if(i==1)return value.Contains("GPU readback passed") && value.Contains("4 draws and presents / 230400 pixels verified");
         if(i==2)return value.Contains("D3D11 via DXVK + RADV") && value.Contains("1843200 pixels") && value.Contains("accepted 12 presents");

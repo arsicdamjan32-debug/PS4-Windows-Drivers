@@ -223,9 +223,9 @@ partial class Dashboard {
             if(IsDisposed || Disposing || g!=Selected)return;
             string type=GameType(file);
             bool undo=HasSoftwareReceipt(file);
-            bool supported=dev.Pro3D && dev.Current && type=="64-bit" && Available && !undo && (live.Caps&4)!=0;
+            bool supported=HardwareReady(dev,live) && type=="64-bit" && Available && !undo;
             bool local=type=="64-bit" && ImportsOpenGl(detail) && Available;
-            bool softwarePass=Passed(4);
+            bool softwarePass=Passed(5);
             int choice=0;
             using(var d=new Form{Text="Check game",ClientSize=new Size(650,492),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
                 Caption(d,name+"     /     "+type,18,10,618,36,13,white,true);
@@ -358,7 +358,8 @@ partial class Dashboard {
             !ProbeSucceeded(1,"Timeout    GPU readback passed") && ProbeSucceeded(2,"Passed    D3D11 via DXVK + RADV / 1843200 pixels / accepted 12 presents"),"Reject software or stale results at GPU launch");
         check(!ProbeSucceeded(3,"Passed    Host D3D12 / 230400 pixels verified") && !ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV") &&
             ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV / 230400 pixels verified"),"Require D3D12 hardware modules and pixels");
-        check(ProbeSucceeded(0,"Pixel readback and swap calls passed (GLSL)    OpenGL x64 / PS4 ICD loaded True") &&
+        check(!ProbeSucceeded(0,"Pixel readback and swap calls passed (GLSL)    OpenGL x64 / PS4 ICD loaded True") &&
+            ProbeSucceeded(0,"Pixel readback and swap calls passed (GLSL)    OpenGL x64 / PS4 ICD loaded True / WGL presentation confirmed.") &&
             !ProbeSucceeded(1,"Passed    4 KiB GPU readback passed.") &&
             ProbeSucceeded(1,"Passed    Panel-only loader in use. 4 KiB GPU readback passed. 4 draws and presents / 230400 pixels verified."),"Allow the expected hardware GL and Vulkan probe results");
         var unit=new Device{Id="9924",Service="ps4gpu",Version="1.1.0.6",Marker="MCFG",Bound=true,Healthy=true,Stage="8"};
@@ -445,7 +446,7 @@ partial class Dashboard {
             if(usePrivate)warning+="System Vulkan loader missing. Try the verified loader on this game's PATH only. Some games still require the x64 Vulkan Runtime.\n";
         }
         if(comparison!=0){
-            if(!current.Pro3D || !current.Current || launchType!="64-bit" || !unmodified)return;
+            if(!HardwareReady(current,live) || launchType!="64-bit" || !unmodified)return;
             info.EnvironmentVariables[comparison==1?"PS4_GL_GDI":"LIBGL_ALWAYS_SOFTWARE"]="1";
             warning+=(comparison==1?"OpenGL GDI presentation":"OpenGL CPU rendering")+" for this process only.\n";
         }
