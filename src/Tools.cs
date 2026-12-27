@@ -70,7 +70,7 @@ partial class Dashboard {
     }
     string HealthText(){
         if(dev==null)return "";
-        return dev.Name+"     /     "+dev.Summary()+"\n"+modeLabel.Text+"\n"+desktopRate+"\n"+LiveText()+"\n"+
+        return dev.Name+"     /     "+dev.Summary()+"\n"+modeLabel.Text+"\n"+desktopRate+"\n"+compositor.Summary+"\n"+LiveText()+"\n"+
             dev.BootStatus(live.Caps,live.Power)+"\n"+
             "Test signing   "+(dev.Found?(dev.TestMode?"On":"Off"):"Unknown")+"      /      INF   "+(dev.Inf==""?"Unavailable":dev.Inf)+"      /      "+dev.StoreStatus+"\n"+
             "POST surface   "+(live.Caps==0?"Unconfirmed":live.Width+" × "+live.Height+"    Pitch "+live.Pitch+" bytes    "+((live.Caps&8)!=0?"Write combined":"WC unconfirmed"))+"     /     DMA alignment unverified\n"+

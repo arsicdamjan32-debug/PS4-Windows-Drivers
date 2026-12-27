@@ -396,6 +396,7 @@ internal static class Checks {
             check(GameCheck.Scan(exe).Contains("opengl32.dll"),"Read graphics imports for "+(x64?"x64":"x86"));
             Word(image,524,-1);File.WriteAllBytes(exe,image);check(GameCheck.Scan(exe).StartsWith("Unable"),"Reject invalid import range");
         }
+        Dashboard.CheckDesktop(check);
         PowerChecks.Run(root,check);
         var previous=new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Game>(@"{""Exe"":""D:\\Games\\demo.exe"",""Options"":[6,1,1,2,2,1]}");
         previous.Validate();

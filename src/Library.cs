@@ -63,8 +63,13 @@ partial class Dashboard {
         ActionButton(signal,"Graphics tests",234,187,180,delegate{SelectPage(7);},true);
         ActionButton(signal,"Driver counters",427,187,190,delegate{Details("Driver counters",DriverReport());});
         Caption(d,"Display",20,12,230,42,17,white,true);
+        desktopGpu=ActionButton(d,"Prefer GPU desktop",526,15,208,delegate{SwitchDesktop(true);},true);
+        desktopCpu=ActionButton(d,"CPU desktop",746,15,185,delegate{SwitchDesktop(false);});
+        tips.SetToolTip(desktopGpu,"Requires a confirmed Stage 8 boot with the CPU desktop. Tests OpenGL and D3D11 first.");
+        tips.SetToolTip(desktopCpu,"Restore the CPU desktop on the next Windows restart. Game profiles are unchanged.");
+        compositorStatus=Caption(d,"",22,89,914,30,10,white);
         modeLabel=Caption(d,"",22,56,901,38,12,white);
-        Caption(d,"This driver inherits the firmware mode. Custom timings, scaling, sharpening, color controls and enhanced sync require additional hardware support.",22,101,904,58,10,muted);
+        Caption(d,"Mode inherited from EDK2. GPU desktop needs a stable Stage 8 boot. Changing the desktop requires a restart.",22,118,914,32,9,muted);
         string[] features={"Custom mode","Scaling","Sharpening","Color controls","Enhanced sync"};
         for(int i=0;i<5;i++)ActionButton(d,features[i],22+i*185,156,173,delegate{}).Enabled=false;
         cacheSize=Caption(d,"Shared Mesa shader files",22,205,460,32,10,muted);

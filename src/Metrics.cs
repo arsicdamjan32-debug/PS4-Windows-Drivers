@@ -165,6 +165,7 @@ partial class Dashboard {
         ReadExtras(monitor,out gpuClock,out memClock,out vram);
         uint previousCaps=live.Caps,previousPower=live.Power;
         SampleDriver();
+        if(page==6 || page==5)UpdateDesktopRoute((cursor%5)==0);
         if(temp<0 && live.Power==1 && (live.Caps&16)!=0)temp=(int)live.Temperature;
         if(previousCaps!=live.Caps || previousPower!=live.Power)UpdateBootLabels();
         if((live.Caps&2)!=0 && live.Power!=1){temp=load=gpuClock=memClock=vram=-1;}

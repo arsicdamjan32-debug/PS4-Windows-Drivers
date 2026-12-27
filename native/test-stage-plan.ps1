@@ -10,6 +10,7 @@ if ($text -match 'Transcript|\bexit\b|\[System.Threading.Mutex\]' -or $text -not
 $plan = [scriptblock]::Create($text)
 $displayKey = '{4d36e968-e325-11ce-bfc1-08002be10318}\0000'
 $driverPath = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$displayKey"
+$routePath = 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter'
 $statePath = 'HKLM:\SYSTEM\CurrentControlSet\Services\ps4gpu\SharedState\StateV2'
 $activePath = "$statePath\Generations\$('a' * 32)"
 $oldPath = "$statePath\Generations\$('b' * 32)"
@@ -37,6 +38,7 @@ function Get-Random($Minimum, $Maximum) {
     return 12345
 }
 function Get-ItemProperty($LiteralPath, $Name) {
+    if ($LiteralPath -eq $routePath) { return [pscustomobject]$mock.Router }
     if ($LiteralPath -eq $driverPath) {
         if ($mock.Writes.Count -and !$Name) {
             if ($fault -eq 'driverChanged') { $mock.Driver.DriverVersion='1.0.0.0' }
@@ -68,6 +70,12 @@ function Get-Item($LiteralPath) {
     return $item
 }
 function Set-ItemProperty($LiteralPath, $Name, $Type, $Value) {
+    if ($LiteralPath -eq $routePath) {
+        if (!$mock.Lock.Held -or $mock.Driver.Ps4GpuStage -ne 0 -or $mock.Data.Ps4GpuFullTableArm -or
+            $Name -ne 'DwmForceCpu' -or $Type -ne 'DWord' -or $Value -ne 1) { $mock.Unsafe=$true }
+        $mock.Router.DwmForceCpu=$Value
+        return
+    }
     $mock.Writes.Add($Name)
     $qword = $Name -in 'Ps4GpuRequestTime','Ps4GpuResetTime'
     if (!$mock.Lock.Held -or $LiteralPath -ne $driverPath -or
@@ -98,6 +106,7 @@ function Write-Host($Message) {}
 
 function Test-StagePlan($ids, $stage, $should, $version='1.0.13.0', $service='ps4gpu', $fault='') {
     $mock = @{
+        Router=@{ DwmForceCpu=0; RequireKmdSwitches=0; DirectFlipFront=0 }
         Driver=@{DriverVersion=$version; Ps4GpuStage=0; Ps4GpuStageArm=91}
         Data=@{UnconfirmedStarts=0}; Old=@{Ps4GpuFullTableArm=11; UnconfirmedStarts=1}
         Ready=2; Reads=0; Unsafe=$false
@@ -109,7 +118,7 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.13.0', $service='ps
         $mock.Data=@{UnconfirmedStarts=2; Ps4GpuStageTrying=0x107; Ps4GpuStageTryingArm=91; Ps4GpuFullTableArm=91}
     }
     switch ($fault) {
-        'partial'     { $mock.Data.Remove('Ps4GpuStageTryingArm') }
+        'partial'     { $mock.Router.HostedClients='custom'; $mock.Data.Remove('Ps4GpuStageTryingArm') }
         'foreign'     { $mock.Data.Ps4GpuStageTryingArm=92 }
         'badLevel'    { $mock.Data.Ps4GpuStageTrying=0x207 }
         'stringLevel' { $mock.Data.Ps4GpuStageTrying='7' }
@@ -148,6 +157,8 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.13.0', $service='ps
             if ($mock.Driver.Ps4GpuStage -ne 0 -or !$mock.Removed.Count) { throw "$label did not attempt recovery" }
         } elseif ($mock.Writes.Count -or $mock.Removed.Count) { throw "$label unexpected registry changes" }
     } elseif ($stage -eq 0) {
+        $restore=([Environment]::Is64BitProcess -and $ids -eq '9924' -and $version -eq '1.1.0.8' -and $fault -notin 'partial','missingState')
+        if (($mock.Router.DwmForceCpu -eq 1) -ne $restore) { throw "$label incorrect desktop recovery" }
         $matched=$fault -in '','stageOnly','stale'
         $expected='Ps4GpuStage,Ps4GpuResetTime'
         if ($matched) { $expected+=',Ps4GpuRecoverArm' }

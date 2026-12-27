@@ -74,7 +74,7 @@ partial class Dashboard {
         }
         notice.Visible=next!=2;
         if(next==5 && dev!=null)health.Text=HealthText();
-        if(next==6 && dev!=null)scanStatus.Text=ScanoutText();
+        if(next==6 && dev!=null){scanStatus.Text=ScanoutText();UpdateDesktopRoute(true);}
         if(next==7)UpdateTestSummary();
         if(next==2)SyncSwitches();
         if(next==8)UpdateAdvisors();

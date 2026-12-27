@@ -130,6 +130,28 @@ try {
             Set-StageValue Ps4GpuRecoverArm $recover
             Write-Host 'Stage 0 recovery requested for one prior attempt. The driver must confirm the desktop first.'
         }
+        # Leave custom router policies alone. Only restore the Pro package's
+        # CPU desktop after Stage 0 and its disarm have already been verified.
+        if ([Environment]::Is64BitProcess -and $target.Instance -match 'DEV_9924(?:&|\\|$)' -and
+            [object]::Equals($target.Values.DriverVersion,'1.1.0.8')) {
+            $router = 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter'
+            if (Test-Path -LiteralPath $router) {
+                $cfg = Get-ItemProperty -LiteralPath $router
+                if ([object]::Equals($cfg.DwmForceCpu,0) -and [object]::Equals($cfg.RequireKmdSwitches,0) -and
+                    [object]::Equals($cfg.DirectFlipFront,0) -and $null -eq $cfg.CpuUmdPath -and
+                    $null -eq $cfg.HostedUmdPath -and $null -eq $cfg.HostedClients) {
+                    $now = Get-StageTarget
+                    if ($now.Instance -ne $target.Instance -or $now.Key -ne $key -or
+                        $now.Values.DriverVersion -ne $target.Values.DriverVersion -or
+                        -not [object]::Equals($now.Values.Ps4GpuStage,0)) { throw 'Device changed after disarm. Check desktop policy.' }
+                    Set-ItemProperty -LiteralPath $router -Name DwmForceCpu -Type DWord -Value 1
+                    if (-not [object]::Equals((Get-ItemProperty -LiteralPath $router).DwmForceCpu,1)) {
+                        throw 'Stage 0 saved but CPU desktop recovery is unconfirmed.'
+                    }
+                    Write-Host 'Restored the PS4 Pro CPU desktop setting.'
+                }
+            }
+        }
     } else {
         $active = Get-ClearGeneration
         $arm = Get-Random -Minimum 1 -Maximum 0x7FFFFFFF

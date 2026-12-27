@@ -84,7 +84,7 @@ partial class Dashboard:Form {
         if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service || dev.Stage!=detected.Stage || dev.StartUtc!=detected.StartUtc)
             {lastDraw="";ClearTests();ClearSamples();}
         if(nextPowerMode!=0 && (dev==null || dev.Instance!=detected.Instance || !CanEditCpu(detected) || detected.Id!=nextPowerId))ResetClockChoice();
-        dev=detected;purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
+        dev=detected;UpdateDesktopRoute(true);purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
         run.Visible=clean.Visible=!dev.Excluded;
         bool pro=dev.Id=="9924" && !dev.Pro3D;
@@ -313,6 +313,7 @@ static class App {
         Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
         try{
             if(args.Length==2 && args[0]=="--self-test")return Checks.Run(args[1]);
+            if(args.Length==1 && (args[0]=="--desktop-gpu" || args[0]=="--desktop-cpu"))return Dashboard.DesktopElevated(args[0]=="--desktop-gpu");
             if(args.Length==1 && (args[0]=="--copy-once" || args[0]=="--cancel-copy"))return Install.CopyTest(args[0]=="--copy-once");
             if(args.Length==1 && (args[0]=="--stage-8" || args[0]=="--stage-0"))return Install.Stage(args[0]=="--stage-8");
             if(args.Length==2 && (args[0]=="--install" || args[0]=="--install-render-8" || args[0]=="--install-8"))

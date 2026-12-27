@@ -21,6 +21,7 @@ internal partial class Device {
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
     internal const string BaseVersion="1.0.13.0", ProVersion="1.1.0.8", DisplayVersion="1.0.0.11";
     internal string RenderVersion {get{return Liverpool?BaseVersion:ProVersion;}}
+    internal bool FullConfirmed;
     internal bool LatestRender {get{return !Excluded && (Liverpool || Id=="9924") &&
         Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version==RenderVersion;}}
     public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7" || Version==ProVersion);}}
@@ -121,7 +122,7 @@ internal partial class Device {
         (Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7"):Id=="9924" && Version==DisplayVersion && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase)));}}
     // This historical record never authorizes a driver change or a game launch.
     internal void ReadStart(byte[] data){
-        StartReport=LastStart=StartFrames=StartVolume="";DesktopConfirmed=FullStart=StartupProblem=false;StartUtc=DateTime.MinValue;StartLevel=-1;
+        StartReport=LastStart=StartFrames=StartVolume="";FullConfirmed=DesktopConfirmed=FullStart=StartupProblem=false;StartUtc=DateTime.MinValue;StartLevel=-1;
         if(!Found || data==null || data.Length!=72 || BitConverter.ToUInt32(data,0)!=0x50533401u ||
            BitConverter.ToUInt32(data,4)!=((Convert.ToUInt32(Id,16)<<16)|0x1002u))return;
         uint state=BitConverter.ToUInt32(data,8), code=BitConverter.ToUInt32(data,12), level=BitConverter.ToUInt32(data,16);
@@ -136,6 +137,7 @@ internal partial class Device {
         StartupProblem=state==4 || state==6;
         DesktopConfirmed=state==3 && level==0 && code==0;
         FullStart=(state==2 || state==3) && level==8 && code==0;
+        FullConfirmed=FullStart && state==3;
         string phase=new[]{"","starting","awaiting confirmation","desktop confirmed","start failed","stopped","confirmation failed"}[state];
         string mode=level==8?"WDDM stage 8":level==0?"display only":"display with stage "+level;
         LastStart="Last record    "+(started?mode+"    /    ":"")+phase;

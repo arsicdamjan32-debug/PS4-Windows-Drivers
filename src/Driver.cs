@@ -31,8 +31,8 @@ internal static partial class Gpu {
     internal static string StageScript() {
         string pkg=Package();
         string cmd=Path.Combine(pkg,"set-stage.cmd");
-        string scriptHash=Device.ProOnly?"0DC87126B8DAECFADF98F9D0E40F8E61576472923CC4B3ED2E5E72C60C0C483F":
-            "23BB5CA1FEDF6994FA655F2F2128C7D921D554EE517F595A7A4F6449CC384AE4";
+        string scriptHash=Device.ProOnly?"E1E675486AA11B69D43B52F19A0A494EC2DDDEE6E208D5A9BC041E1A61CB269F":
+            "E58438E3792EB086B94CE6256B3D558FC25E21202A0156DD61BB70774F88EE71";
         if(Digest(cmd)!="6A33128DAA904EB88D4C642BA31C5DC78E04115D868E6742D3204DA7F96B6B3B" ||
            Digest(Path.Combine(pkg,"set-stage.ps1"))!=scriptHash)
             throw new IOException("The stage scripts differ from the matching driver kit. Check the source before running them.");

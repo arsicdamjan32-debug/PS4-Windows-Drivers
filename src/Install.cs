@@ -92,7 +92,7 @@ internal static class Install {
             now.CurrentStart && now.StartUtc>=began && now.StartLevel==0 && now.EngineIdle &&
             (now.ReadyDesktop || (now.StartCount==1 && !now.DesktopConfirmed));
     }
-    static bool DisplayKey(string key){
+    internal static bool DisplayKey(string key){
         return key!=null && System.Text.RegularExpressions.Regex.IsMatch(key,@"\A\{4d36e968-e325-11ce-bfc1-08002be10318\}\\[0-9]{4}\z",System.Text.RegularExpressions.RegexOptions.IgnoreCase);
     }
     static void PublishRequest(RegistryKey key,Device d,Device before,DateTime began){
@@ -133,6 +133,8 @@ internal static class Install {
         var d=Device.Scan();
         if(!StageTarget(d,enable))throw new InvalidOperationException("Driver or startup guard changed. Refresh and check Startup details.");
         string question=enable?"Request experimental Stage 8? A failed start can hang Windows or leave HDMI blank. Save your work and prepare Safe Mode recovery.\n\nRestart once. After two minutes, open Startup details. Only restart again if the queue is confirmed.":"Return to display-only Stage 0? Save work and restart Windows once after the panel confirms the change.";
+        bool resetDesktop=!enable && d.Pro3D && d.LatestRender && DesktopRoute.Read(d).Preference==0;
+        if(resetDesktop)question+="\n\nThis will also restore the Pro CPU desktop preference for future Stage 8 starts.";
         if(MessageBox.Show(d.Name+"   /   "+d.Version+"\n\n"+question,"Liverpool graphics startup",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 2;
         using(var mutex=new System.Threading.Mutex(false,@"Global\LiverpoolPs4GpuStageRequest")){
             try{if(!mutex.WaitOne(0))throw new IOException("A stage change is already in progress.");}
@@ -158,6 +160,8 @@ internal static class Install {
                                 WriteStage(key,"Ps4GpuRecoverArm",now.RecoveryToken.Value);key.Flush();
                             }
                         }
+                        // Always disarm the full table before attempting the optional router reset.
+                        if(resetDesktop && DesktopRoute.Read(now).Preference==0)DesktopRoute.Write(0,1);
                     }else{
                         PublishRequest(key,d,null,DateTime.MinValue);
                     }
