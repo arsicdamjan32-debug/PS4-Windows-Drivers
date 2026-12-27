@@ -25,6 +25,12 @@ print("PASS bridge rejects invalid window, address, dimensions, pitch, wraparoun
 os.environ["LIBGL_ALWAYS_SOFTWARE"] = "1"
 os.environ["GALLIUM_DRIVER"] = "radeonsi"
 icd = ctypes.WinDLL(str(targets / "wgl/ps4gpu_gl.dll"))
+stats = icd.PS4WglPresentCount
+stats.argtypes = [ctypes.c_uint]
+stats.restype = ctypes.c_uint
+assert stats(0)==0x50534701 and all(stats(i)==0 for i in range(1,7))
+assert stats(7)==0xffffffff and stats(0xffffffff)==0xffffffff
+print("PASS WGL counter version, clean process and selector bounds",flush=True)
 formats = icd.DrvDescribePixelFormat
 formats.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
 formats.restype = ctypes.c_int

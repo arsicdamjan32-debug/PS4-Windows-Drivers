@@ -82,6 +82,9 @@ static int gl(const wchar_t *driver,const wchar_t *bridge) {
     CHECK(present(w,4096,2,1,8,2,0)==E_INVALIDARG);
     HMODULE icd=module(driver);
     CHECK(icd);
+    auto count=entry<unsigned(__cdecl *)(unsigned)>(icd,"PS4WglPresentCount");
+    CHECK(count && count(0)==0x50534701u && count(7)==~0u && count(~0u)==~0u);
+    for(unsigned i=1;i<=6;i++)CHECK(count(i)==0);
     using Formats=int(WINAPI *)(HDC,int,UINT,PIXELFORMATDESCRIPTOR*);
     auto formats=entry<Formats>(icd,"DrvDescribePixelFormat");
     CHECK(formats && GetProcAddress(icd,"DrvSwapBuffers") && GetProcAddress(icd,"DrvSetPixelFormat") &&
