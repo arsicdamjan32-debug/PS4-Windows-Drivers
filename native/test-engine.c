@@ -73,7 +73,7 @@ static BOOLEAN g_EntryFullTable;
 static int badReadback;
 #define LVP_PRO_UNCONFIRMED 4
 #define STATUS_GRAPHICS_INVALID_FREQUENCY -14
-static ULONG g_PendingArm,mockLevel=8,mockToken=123;
+static ULONG g_ValidatedArm,g_PendingArm,mockLevel=8,mockToken=123;
 static BOOLEAN g_EntryClear;
 static NTSTATUS countError;
 static NTSTATUS ReadRequest(BC250_DEVICE *dev,ULONG *level,ULONG *request){
@@ -127,9 +127,26 @@ int main(void){
         countError=reason==7?-5:0;
         if(reason==8){Ps4CancelQueue(-1);Ps4ReportQueue(&dev);g_RequestStatus=0;}
         Ps4FinishQueue(&dev,bar,reason==0?sizeof(page)-1:sizeof(page),reason!=1,reason!=2,reason!=3);
-        assert(!g_PendingArm && step==expected[reason] && (reason==9?arm==123 && !code:!arm && code<0));
+        assert(!g_PendingArm && !arm && step==expected[reason] && (reason==9?code==STATUS_PENDING:code<0));
+        assert(g_ValidatedArm==(reason==9?123:0));
     }
-    assert(!LiverpoolEntryFullTable());mockUnconfirmed=0;assert(LiverpoolEntryFullTable());
+    for(int reason=0;reason<9;reason++){
+        // A new StartDevice re-reads the request, clearing any prior cancellation.
+        g_RequestStatus=0;mockUnconfirmed=1;g_PendingArm=123;mockLevel=8;mockToken=123;
+        Ps4FinishQueue(&dev,bar,sizeof(page),TRUE,TRUE,TRUE);
+        assert(!arm && g_ValidatedArm==123 && step==9 && code==STATUS_PENDING);
+        mockUnconfirmed=reason==1?1:0;mockLevel=reason==2?0:8;mockToken=reason==3?234:123;
+        if(reason==4){Ps4CancelQueue(-4);Ps4ReportQueue(&dev);assert(code==-4 && step==12);}
+        if(reason==5)countError=-7;
+        if(reason==6)trying=0;
+        if(reason==7)flushStatus=-5;
+        Ps4ConfirmQueue(&dev,reason==0?-1:0);
+        assert(g_ValidatedArm==0 && (reason==8?arm==123 && !code && step==9:!arm && code!=0));
+        trying=STATUS_OBJECT_NAME_NOT_FOUND;countError=flushStatus=0;
+        Ps4ConfirmQueue(&dev,0);assert(arm==(reason==8?123:0));
+    }
+    assert(LiverpoolEntryFullTable());
+    puts("PASS publish only after durable confirmation, cancel, changed request, guard race and write rollback");
     puts("PASS Pro deferred queue, crash counter, cancelled or changed request, MSI, BAR, scanout and timing checks");
     puts("PASS Pro startup guard, partial and stale requests, rejected state reads and verified queue rollback");
 #else

@@ -25,7 +25,7 @@ function Get-StageTarget {
     $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
     $values = Get-ItemProperty -LiteralPath $path
     if ($Stage -gt 0) {
-        $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.5' } else { '1.0.10.0' }
+        $expected = if ($gpu.InstanceId -match 'DEV_9924(?:&|\\|$)') { '1.1.0.6' } else { '1.0.11.0' }
         if (-not [object]::Equals($values.DriverVersion, $expected)) { throw "Install the matching $expected driver first." }
         $level = $values.Ps4GpuStage
         if ($level -isnot [int] -or $level -lt 0 -or $level -ge 8 -or ($Stage -eq 8 -and $level -ne 0)) {

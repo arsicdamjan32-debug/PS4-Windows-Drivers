@@ -11,12 +11,16 @@ copy=family[family.index('static void CopyRect('):family.index('NTSTATUS Bc250Pr
 gmc=(b/'family/source/liverpool_gmc.c').read_text().split('NTSTATUS LvpGmcVerify(')[1]
 assert gmc.index('Ps4Reservation(')<gmc.index('RangeIsRam(Hw->VramCpu, Hw->VramBytes)')<gmc.index('LvpUcodeLoad(Hw)')<gmc.index('LvpDirtyStartReset(Hw)')
 wddm=(b/'family/source/wddm.c').read_text()
-color=wddm[wddm.index('static void WddmCopyColorRow('):wddm.index('// Copy visible pixels row by row:')]
+color=wddm[wddm.index('static void WddmCopyColorRow('):wddm.index('static int WddmPresentTranslate(')]
 program=r'''
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
 #include "ps4_model.h"
+#include "dcn_translate.h"
+#define PVOID void*
+#define TRUE 1
+#define FALSE 0
 #define _In_
 static int copies;
 #define RtlCopyMemory(d,s,n) (copies++,memcpy(d,s,n))
@@ -45,7 +49,19 @@ int main(void){
             Ps4CopyPixels(b+d,a+s,n,wc);assert(!memcmp(b,ref,sizeof(b)));
         }
         copies=0; Ps4CopyPixels(b,a,7680,1);assert(!copies && !memcmp(a,b,7680));
-        puts("PASS WC, unaligned and fallback rows including tail canaries");
+        copies=0;Ps4CopyPixels(b+4,a+4,7620,1);assert(!copies && !memcmp(a+4,b+4,7620));
+        puts("PASS WC, odd-pixel aligned body, unaligned and fallback rows including tail canaries");
+        copies=0;assert(WddmCopyScanoutRows(b,8192,256,a,8192,256,64,32));
+        assert(copies==1 && !memcmp(a,b,8192));
+        memset(b,0xac,sizeof(b));copies=0;
+        assert(WddmCopyScanoutRows(b,8192,256,a,8064,252,62,32) && copies==32);
+        for(int y=0;y<32;y++){
+            assert(!memcmp(b+y*256,a+y*252,248));
+            for(int x=248;x<256;x++)assert(b[y*256+x]==0xac);
+        }
+        copies=0;assert(!WddmCopyScanoutRows(b,8191,256,a,8192,256,64,32));
+        assert(!WddmCopyScanoutRows(b,8192,256,a,8191,256,64,32) && !copies);
+        puts("PASS WDDM packed scanout in one copy, padded rows and both short buffers");
     }
     {
         unsigned char a[300],b[300],ref[300];
@@ -195,13 +211,15 @@ def extract(signature):
 sequence=pro_sequence
 (b/'engine-pro.inc').write_text(extract('static NTSTATUS g_QueueStatus;')+
     extract('BOOLEAN LiverpoolEntryFullTable(')+extract('static ULONG FullTableFollow(')+
-    extract('void Ps4CancelQueue(')+extract('void Ps4FinishQueue(')+extract('void LiverpoolStageRun('))
+    extract('void Ps4CancelQueue(')+extract('void Ps4FinishQueue(')+extract('void Ps4ConfirmQueue(')+extract('void LiverpoolStageRun('))
 assert 'FullTableFollow(requested, arm)' not in extract('void LiverpoolStagePrepare(').split('g_PendingArm = arm;')[0]
 probe=(b/'pro3d/source/liverpool.c').read_text()
+assert probe.index('GuardConfirmStartDurable();') < probe.index('Ps4ConfirmQueue(Device, confirmed);') < probe.index('Ps4RecordStart(Device, NT_SUCCESS(confirmed)')
+assert 'FullTableFollow(' not in extract('void Ps4FinishQueue(')
 assert probe.index('probeStatus = LiverpoolProbe(')<probe.index('Ps4FinishQueue(Device,')<probe.index('LiverpoolStageRun(Device,')
 (b/'model-tests.c').write_text(program)
 clang=b/'llvm-mingw-20261215-ucrt-x86_64/bin/clang.exe'
-sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c','-o','model-tests.exe'],cwd=b,check=True)
+sp.run([clang,'-std=c11','-O2','-I../native','-Ibase/driver/kmd','model-tests.c','base/driver/kmd/dcn_translate.c','-o','model-tests.exe'],cwd=b,check=True)
 sp.run([b/'model-tests.exe'],check=True)
 sp.run([clang,'-std=c11','-O2','-I.','-Ibase/driver/kmd','../native/test-engine.c','-o','test-engine.exe'],cwd=b,check=True)
 sp.run([b/'test-engine.exe'],check=True)

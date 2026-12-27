@@ -147,7 +147,7 @@ static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY*
 
 '''
             code=code[:first]+'    CopyUpdates(device, Present);\n'+code[last:]
-            code=replace(code,'    ULONG i;\n\n    if (Present->VidPnSourceId', '\n    if (Present->VidPnSourceId')
+            code=replace(code,'    ULONG i;\n\n    if (Present->VidPnSourceId', '\n    if (!device || !Present) return STATUS_INVALID_PARAMETER;\n    if (Present->VidPnSourceId')
             code=replace(code,'NTSTATUS Bc250PresentDisplayOnly(',helper+'NTSTATUS Bc250PresentDisplayOnly(')
         if not pro and name=='liverpool_hw.c':
             # Single-adapter, diagnostic only. Report a queued start only after flushing a new arm.
@@ -402,6 +402,15 @@ NTSTATUS LiverpoolGpuStartup(''')
             code=replace(code,'    Bc250EscapeCommandsUnique();','    if (!device || !Escape) return STATUS_INVALID_PARAMETER;'+chr(10)+'    Bc250EscapeCommandsUnique();')
             code=replace(code,'    g_Presents++;','    InterlockedIncrement64(&Ps4Presents);'+chr(10)+'    g_Presents++;')
         if name=='wddm.c':
+            # DcnSurfaceBytes already validated both pitches and full extents.
+            # A packed frame is contiguous. Padding must remain untouched.
+            code=replace(code,"""    for (row=0;row<Height;row++)
+        RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,""", """    if (DestinationPitch==SourcePitch && SourcePitch==(SIZE_T)Width*4) {
+        RtlCopyMemory(Destination,Source,(SIZE_T)srcBytes);
+        return TRUE;
+    }
+    for (row=0;row<Height;row++)
+        RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,""")
             # Write one complete pixel instead of four byte stores on the ABGR path.
             code=replace(code,'    if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }',"""    if (!SwapRB) { RtlCopyMemory(Dst, Src, Bytes); return; }
     if (!(((SIZE_T)Dst | (SIZE_T)Src | Bytes) & 3u)) {
@@ -430,11 +439,11 @@ def package(root,out,pro):
     if pro:
         runpy.run_path(str(root/'native/display.py'))['make_inf'](root,'9924',out)
         inf=out/'ps4dod.inf'
-        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.8'))
+        inf.write_bytes(inf.read_bytes().replace(b'1.0.0.1',b'1.0.0.9'))
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.10.0')
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/26/2026,1.0.11.0')
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     lines=''.join(line+'\n' for line in inf.splitlines() if line.startswith('%DeviceName% ='))

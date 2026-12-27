@@ -24,7 +24,18 @@
      for (i = 0; i < Bytes; i += 4)
      {
          Dst[i] = Src[i + 2]; Dst[i + 1] = Src[i + 1];
-@@ -12111,16 +12121,9 @@
+@@ -10355,6 +10365,10 @@
+     ULONG row;
+     if (!DcnSurfaceBytes(Width,Height,SourcePitch,&srcBytes) || srcBytes>SourceBytes ||
+         !DcnSurfaceBytes(Width,Height,DestinationPitch,&dstBytes) || dstBytes>DestinationBytes) return FALSE;
++    if (DestinationPitch==SourcePitch && SourcePitch==(SIZE_T)Width*4) {
++        RtlCopyMemory(Destination,Source,(SIZE_T)srcBytes);
++        return TRUE;
++    }
+     for (row=0;row<Height;row++)
+         RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,
+             (const UCHAR*)Source+(SIZE_T)row*SourcePitch,(SIZE_T)Width*4);
+@@ -12111,16 +12125,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {
@@ -527,7 +538,7 @@
      if (Escape->PrivateDriverDataSize >= 8 && data != NULL && data->Magic == BC250_ESCAPE_MAGIC &&
          data->Command == BC250_HIP_JOURNAL_COMMAND)
          return HipJournalEscape(device, Escape);
-@@ -2222,30 +2228,141 @@
+@@ -2222,30 +2228,142 @@
      if (Rect.right > (LONG)Device->Post.Width) Rect.right = (LONG)Device->Post.Width;
      if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
      if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
@@ -656,7 +667,9 @@
  {
      BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
 -    ULONG i;
- 
+-
++
++    if (!device || !Present) return STATUS_INVALID_PARAMETER;
      if (Present->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
      if (Present->BytesPerPixel != 4 || Present->Pitch <= 0) return STATUS_GRAPHICS_INVALID_PIXELFORMAT;
      if (!device->Started || device->Framebuffer == NULL || !device->SourceVisible || !device->ModeActive)

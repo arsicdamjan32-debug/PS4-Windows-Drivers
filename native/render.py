@@ -34,6 +34,7 @@ def generate(root, src, folder):
 static ULONG g_EntryArm;
 static NTSTATUS g_RequestStatus;
 static ULONG g_PendingArm;
+static ULONG g_ValidatedArm;
 static BOOLEAN g_EntryClear;
 #define LVP_PRO_UNCONFIRMED L"UnconfirmedStarts"'''),
         ('    Ps4RecordEngine(Device,g_QueueAttempt ?', '''    if (!NT_SUCCESS(g_RequestStatus)) {
@@ -119,7 +120,7 @@ static BOOLEAN g_EntryClear;
 
 void Ps4CancelQueue(NTSTATUS Reason)
 {
-    g_PendingArm = 0;
+    g_PendingArm = g_ValidatedArm = 0;
     g_RequestStatus = Reason;
 }
 
@@ -143,11 +144,35 @@ void Ps4FinishQueue(BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG Bytes,
     else if (!Surface) Ps4RecordEngine(Device,14,STATUS_DEVICE_CONFIGURATION_ERROR);
     else if (!Timing) Ps4RecordEngine(Device,11,STATUS_GRAPHICS_INVALID_FREQUENCY);
     else {
-        (void)FullTableFollow(level, token);
-        Ps4ReportQueue(Device);
+        // A successful probe cannot establish that the desktop is stable.
+        // Hold only a volatile token until the driver's one-shot confirmation.
+        g_ValidatedArm = pending;
+        Ps4RecordEngine(Device,9,STATUS_PENDING);
     }
+}
+
+// Called exactly once at PASSIVE_LEVEL, after the existing 60/120 s present
+// guard. Re-read both the driver key and durable guard before publishing.
+void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
+{
+    ULONG level = 0, token = 0, starts = 0;
+    const ULONG pending = g_ValidatedArm;
+    NTSTATUS status = Confirmation;
+    if (!pending) return;
+    g_ValidatedArm = 0;
+    if (NT_SUCCESS(status)) status = DriverStateRawNumber(LVP_PRO_UNCONFIRMED, &starts);
+    if (NT_SUCCESS(status) && starts != 0) status = STATUS_INVALID_DEVICE_STATE;
+    if (NT_SUCCESS(status)) status = ReadRequest(Device, &level, &token);
+    if (NT_SUCCESS(status) && (level != LVP_STAGE_FULL_TABLE || token != pending))
+        status = STATUS_INVALID_DEVICE_STATE;
+    if (!NT_SUCCESS(status)) {
+        Ps4RecordEngine(Device,12,status);
+        return;
+    }
+    (void)FullTableFollow(level, token);
+    Ps4ReportQueue(Device);
 }'''),
-        ('    ReadRequest(Device, &requested, &arm);','''    g_PendingArm = 0;
+        ('    ReadRequest(Device, &requested, &arm);','''    g_PendingArm = g_ValidatedArm = 0;
     g_RequestStatus = ReadRequest(Device, &requested, &arm);
     if (!NT_SUCCESS(g_RequestStatus)) return;
     // The DDI table is frozen at DriverEntry. Never bring up engines for a stale token.
@@ -158,7 +183,11 @@ void Ps4FinishQueue(BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG Bytes,
     edit('liverpool.c',
          ('extern void Ps4ReportQueue(BC250_DEVICE*);','''extern void Ps4ReportQueue(BC250_DEVICE*);
 extern void Ps4CancelQueue(NTSTATUS);
+extern void Ps4ConfirmQueue(BC250_DEVICE*, NTSTATUS);
 extern void Ps4FinishQueue(BC250_DEVICE*, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, BOOLEAN);'''),
+         ('        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);',
+          '''        Ps4ConfirmQueue(Device, confirmed);
+        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);'''),
          ('        GuardStage(StageRefusedByGuard);','''        Ps4CancelQueue(status);
         GuardStage(StageRefusedByGuard);'''),
          ('    Ps4ReportQueue(Device);','''    Ps4ReportQueue(Device);
@@ -226,7 +255,7 @@ def package(root,out):
         if s.startswith('HKR,, ') and 'Wow,' in s: continue
         if re.match(r'^[\w.]+\.(dll|sys|config|json)\b',s) and s.split()[0] not in files:continue
         s=s.replace('9923','9924').replace('Liverpool Slim CUH-2xxx','Gladius Pro CUH-7xxx (3D test)')
-        s=s.replace('1.0.10.0','1.1.0.5').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
+        s=s.replace('1.0.11.0','1.1.0.6').replace('DwmForceCpu, 0x00010001, 0','DwmForceCpu, 0x00010001, 1')
         s=s.replace(r', %13%\amdgpu_wddm_d3d12.dll','')
         if s.startswith('HKLM,') and ', Allow,' in s:continue
         lines.append(s)
