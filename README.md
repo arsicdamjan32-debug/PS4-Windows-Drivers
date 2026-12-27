@@ -1,12 +1,14 @@
 # PS4 Windows Drivers
 
-**Liverpool v0.8.2 prerelease for PS4 Fat, Slim and Pro**
+**Liverpool v0.8.3 development build for PS4 Fat, Slim and Pro**
 
 Liverpool is an experimental Windows graphics driver and control panel for PlayStation 4 consoles running [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects the console model and offers the matching driver, game profiles, graphics tests and diagnostic reports.
 
-This release updates the **optional Pro 3D driver to ps4gpu 1.1.0.5**. The Pro display-only driver and Fat and Slim drivers are unchanged. You can try the new panel and software OpenGL comparison with your current driver.
+The 0.8.3 source tree updates the display paths on all models and changes how the Pro queues Stage 8. **Requested 8** in older panels means Windows saved a choice. To check an existing Pro 1.1.0.5 installation, open the 0.8.3 panel and follow [Startup details](PS4-PRO.md#checking-an-existing-installation). Do not repeat a pending Stage 8 request.
 
-## Download v0.8.2 for Windows x64
+## Previous Windows x64 downloads for v0.8.2
+
+These links point to the older binaries. The version table and guides below describe the 0.8.3 source tree.
 
 Choose one complete driver ZIP. Each includes the launcher and a setup guide.
 
@@ -23,17 +25,24 @@ Both kits include a CPU OpenGL test. The optional [standalone software OpenGL x6
 > [!WARNING]
 > No physical PS4 has been tested with this build. A display driver failure can leave Windows without video. Back up your system first and make sure you can reach Safe Mode.
 
-## Model support
+## Model support in v0.8.3
 
 | Console | PCI device | Driver | Graphics support |
 | --- | --- | --- | --- |
-| Fat (Phat) CUH-10xx and 11xx | 1002:9920 | ps4gpu 1.0.10.0 | Display and experimental WDDM acceleration |
-| Fat (Phat) CUH-12xx | 1002:9922 | ps4gpu 1.0.10.0 | Display and experimental WDDM acceleration |
-| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.10.0 | Display and experimental WDDM acceleration |
-| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.8 | 1080p display and optional SDMA test for desktop moves and fills |
-| Pro CUH-7xxx (opt-in) | 1002:9924 | ps4gpu 1.1.0.5 | Experimental x64 D3D11 via DXVK and RADV, Vulkan and OpenGL |
+| Fat (Phat) CUH-10xx and 11xx | 1002:9920 | ps4gpu 1.0.11.0 | Display and experimental WDDM acceleration |
+| Fat (Phat) CUH-12xx | 1002:9922 | ps4gpu 1.0.11.0 | Display and experimental WDDM acceleration |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.11.0 | Display and experimental WDDM acceleration |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.9 | 1080p display and optional SDMA test for desktop moves and fills |
+| Pro CUH-7xxx (opt-in) | 1002:9924 | ps4gpu 1.1.0.6 | Experimental x64 D3D11 via DXVK and RADV, Vulkan and OpenGL |
 
 The Pro display driver remains the default. The optional 3D package targets 64-bit Direct3D 11, Vulkan and OpenGL. There is no Pro hardware path here for 32-bit applications or Direct3D 12. The kit does not include AMD Software Adrenalin or firmware.
+
+## Changes in v0.8.3
+
+- A fresh eligible Pro installation offers the 3D package during setup. The driver still starts in display mode. Reopen the panel after restarting to continue. The driver checks for a confirmed desktop before queuing full WDDM.
+- **Home** distinguishes a saved request, a queued start and live Stage 8. **Graphics Tests** checks OpenGL, Vulkan and Direct3D 11 independently. The four named game presets now require a matching PS4 GPU test before launching x64 games. Games can still choose a different renderer.
+- **Performance** shows Game 3D for the launched process when Windows provides matching engine counters. **CPU** offers per-model scheduling preferences with per-game overrides. View the simulated [Graphics](docs/previews/graphics-v0.8.3.png) and [CPU](docs/previews/cpu-v0.8.3.png) screens.
+- The display drivers use aligned stores for more rectangles and combine packed scanout rows into a single copy. Console performance remains unmeasured. Pro desktop composition still uses the CPU by default.
 
 ## Changes in v0.8.2
 
@@ -45,7 +54,7 @@ The Pro display driver remains the default. The optional 3D package targets 64-b
 ## Getting started
 
 1. Start with a working 42EDK II installation of Windows x64 build 19041 or newer. The driver requires Test Mode. Read the [installation and recovery guide](ACCELERATION.md) before making changes.
-2. Extract **Liverpool-v0.8.2-test.1.zip** or, for PS4 Pro only, **Liverpool-PS4-Pro-ONLY-v0.8.2-pro.1.zip** to a clean directory.
+2. Extract one complete kit to a clean directory. For 0.8.3, [build the matching kit](native/SOURCES.md) before installing.
 3. Open **Panel\Liverpool.exe**. Confirm your model and choose **System > Driver health > Save report** before installing. The panel requests administrator approval before installation. It uses a local test certificate, which can remain trusted after removal.
 4. Start in display mode. On Pro, verify a stable desktop for two minutes and save a report before following the [optional Pro 3D test](ACCELERATION.md#optional-pro-3d-test) or [2D test](ACCELERATION.md#optional-pro-2d-test). On Fat or Slim, verify a stable desktop and valid firmware before trying **Stage 8**. Follow the restart instructions in the guide and run **Draw test** to check the rendering path.
 
