@@ -13,12 +13,14 @@ internal partial class Device {
     internal bool StageRead,ArmMatches,AttemptHeld,GuardClear,ArmPresent,TokenPresent,InvalidReceipt;
     internal string Generation="";
     internal DateTime RequestUtc,ResetUtc;
+    internal bool InvalidReset,RecoveryArchived;
+    internal bool CleanStart {get{return !InvalidReset && !ThisBoot(ResetUtc);}}
     internal int? StartCount;
     internal bool InstallReceipt,NoState;
     internal int? RecoveryToken;
     internal bool RecoveryRequested,HandledAttempt;
     internal string RecoveryReport="";
-    internal bool NewRequest {get{return LatestRender && Stage=="8" && InstallReceipt && ThisBoot(RequestUtc) && !InvalidReceipt && !AttemptHeld && !ArmPresent;}}
+    internal bool NewRequest {get{return CleanStart && HasRecoveryRecords && Stage=="8" && InstallReceipt && ThisBoot(RequestUtc) && !InvalidReceipt && !AttemptHeld && !ArmPresent;}}
     internal bool InstallNeedsRestart {get{return NewRequest && Edk && SupportedOS && Firmware && TestMode && NoState && !CurrentEngine && !CurrentStart &&
         !EngineProblem && !StartupProblem && (Healthy || DeviceProblem==14);}}
     // PnP and the request publisher can share the same system clock tick.
@@ -26,7 +28,7 @@ internal partial class Device {
     bool RequestAfterEngine {get{return RequestUtc>EngineUtc || (NewRequest && EngineIdle && RequestUtc==EngineUtc);}}
     internal bool WaitingForInstall {get{return NewRequest && CurrentEngine && RequestAfterEngine && StartCount==1 && !DesktopConfirmed && !EngineProblem && !StartupProblem;}}
     internal bool ResetPending {get{return Stage=="0" && ThisBoot(ResetUtc);}}
-    internal bool ReadyDesktop {get{return CurrentStart && CurrentEngine && EngineUtc<=StartUtc && DesktopConfirmed &&
+    internal bool ReadyDesktop {get{return CleanStart && (EngineIdle || RecoveryArchived) && CurrentStart && CurrentEngine && EngineUtc<=StartUtc && DesktopConfirmed &&
         StageRead && GuardClear && !ArmPresent && !AttemptHeld && !ResetPending;}}
     internal void ReadReceipt(int? token,object receipt,object time){
         RequestUtc=DateTime.MinValue;
@@ -44,7 +46,7 @@ internal partial class Device {
     }
     internal bool CurrentStart {get{return ThisBoot(StartUtc);}}
     internal bool CurrentEngine {get{return ThisBoot(EngineUtc);}}
-    internal bool MayQueue {get{return CurrentStart && CurrentEngine && EngineUtc<=StartUtc &&
+    internal bool MayQueue {get{return CleanStart && CurrentStart && CurrentEngine && EngineUtc<=StartUtc &&
         StageRead && ArmMatches && GuardClear && !AttemptHeld && !InvalidReceipt && RequestUtc<=EngineUtc;}}
     // A saved request alone cannot identify which restart, if any, is safe.
     bool CanContinue8 {get{return Stage=="8" && CanArm && !FullStart && !StartupProblem && !EngineProblem && !QueuePending;}}
@@ -79,7 +81,7 @@ internal partial class Device {
         string guard="";
         if(attempt.HasValue){
             guard="    /    Guard 0x"+attempt.Value.ToString("X");
-            if(LatestRender && ArmMatches && RecoveryToken.HasValue && Stage=="8"){
+            if(HasRecoveryRecords && ArmMatches && RecoveryToken.HasValue && Stage=="8"){
                 switch(attempt.Value&~0x100){
                     case 7:guard+=" (engine startup record)";break;
                     case 8:guard+=" (adapter reset or repeated restarts)";break;
@@ -98,7 +100,12 @@ internal partial class Device {
         StageRead=true;
         try{
             var reset=driver.GetValue("Ps4GpuResetTime");
-            if(reset is long)try{ResetUtc=DateTime.FromFileTimeUtc((long)reset);}catch(ArgumentOutOfRangeException){}
+            InvalidReset=reset!=null;
+            ResetUtc=DateTime.MinValue;
+            if(reset is long && (long)reset>0)try{
+                var time=DateTime.FromFileTimeUtc((long)reset);
+                if(time<=DateTime.UtcNow){ResetUtc=time;InvalidReset=false;}
+            }catch(ArgumentOutOfRangeException){}
             int? request=driver.GetValue("Ps4GpuStageArm") as int?;
             ReadReceipt(request,driver.GetValue("Ps4GpuRequestArm"),driver.GetValue("Ps4GpuRequestTime"));
             InstallReceipt=request.HasValue && request.Value>0 && Object.Equals(driver.GetValue("Ps4GpuInstallArm"),request.Value);
@@ -150,6 +157,7 @@ internal partial class Device {
     }
     internal string SavedStage {
         get {
+            if(InvalidReset)return "Invalid reset record / Return to Stage 0";
             if(ResetPending)return "Stage 0 saved / Restart once";
             if(Stage=="unknown")return "Saved stage unknown / Check startup details";
             if(Stage!="8")return "Stage "+Stage+" saved";

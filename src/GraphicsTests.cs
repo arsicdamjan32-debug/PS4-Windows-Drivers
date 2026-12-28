@@ -92,7 +92,8 @@ partial class Dashboard {
         if(IsDisposed || Disposing)return;
         foreach(var b in testButtons)b.Enabled=!value;
         runWow.Enabled=!value;
-        LaunchState();arm.Enabled=!value && !installing && dev.CanRequest8;reset.Enabled=!value && !installing && dev.CanRender;
+        LaunchState();arm.Enabled=!value && !installing && Install.StageTarget(dev,true);
+        reset.Enabled=!value && !installing && Install.StageTarget(dev,false) && !dev.ResetPending;
         if(!value){
             foreach(var label in apiResults)if(label.Text=="Waiting" || label.Text=="Running...")label.Text="Skipped";
             if(page==8)UpdateAdvisors();

@@ -67,7 +67,7 @@ internal struct DesktopRoute {
         return KnownPolicy(key.GetValue(Setting),key.GetValue("RequireKmdSwitches"),key.GetValue("DirectFlipFront"),false);
     }
     internal static DesktopRoute Read(Device device){
-        if(device==null || !device.Edk || !device.LatestRender)return new DesktopRoute();
+        if(device==null || !device.Edk || !device.HasRecoveryRecords)return new DesktopRoute();
         var result=Session();
         try{using(var key=Registry.LocalMachine.OpenSubKey(Router))result.Preference=Current(key);}
         catch(Exception){result.Preference=null;}
@@ -90,7 +90,7 @@ partial class Dashboard {
     Label compositorStatus;
     Button desktopGpu,desktopCpu;
     internal static bool DesktopTarget(Device d,Snapshot s,DesktopRoute route,bool gpu){
-        if(!d.Edk || !d.LatestRender || !Install.DisplayKey(d.DriverKey) || route.Preference!=(gpu?1:0))return false;
+        if(!d.Edk || !(gpu?d.LatestRender:d.HasRecoveryRecords) || !Install.DisplayKey(d.DriverKey) || route.Preference!=(gpu?1:0))return false;
         if(!gpu)return true; // allow rollback even with the engine stopped
         return route.Decision==2 && d.CanArm && d.Healthy && HardwareReady(d,s) && d.FullConfirmed && d.CurrentStart &&
             d.CurrentEngine && d.EngineUtc<=d.StartUtc && d.StageRead && d.GuardClear && d.ArmMatches && !d.AttemptHeld &&

@@ -31,7 +31,14 @@ def sources():
     once(startup, clock)
     yield 'Startup.cs', startup.replace(clock, 'static ulong GetTickCount64(){return 400000UL;}')
     install = source('Install.cs')
-    body = install[once(install, '    static void WriteStage('):once(install, '    internal static int Stage(')]
+    body = install[once(install, '    static void FlushStage('):once(install, '    internal static int Stage(')]
+    # Inject flush failures without ever opening a real registry handle. A
+    # synthetic clock lets the missing-state case exhaust its bounded retries.
+    for marker, replacement in [('RegFlushKey(key.Handle)', 'key.Flush()'),
+                                ('System.Threading.Thread.Sleep', 'RequestSmoke.Pause'),
+                                ('static void PublishRequest(', 'internal static void PublishRequest(')]:
+        once(body, marker)
+        body = body.replace(marker, replacement)
     method = '    static int RequestOnFirstInstall('
     once(body, method)
     yield 'Install.cs', ('using System;\nusing System.IO;\nusing Microsoft.Win32;\ninternal static class Install {\n'

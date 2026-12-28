@@ -73,9 +73,9 @@ partial class Dashboard {
         bool display=dev.Bound && dev.Healthy && dev.Current;
         bool liveGpu=HardwareReady(dev,live);
         bool[] done={dev.Edk && dev.Firmware && dev.TestMode && dev.SupportedOS,display,liveGpu || dev.SecondRestartReady,liveGpu};
-        string[] names={"Firmware & Windows","Display driver","Stage 8","Hardware rendering"};
+        string[] names={"Firmware & Windows","Display driver","Stage 8","WDDM adapter"};
         string[] summary={dev.StoreStatus+"   /   Test Mode "+(dev.TestMode?"on":"unconfirmed"),dev.PnpStatus,
-            liveGpu?"Active":dev.Wddm && dev.Bound?dev.SavedStage:dev.InstallNeedsRestart?"Restart once to start setup":"Requires ps4gpu",
+            liveGpu?"Live driver responded":dev.Wddm && dev.Bound?dev.SavedStage:dev.InstallNeedsRestart?"Restart once to start setup":"Requires ps4gpu",
             liveGpu?"Live WDDM in D0. Verify each graphics API separately.":"No confirmed PS4 GPU in D0"};
         for(int i=0;i<4;i++){
             var row=Card(f,20,61+i*55,670,51);
@@ -88,7 +88,7 @@ partial class Dashboard {
         if(dev.InstallNeedsRestart)next="Stage 8 was saved during installation. Restart once, wait two minutes and reopen Liverpool.";
         bool update=dev.Upgrade && dev.Reason=="" && dev.Wddm;
         bool request=dev.CanRequest8 && !update;
-        bool recover=dev.CanRender && !dev.ResetPending && (dev.Stage!="0" || dev.ArmPresent ||
+        bool recover=Install.StageTarget(dev,false) && !dev.ResetPending && (dev.Stage!="0" || dev.ArmPresent || dev.InvalidReset ||
             (dev.AttemptHeld && dev.RecoveryToken.HasValue && !dev.RecoveryRequested));
         if(update && !dev.RecoveryUpgrade)next="Stage 0 is ready. Choose Update driver to install the new version. Save a report before continuing.";
         if(next=="")next=request?"Stage 0 confirmed. Keep your recovery USB ready before choosing Stage 8.":
