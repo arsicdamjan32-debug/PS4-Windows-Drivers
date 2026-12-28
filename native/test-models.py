@@ -164,7 +164,13 @@ int main(void){
     assert(copies==1 && !memcmp(dst,src,100) && Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Regions==8);
     assert(Ps4DisplayStats.Copies==1 && Ps4DisplayStats.Bytes==100);
     Ps4DisplayStats.Collect=0;CopyUpdates(&dev,&p);assert(Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Bytes==100);
-    p.NumMoves=0;p.NumDirtyRects=0;copies=0;CopyUpdates(&dev,&p);assert(copies==0);
+    Ps4DisplayStats.Collect=1;
+    p.NumMoves=0;p.NumDirtyRects=0;copies=0;assert(!CopyUpdates(&dev,&p) && copies==0);
+    { RECT outside={-7,-1,-1,1};p.NumDirtyRects=1;p.pDirtyRect=&outside;
+      assert(!CopyUpdates(&dev,&p) && copies==0);
+      assert(Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Regions==8);
+      outside=(RECT){0,0,1,1};assert(CopyUpdates(&dev,&p) && copies==1);
+      assert(Ps4DisplayStats.Frames==2 && Ps4DisplayStats.Regions==9); }
     RECT sparse[16];
     for (int i=0;i<16;i++) {
         int x=2*((i%8)%3), y=2*((i%8)/3);

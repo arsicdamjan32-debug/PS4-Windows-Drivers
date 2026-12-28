@@ -119,6 +119,7 @@ static NTSTATUS WriteValue(HANDLE key,const wchar_t *name,ULONG value){
 }
 static NTSTATUS ZwFlushKey(HANDLE key){
     assert(key==1);
+    if(mutateOnFlush==4){arm=456;mutateOnFlush=0;}
     if(mutateOnFlush==1)tryArm=987;
     if(mutateOnFlush==2)mockLevel=0;
     if(mutateOnFlush==3)installReceipt=0;
@@ -165,7 +166,11 @@ int main(void){
     openError=-5; FullTableFollow(8,123); Ps4ReportQueue(&dev);assert(step==9 && code==-5 && !arm);openError=0;
     readError=-6; FullTableFollow(8,123);assert(!arm && g_QueueStatus==-6);readError=0;
     FullTableFollow(8,0);assert(!arm && g_QueueStatus==STATUS_INVALID_PARAMETER);
-    badReadback=1;FullTableFollow(8,123);assert(!arm && g_QueueStatus==STATUS_DATA_ERROR);badReadback=0;
+    // A foreign publication must survive failed validation and failed flushes.
+    mutateOnFlush=4;FullTableFollow(8,123);assert(arm==456 && g_QueueStatus==STATUS_DATA_ERROR);
+    arm=0;mutateOnFlush=4;flushStatus=-7;FullTableFollow(8,123);assert(arm==456 && g_QueueStatus==-7);
+    mutateOnFlush=0;arm=0;flushStatus=0;
+    badReadback=1;FullTableFollow(8,123);assert(arm==123 && g_QueueStatus==STATUS_DATA_ERROR);badReadback=0;arm=0;
     flushStatus=-7;FullTableFollow(8,123);assert(!arm && g_QueueStatus==-7);flushStatus=0;
     arm=123;FullTableFollow(8,125);assert(arm==123 && g_QueueStatus==STATUS_INVALID_DEVICE_STATE);
     g_RequestStatus=-8;Ps4ReportQueue(&dev);assert(step==12 && code==-8);g_RequestStatus=0;

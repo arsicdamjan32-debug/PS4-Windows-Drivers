@@ -1,9 +1,10 @@
 --- a/driver/kmd/wddm.c
 +++ b/driver/kmd/wddm.c
-@@ -8,6 +8,10 @@
+@@ -8,6 +8,11 @@
  // ResetFromTimeout currently fails because hardware quiescence is not proven.
  // See docs/archive/research/m9-dma-contract-audit.md for remaining contract gaps.
  #include "bc250kmd.h"
++#include "ps4_sdma.h"
 +
 +#include "ps4_metrics.h"
 +#include "ps4_blit.h"
@@ -11,7 +12,68 @@
  #include "state_kernel.h"
  #include "vmid_pool.h"
  #include "startup.h"
-@@ -3463,6 +3467,7 @@
+@@ -861,6 +866,7 @@
+     // driver always had, so a contended notification is never a lost one.
+     volatile LONG NotifyDpcBusy;
+ 
++    PEX_TIMER Ps4VsyncTimer;          // Optional adapter-owned high-resolution fallback.
+     KTIMER VSyncTimer;
+     KDPC VSyncDpc;
+     BOOLEAN VSyncArmed;                 // the timer is running (a source is visible)
+@@ -2408,7 +2414,7 @@
+ 
+ // PASSIVE_LEVEL (SubmitCommandVirtual). TRUE = the packet is on the ring and its completion will come by itself.
+ static BOOLEAN WddmSubmitHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_OBJECT* Context,
+-                                  ULONGLONG GpuVa, ULONG Bytes, UINT FenceId, UINT Node, ULONGLONG HipId)
++                                  ULONGLONG GpuVa, ULONG Bytes, UINT FenceId, UINT Node, ULONGLONG HipId, ULONG CopyDwords)
+ {
+     ULONG seq = 0, vmid = 0;
+     NTSTATUS status;
+@@ -2432,7 +2438,7 @@
+     job.Epoch = 0; //151 baseline has adapter-lifetime ownership, no recovery ledger
+     KeReleaseSpinLock(&Wddm->Lock, irql);
+     if (!allowed) { ExReleaseFastMutex(&Wddm->GfxSubmitMutex); return FALSE; }
+-    status = GfxSubmitIb(Device, BC250_VMID_AUTO, Context->RootPhysical, GpuVa, Bytes, &identity, &seq, &vmid);
++    status = Ps4SubmitIb(Device, BC250_VMID_AUTO, Context->RootPhysical, GpuVa, Bytes, &identity, &seq, &vmid, CopyDwords);
+     if (!NT_SUCCESS(status))
+     {
+         ExReleaseFastMutex(&Wddm->GfxSubmitMutex);
+@@ -2664,14 +2670,14 @@
+ // next TDR. What names the caller in the held-submission line.
+ static BOOLEAN WddmSubmitHeldHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+     _In_ const BC250_WDDM_OBJECT* Context, ULONGLONG GpuVa, ULONG Bytes, UINT FenceId, UINT Node,
+-    _In_z_ const char* What)
++    _In_z_ const char* What, ULONG CopyDwords)
+ {
+     BC250_WDDM_HOLD hold;
+ 
+     WddmHoldBegin(Device, &hold);
+     for (;;) {
+         if ((GfxSubmitReady(Device) || GfxSubmitBusy(Device)) &&
+-            WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, 0)) {
++            WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, 0, CopyDwords)) {
+             WddmHoldReport(Wddm, &hold, FenceId, What);
+             return TRUE;
+         }
+@@ -2680,7 +2686,7 @@
+         WddmGpuFence(Device);
+         if (!GfxSubmitBusy(Device) || !WddmHoldWait(Device, Wddm, &hold)) {
+             BOOLEAN submitted = (GfxSubmitReady(Device) || GfxSubmitBusy(Device)) &&
+-                WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, 0);
++                WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, 0, CopyDwords);
+             WddmHoldReport(Wddm, &hold, FenceId, What);
+             return submitted;
+         }
+@@ -2865,7 +2871,7 @@
+ {
+     if (Node == BC250_WDDM_NODE_COMPUTE)
+         return WddmSubmitComputeHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, HipId);
+-    return WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, HipId);
++    return WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, HipId, 0);
+ }
+ 
+ // Caller owns Lock.
+@@ -3463,6 +3469,7 @@
  static KDEFERRED_ROUTINE WddmVSyncDpcRoutine;
  static KDEFERRED_ROUTINE WddmVSyncDpcTick;
  static void WddmLiverpoolFlipKick(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm);   // flip by copy (Liverpool)
@@ -19,23 +81,247 @@
  static void WddmLiverpoolFlipCopyDrain(void);
  static void WddmLiverpoolFlipProgram(_Inout_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm);  // the page flip (Liverpool)
  static void WddmVSyncDpcTick(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PVOID Arg1, _In_opt_ PVOID Arg2)
-@@ -3529,6 +3534,7 @@
-         const LONG64 last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
-         if (last != 0 && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS) return;
-         if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return;
+@@ -3522,13 +3529,29 @@
+ static volatile LONG g_LvpTickBusy, g_LvpVBlankTicks, g_LvpTimerTicks;
+ 
+ // Progress record around the tick, outside it so that none of its early returns can skip the exit (hang.c).
++static BOOLEAN Ps4TryTimerTick(const BC250_DEVICE* device)
++{
++    BC250_WDDM* wddm;
++    LONG64 last;
++    // Acquire before sampling the hardware timestamp. A V_UPDATE that
++    // finished between a stale sample and acquisition wins this tick.
++    if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return FALSE;
++    wddm = (BC250_WDDM*)device->Wddm;
++    last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
++    if (!wddm || !wddm->VSyncArmed || WddmStopping(wddm) ||
++        (last && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS)) {
++        InterlockedExchange(&g_LvpTickBusy, 0);
++        return FALSE;
++    }
++    return TRUE;
++}
++
+ static void WddmVSyncDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PVOID Arg1, _In_opt_ PVOID Arg2)
+ {
+     const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
+     if (device != NULL && device->Liverpool) {
+-        const LONG64 last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
+-        if (last != 0 && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS) return;
+-        if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return;
++        if (!Ps4TryTimerTick(device)) return;
 +        InterlockedIncrement64(&Ps4Stats.TimerTicks);
          InterlockedIncrement(&g_LvpTimerTicks);
          ProgressEnter(ProgressSiteVSyncDpc);
          WddmVSyncDpcTick(Dpc, Context, Arg1, Arg2);
-@@ -5097,6 +5103,7 @@
+@@ -3566,6 +3589,31 @@
+ // WDDM lock orders decisions against stop; DcnVsyncEnable then uses the graphics
+ // interrupt-synchronization callback to serialize MMIO and armed state with ISR.
+ // The synchronized callback never takes this WDDM lock (one-way lock order).
++static EXT_CALLBACK Ps4VsyncTick;
++static VOID Ps4VsyncTick(_In_ PEX_TIMER Timer, _In_opt_ PVOID Context)
++{
++    BC250_DEVICE* device = (BC250_DEVICE*)Context;
++    BC250_WDDM* wddm = (BC250_WDDM*)device->Wddm;
++    if (wddm && wddm->Ps4VsyncTimer == Timer && wddm->VSyncArmed)
++        WddmVSyncDpcRoutine(&wddm->VSyncDpc, Context, NULL, NULL);
++}
++
++static void Ps4SetVsyncTimer(BC250_WDDM* wddm, LARGE_INTEGER due)
++{
++    // ExSetTimer uses 100 ns units for both arguments. Keep GetScanLine in
++    // phase with the nominal software source. Hardware V_UPDATE still wins.
++    if (wddm->Ps4VsyncTimer) {
++        const LONGLONG period = (10000000ll + BC250_WDDM_VSYNC_HZ / 2) / BC250_WDDM_VSYNC_HZ;
++        ExSetTimer(wddm->Ps4VsyncTimer, -period, period, NULL);
++    } else KeSetTimerEx(&wddm->VSyncTimer, due, BC250_WDDM_VSYNC_MS, &wddm->VSyncDpc);
++}
++
++static void Ps4CancelVsyncTimer(BC250_WDDM* wddm)
++{
++    if (wddm->Ps4VsyncTimer) ExCancelTimer(wddm->Ps4VsyncTimer, NULL);
++    else KeCancelTimer(&wddm->VSyncTimer);
++}
++
+ static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
+ {
+     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+@@ -3599,20 +3647,15 @@
+     {
+         wddm->VSyncArmed = On;
+         changed = TRUE;
+-        if (On) KeSetTimerEx(&wddm->VSyncTimer, due, BC250_WDDM_VSYNC_MS, &wddm->VSyncDpc);
+-        else KeCancelTimer(&wddm->VSyncTimer);
++        if (On) Ps4SetVsyncTimer(wddm, due);
++        else Ps4CancelVsyncTimer(wddm);
+     }
+     KeReleaseSpinLock(&wddm->Lock, irql);
+     if (!changed) return;                       // logging stays outside the lock
+ 
+-    // ps4: the period is 16 ms, and at the default clock resolution (15.625 ms) a periodic timer of 16 ms fires every
+-    // second tick, 31.25 ms: DWM flipped at 32 Hz and every windowed Blt present waited for it (D3D9 and D3D11 alike
+-    // capped at 33 fps, 2026-12-04). 1 ms resolution while the software VSync runs.
+-    ExSetTimerResolution(10000, On ? TRUE : FALSE);
+-
+     if (On)
+-        GuardLog("wddm: software vsync on, %u ms period, target %u", (ULONG)BC250_WDDM_VSYNC_MS,
+-                 (ULONG)wddm->VSyncTargetId);
++        GuardLog("wddm: software vsync on, high resolution %u, target %u",
++                 (ULONG)(wddm->Ps4VsyncTimer != NULL), (ULONG)wddm->VSyncTargetId);
+     else
+         GuardLog("wddm: software vsync off after %ld ticks", wddm->VSyncTicks);
+ }
+@@ -5097,6 +5140,12 @@
      ExFreePoolWithTag(startup,BC250_WDDM_TAG);
      startup=NULL;
      // DPC readers may begin only after the complete CPU and GPU setup.
 +    if (Device->Liverpool) WddmLiverpoolFlipCopyStart();
++    // All fallible initialization is complete. Allocate before publication.
++    if (Device->Liverpool && !Device->VidPnFlipEnabled) {
++        wddm->Ps4VsyncTimer = ExAllocateTimer(Ps4VsyncTick, Device, EX_TIMER_HIGH_RESOLUTION);
++        if (!wddm->Ps4VsyncTimer) GuardLog("liverpool: standard software VSync timer in use");
++    }
      InterlockedExchangePointer(&Device->Wddm,wddm);
      GuardLog("wddm: GPU initialized before adapter admission");
      // dxgkrnl fills DXGKRNL_INTERFACE to the size the declared version defines, and pnp.c copies only that much,
-@@ -9794,6 +9801,7 @@
+@@ -5160,7 +5209,7 @@
+     // M15.14: the plane's format registers may change with its address. Unknown (NONE) makes the next flip
+     // write the format, whatever it is, and keeps the CPU blit off the plane until then (dcn.c).
+     if (Device->DcnPlaneFormats) Device->DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
+-    KeCancelTimer(&wddm->VSyncTimer);
++    Ps4CancelVsyncTimer(wddm);
+     KeCancelTimer(&wddm->SubmitTimer);
+     KeCancelTimer(&wddm->PagingSubmitTimer);
+     KeCancelTimer(&wddm->PagingDrainTimer);  // the normal pause: no queued paging job; the forced one requeues at D0
+@@ -5298,7 +5347,7 @@
+         if (wddm->VSyncEnabled && !Device->VidPnFlipEnabled) {
+             due.QuadPart=-((LONGLONG)BC250_WDDM_VSYNC_MS*10000);
+             wddm->VSyncArmed=TRUE;
+-            KeSetTimerEx(&wddm->VSyncTimer,due,BC250_WDDM_VSYNC_MS,&wddm->VSyncDpc);
++            Ps4SetVsyncTimer(wddm, due);
+         }
+         // The forced pause removed the DPCs that owed a report or a paging drain: they run again now.
+         if (lost & (BC250_POWER_BUSY_REPORT|BC250_POWER_BUSY_COMPLETION|BC250_POWER_BUSY_PREEMPTION|
+@@ -5383,7 +5432,7 @@
+     // (Level Three, see WddmSummary).
+     KeAcquireSpinLock(&wddm->Lock, &irql);
+     wddm->Stopping = TRUE;
+-    if (wddm->VSyncArmed) { wddm->VSyncArmed = FALSE; KeCancelTimer(&wddm->VSyncTimer); }
++    if (wddm->VSyncArmed) { wddm->VSyncArmed = FALSE; Ps4CancelVsyncTimer(wddm); }
+     if (Device->DcnVsyncArmed != 0) (void)DcnVsyncEnable(Device, FALSE);
+     KeReleaseSpinLock(&wddm->Lock, irql);
+     // KMD196: after Stopping, before anything is freed. A held submission wakes, sees Stopping and drops its own
+@@ -5392,7 +5441,7 @@
+     // moved past its snapshot and retests instead of waiting, and WddmSubmitHardware then refuses it.
+     GfxRetireSignal(Device);
+ 
+-    KeCancelTimer(&wddm->VSyncTimer);   // again, unconditionally: cheap, and it cannot be armed any more
++    Ps4CancelVsyncTimer(wddm);   // again, unconditionally: cheap, and it cannot be armed any more
+     KeCancelTimer(&wddm->SubmitTimer);
+     KeCancelTimer(&wddm->PagingSubmitTimer);
+     KeCancelTimer(&wddm->PagingDrainTimer);
+@@ -5403,6 +5452,12 @@
+     KeRemoveQueueDpc(&wddm->ComputeDpc);
+     KeRemoveQueueDpc(&wddm->VSyncDpc);
+     KeRemoveQueueDpc(&wddm->ReportDpc);
++    // At PASSIVE_LEVEL, outside the spin lock. Stop admission first, then
++    // join any active EX_TIMER callback before detaching its Device context.
++    if (wddm->Ps4VsyncTimer) {
++        ExDeleteTimer(wddm->Ps4VsyncTimer, TRUE, TRUE, NULL);
++        wddm->Ps4VsyncTimer = NULL;
++    }
+     InterlockedExchangePointer(&Device->Wddm, NULL);
+     KeFlushQueuedDpcs();                // join readers admitted before detach, even while IH remains enabled
+     // Liverpool: the VSync DPC that kicks the flip copy is joined; the copy it may have queued ends before the free.
+@@ -8973,11 +9028,7 @@
+     return STATUS_SUCCESS;
+ }
+ 
+-static void WddmPresentBlit(BC250_WDDM_OBJECT* Context, const DXGKARG_PRESENT* Present);
+-// ps4: Blt-present timing (Present DDI -> SubmitCommandVirtual of its packet -> blit done), averaged per 120 presents
+-static volatile LONG64 g_BltPresentAt;
+-static LONG64 g_BltWaitSum, g_BltCopySum, g_BltWaitMax;
+-static LONG g_BltSamples;
++static BOOLEAN WddmPresentBlit(BC250_WDDM_OBJECT* Context, const DXGKARG_PRESENT* Present);
+ 
+ // Aggregate host-side elapsed time, not GPU execution time. QPC ticks and frequency
+ // are logged separately so analysis needs no rounding or overflow-prone conversion.
+@@ -9230,13 +9281,18 @@
+             }
+             return STATUS_INVALID_PARAMETER;
+         }
+-        // ps4: a record of version 2 holds SDMA packets: the submission that follows is the one for SDMA1.
+-        if (device->Liverpool && ((const UCHAR*)pSubmitCommand->pDmaBufferPrivateData)[4] == 2)
+-            LiverpoolMarkCopyIb(device, (ULONGLONG)pSubmitCommand->DmaBufferVirtualAddress, context->RootPhysical,
+-                                ((const ULONG*)pSubmitCommand->pDmaBufferPrivateData)[1] >> 8);
++        // Keep the validated route on this submission's stack. A busy retry
++        // can interleave with a different packet using the same VA and root.
++        ULONG copyDwords;
++        if (!Ps4PresentWords(((const ULONG*)pSubmitCommand->pDmaBufferPrivateData)[1],
++                              pSubmitCommand->DmaBufferVirtualAddress, pSubmitCommand->DmaBufferSize, &copyDwords) ||
++            (copyDwords && !device->Liverpool)) {
++            InterlockedIncrement64(&wddm->GpuPresentSubmitRejected);
++            return STATUS_INVALID_PARAMETER;
++        }
+         if (WddmSubmitHeldHardware(device,wddm,context,
+                 pSubmitCommand->DmaBufferVirtualAddress,pSubmitCommand->DmaBufferSize,
+-                pSubmitCommand->SubmissionFenceId,node,"present")) {
++                pSubmitCommand->SubmissionFenceId,node,"present",copyDwords)) {
+             if (InterlockedIncrement64(&wddm->GpuPresentSubmits)<=16)
+             {
+                 GuardLog("wddm: GPU Present submit ctx%p fence%llu va%llX bytes%u",
+@@ -9290,19 +9346,11 @@
+             present.DstRect = packet->DstRect;
+             present.SubRectCnt = packet->RectCount;
+             present.pDstSubRects = packet->Rects;
+-            {
+-                const LONG64 t0 = (LONG64)KeQueryInterruptTime(), at = InterlockedCompareExchange64(&g_BltPresentAt, 0, 0);
+-                WddmPresentBlit(context, &present);
+-                {
+-                    const LONG64 t1 = (LONG64)KeQueryInterruptTime(), wait = at ? t0 - at : 0;
+-                    g_BltWaitSum += wait; g_BltCopySum += t1 - t0;
+-                    if (wait > g_BltWaitMax) g_BltWaitMax = wait;
+-                    if (++g_BltSamples == 120) {
+-                        GuardLog("wddm: blt present timing over 120: Present->submit avg %lld us max %lld us, blit avg %lld us",
+-                                 g_BltWaitSum / 1200, g_BltWaitMax / 10, g_BltCopySum / 1200);
+-                        g_BltSamples = 0; g_BltWaitSum = g_BltCopySum = g_BltWaitMax = 0;
+-                    }
+-                }
++            if (!WddmPresentBlit(context, &present)) {
++                // No software fence advance while a timed-out SDMA1 copy can
++                // still touch either allocation. Let VidSch drive recovery.
++                WddmFailSubmission(device, pSubmitCommand->SubmissionFenceId, node);
++                return STATUS_SUCCESS;
+             }
+             KeMemoryBarrier();
+             WddmCompleteSoftware(device, pSubmitCommand->SubmissionFenceId, node);
+@@ -9341,7 +9389,7 @@
+         device->Wddm != NULL && KeGetCurrentIrql() <= APC_LEVEL &&
+         WddmSubmitHeldHardware(device, (BC250_WDDM*)device->Wddm, context,
+                                (ULONGLONG)pSubmitCommand->DmaBufferVirtualAddress, pSubmitCommand->DmaBufferSize,
+-                               pSubmitCommand->SubmissionFenceId, node, "kernel"))
++                               pSubmitCommand->SubmissionFenceId, node, "kernel", 0))
+         return STATUS_SUCCESS;
+     if (pSubmitCommand->DmaBufferSize != 0)
+         WddmFailSubmission(device,pSubmitCommand->SubmissionFenceId,node);
+@@ -9616,9 +9664,13 @@
+     // 5. The witnesses: the rings from their fence memory, then three register samples about 1 ms apart.
+     // Liverpool: a paging job that did not retire is ended by an SDMA reset before the witnesses are read.
+     if (Device->Liverpool) {
+-        (void)GfxLiverpoolPagingRecover(Device);
+-        // and a node 0 job that did not end by a GFX restart; its in-flight mark then goes (GfxReopenAfterAbort).
+-        if (LiverpoolNode0Recover(Device)) (void)GfxReopenAfterAbort(Device);
++        // The independent flip worker also submits SDMA1. Exclude its next
++        // copy until we have inspected the fences and completed recovery.
++        DcnScanoutLock(Device);
++        if (!GfxLiverpoolPagingRecover(Device)) busy = BC250_ADAPTER_BUSY_PAGING_RING;
++        else if (!LiverpoolNode0Recover(Device) || !GfxReopenAfterAbort(Device)) busy = BC250_ADAPTER_BUSY_GFX_RING;
++        DcnScanoutUnlock(Device);
++        if (busy) goto refuse;
+     }
+     GfxRingsRetired(Device, &rings, &sdmaRingInUse);
+     for (i = 0; i < BC250_ADAPTER_SAMPLES; i++) {
+@@ -9794,6 +9846,7 @@
      WddmQueueReport(Wddm);
      InterlockedIncrement(&Wddm->AdapterRestarts);
      GuardRecordAdapterRestart();
@@ -43,7 +329,16 @@
      if (Device->Liverpool) LiverpoolAdapterRestarted(Device, Wddm->AdapterRestarts);   // per start
  
      GuardLog("wddm: *** RestartFromTimeout after an S1 reset: %ld window call(s) ***", Wddm->WindowDdiCalls);
-@@ -10335,10 +10343,35 @@
+@@ -9940,6 +9993,8 @@
+     // node 2 (compute), each on its own ring, queue and fence. Node 1 (paging) is never soft-recovered: dxgkrnl
+     // follows a successful paging-packet reset with an adapter-wide reset (TDR changes in Windows 8, step 9), which
+     // on this part is the 0x116 path anyway, and the hang class never involves node 1.
++    // A node-only reset cannot stop SDMA1 on a lost frame fence.
++    if (device->Liverpool && pResetEngine->NodeOrdinal == BC250_WDDM_NODE_3D && Ps4FrameCopyUnsafe()) goto refuseReset;
+     if (wddm != NULL && Bc250SoftRecoveryWanted(wddm->HangRecoveryMode, pResetEngine->NodeOrdinal))
+     {
+         const BC250_GFX_COMPLETION* head;
+@@ -10335,10 +10390,35 @@
      return Format == D3DDDIFMT_A8B8G8R8 || Format == D3DDDIFMT_X8B8G8R8;
  }
  
@@ -79,7 +374,7 @@
      for (i = 0; i < Bytes; i += 4)
      {
          Dst[i] = Src[i + 2]; Dst[i + 1] = Src[i + 1];
-@@ -10355,6 +10388,10 @@
+@@ -10355,6 +10435,10 @@
      ULONG row;
      if (!DcnSurfaceBytes(Width,Height,SourcePitch,&srcBytes) || srcBytes>SourceBytes ||
          !DcnSurfaceBytes(Width,Height,DestinationPitch,&dstBytes) || dstBytes>DestinationBytes) return FALSE;
@@ -90,7 +385,24 @@
      for (row=0;row<Height;row++)
          RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,
              (const UCHAR*)Source+(SIZE_T)row*SourcePitch,(SIZE_T)Width*4);
-@@ -10404,7 +10441,7 @@
+@@ -10385,7 +10469,8 @@
+ #endif
+ }
+ 
+-static void WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXGKARG_PRESENT* Present)
++// TRUE means nonempty rows reached the GOP. A page flip has its own witness.
++static BOOLEAN WddmPresentBlitOwned(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXGKARG_PRESENT* Present)
+ {
+     BC250_DEVICE* device = Context->Device;
+     BC250_WDDM* wddm = (BC250_WDDM*)device->Wddm;
+@@ -10398,13 +10483,13 @@
+     int reading = 0;
+     const BC250_WDDM_ALLOCATION_PRIVATE* alloc = NULL;
+     ULONGLONG va = 0, first = 0, last = 0;
+-    BOOLEAN verbose;
++    BOOLEAN verbose, wrotePost = FALSE;
+     const UCHAR* map;
+     PHYSICAL_ADDRESS physical;
      RECT whole;
      const RECT* rects;
      UINT count, i, rows = 0;
@@ -99,7 +411,7 @@
      const char* why = NULL;
      UCHAR* dst;                          // where the copy lands: Device->Framebuffer, or the flipped surface below
      SIZE_T dstLength;
-@@ -10422,8 +10459,9 @@
+@@ -10422,12 +10507,13 @@
      else if (KeGetCurrentIrql() != PASSIVE_LEVEL) why = "IRQL";
      else if (Context->RootPhysical == 0) why = "context has no root";
      else if (framebuffer == NULL || framebufferLength == 0) why = "no framebuffer";
@@ -111,10 +423,19 @@
      if (why != NULL)
      {
          if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: %s", why);
-@@ -10490,20 +10528,29 @@
+-        return;
++        return FALSE;
      }
-     if (!wddm->BlitGate) return;        // translation checked and counted; the copy itself needs the gate
  
+     // The entry itself was read under __try by 0.7.15 in every logged present (facts M82: readable, handle 0 = what
+@@ -10486,24 +10572,33 @@
+     {
+         if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS)
+             GuardLog("wddm: blit skipped: %s (reading %d handle %p va 0x%llX)", why, reading, handle, va);
+-        return;
+-    }
+-    if (!wddm->BlitGate) return;        // translation checked and counted; the copy itself needs the gate
+-
 -    physical.QuadPart = (LONGLONG)first;
 -    // BD-289 second form: a kept mapping (blit_map_cache.h). The caller, WddmPresentBlit, holds the scan-out mutex:
 -    // this function runs only at PASSIVE_LEVEL (refused above otherwise).
@@ -124,6 +445,10 @@
 -        if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: no mapping for 0x%llX", first);
 -        return;
 -    }
++        return FALSE;
++    }
++    if (!wddm->BlitGate) return FALSE;        // translation checked and counted; the copy itself needs the gate
++
 +    // Skip CPU mappings for a resolved VRAM destination. Preserve the lab
 +    // probe and the normal mapping path for color conversions and fallbacks.
 +    BOOLEAN deferred = device->Liverpool && device->FullWddm && device->VramEnabled && raw[8] != 0;
@@ -142,7 +467,7 @@
 +        if (map == NULL)
 +        {
 +            if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: no mapping for 0x%llX", first);
-+            return;
++            return FALSE;
 +        }
 +#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 +        probed = Bd289ProbeBegin(map, (SIZE_T)alloc->Size, first,
@@ -153,7 +478,7 @@
      // Where the picture goes (2026-09-22, ADR 0011 consequences, facts M100): Device->Framebuffer - the POST
      // framebuffer - only until a flip has actually moved HUBP0 off it. Once VidPnFlipEnabled and DcnDiverged
      // are both true, nothing scans the POST framebuffer out any more, so the copy has to land at
-@@ -10513,7 +10560,7 @@
+@@ -10513,7 +10608,7 @@
      // apart from the ordinary gate-closed/pre-flip case so the two reasons stay distinguishable.
      dst = (UCHAR*)framebuffer;
      dstLength = framebufferLength;
@@ -162,7 +487,7 @@
      {
          PVOID flipMap = NULL;
          SIZE_T flipLength = 0;
-@@ -10563,12 +10610,13 @@
+@@ -10563,12 +10658,13 @@
              if (dstSegment == BC250_WDDM_SEGMENT_VRAM &&
                  DcnTranslateCardAddress(raw[10], device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
                                          device->VramLength, &cpuPhysical) &&
@@ -177,13 +502,14 @@
          if (refused != NULL)
          {
              static volatile LONG refusedLogs;
-@@ -10578,8 +10626,40 @@
+@@ -10578,8 +10674,42 @@
                           "offset 0x%llX; source 0x%llX..0x%llX)", refused, d ? d->Width : 0, d ? d->Height : 0,
                           d ? d->Pitch : 0, d ? (UINT)d->Format : 0, d ? d->Size : 0ull, raw[9], dstSegment, raw[10],
                           first, last);
 -            WddmEndBlitSource(device, map, probed);
+-            return;
 +            if (map) WddmEndBlitSource(device, map, probed);
-             return;
++            return FALSE;
 +        }
 +        if (deferred) {
 +            const BOOLEAN primary = DcnTranslateCardAddress((ULONGLONG)wddm->PrimaryAddress.QuadPart,
@@ -206,20 +532,31 @@
 +                    destinationFirst = dstFirst;
 +                    destinationPrimary = primary;
 +                    rows = acceleratedRows;
++                    wrotePost = mirror && (!duplicate || (target.Width <= screen.Width && target.Height <= screen.Height));
 +                    if (acceleratedRows) InterlockedIncrement64(&Ps4Stats.SdmaBlits);
 +                    goto blitStats;
 +                }
 +            }
++            if (Ps4FrameCopyUnsafe()) goto blitTimeout;
 +            physical.QuadPart = (LONGLONG)first;
 +            map = (const UCHAR*)DcnBlitMap(device,physical,(SIZE_T)alloc->Size,PAGE_READONLY);
 +            if (!map) {
 +                InterlockedIncrement(&wddm->BlitSkips);
-+                return;
++                return FALSE;
 +            }
          }
          physical.QuadPart = (LONGLONG)dstFirst;
          destinationMap = DcnBlitMap(device,physical,(SIZE_T)d->Size,PAGE_READWRITE);     // kept, as the source
-@@ -10658,21 +10738,23 @@
+@@ -10590,7 +10720,7 @@
+         {
+             InterlockedIncrement(&wddm->BlitSkips);
+             WddmEndBlitSource(device, map, probed);
+-            return;
++            return FALSE;
+         }
+         dst = (UCHAR*)destinationMap;
+         destinationFirst = dstFirst;
+@@ -10658,21 +10788,23 @@
      else if (toFlip)
      {
          rects = &whole;
@@ -247,7 +584,23 @@
          WddmRedFirst(alloc->Format) == destinationRedFirst)
      {
          const ULONGLONG vram = (ULONGLONG)device->VramPhysical.QuadPart, mc = device->VramMcBase;
-@@ -10724,6 +10806,8 @@
+@@ -10694,10 +10826,14 @@
+             // The firmware's surface mirrors the primary only while the CRTC is on it (no page flip).
+             if (ok && destinationPrimary && LiverpoolFlipScanned() != 0) { }
+             else if (ok && destinationPrimary && !WddmRedFirst(alloc->Format) && post->Pitch == dstPitch &&
+-                (ULONGLONG)post->PhysicAddress.QuadPart >= vram && bottom <= (LONG)post->Height)
++                (ULONGLONG)post->PhysicAddress.QuadPart >= vram && bottom <= (LONG)post->Height &&
++                dstWidth <= post->Width && (ULONGLONG)offset + bytes <= framebufferLength) {
+                 ok = LiverpoolFrameCopy(device, first - vram + mc + offset,
+                                         (ULONGLONG)post->PhysicAddress.QuadPart - vram + mc + offset, bytes);
++                wrotePost = ok;
++            }
+             else if (ok && destinationPrimary) ok = FALSE;      // the mirror needs the CPU path
++            if (!ok && Ps4FrameCopyUnsafe()) goto blitTimeout;
+             if (ok) { rows = (UINT)(bottom - top); count = 0; }
+         } else count = 0;
+     }
+@@ -10724,6 +10860,8 @@
          if (bottom > (LONG)dstHeight) bottom = (LONG)dstHeight;
          if (left + dx < 0 || top + dy < 0 || right + dx > (LONG)alloc->Width || bottom + dy > (LONG)alloc->Height) continue;
          if (right <= left || bottom <= top) continue;
@@ -256,7 +609,7 @@
          // Liverpool: the rectangle on SDMA1, whatever its place and the two pitches (LiverpoolRectCopy). The CPU loop
          // below stays for a byte-order change, a flip target and a start whose SDMA1 path closed.
          if (device->Liverpool && device->FullWddm && !toFlip && device->VramEnabled &&
-@@ -10736,7 +10820,7 @@
+@@ -10736,7 +10874,7 @@
              const ULONG bytes = (ULONG)(right - left) * 4u, n = (ULONG)(bottom - top);
              const ULONGLONG srcOff = (ULONGLONG)(top + dy) * alloc->Pitch + (ULONGLONG)(left + dx) * 4;
              const ULONGLONG dstOff = (ULONGLONG)top * dstPitch + (ULONGLONG)left * 4;
@@ -265,24 +618,40 @@
              if (target != 0 && first >= vram &&
                  srcOff + (ULONGLONG)(n - 1) * alloc->Pitch + bytes <= alloc->Size &&
                  dstOff + (ULONGLONG)(n - 1) * dstPitch + bytes <= dstLength &&
-@@ -10751,6 +10835,7 @@
+@@ -10747,10 +10885,13 @@
+                                               postPhysical - vram + mc + (ULONGLONG)top * post->Pitch + (ULONGLONG)left * 4,
+                                               post->Pitch, bytes, n)))
+             {
++                if (mirror || destinationFirst == 0) wrotePost = TRUE;
+                 rows += n;
                  continue;
              }
-         }
+-        }
++            if (Ps4FrameCopyUnsafe()) goto blitTimeout;
++        }
 +        if (device->Liverpool) InterlockedIncrement64(&Ps4Stats.CpuBlits);
          for (y = top; y < bottom; y++)
          {
              // Use the selected target's actual pitch and bounded allocation.
-@@ -10762,7 +10847,7 @@
+@@ -10762,19 +10903,23 @@
              if (dstOff + bytes > dstLength || src + bytes > alloc->Size) break;
              WddmCopyColorRow(dst + dstOff, map + src, bytes,
                  WddmRedFirst(alloc->Format) != destinationRedFirst);
 -            if (destinationPrimary && !device->VidPnFlipEnabled &&
++            if (!destinationFirst && !toFlip && !mapFailed) wrotePost = TRUE;
 +            if (mirrorPost &&
                  right <= (LONG)post->Width && y < (LONG)post->Height)
              {
                  SIZE_T postOffset = (SIZE_T)y * post->Pitch + (SIZE_T)left * 4;
-@@ -10775,6 +10860,7 @@
+-                if (postOffset + bytes <= framebufferLength)
++                if (postOffset + bytes <= framebufferLength) {
+                     WddmCopyColorRow((UCHAR*)framebuffer + postOffset, map + src, bytes,
+                         WddmRedFirst(alloc->Format));
++                    wrotePost = TRUE;
++                }
+             }
+             rows++;
+         }
      }
      // BD-289 second form: both mappings stay in the cache for the next present; DcnUnmapScanout releases them at stop.
      WddmEndBlitSource(device, map, probed);
@@ -290,7 +659,7 @@
      InterlockedIncrement(&wddm->Blits);
      InterlockedExchange(&wddm->BlitRowsLast, (LONG)rows);
      if ((LONG)rows > wddm->BlitRowsMax) InterlockedExchange(&wddm->BlitRowsMax, (LONG)rows);
-@@ -10785,14 +10871,14 @@
+@@ -10785,15 +10930,21 @@
      InterlockedExchange(&wddm->BlitSubRectsLast, (LONG)count);
      InterlockedExchange64(&wddm->BlitSourceLast, (LONGLONG)first);
      if (toFlip) InterlockedIncrement(&wddm->BlitsToFlip);
@@ -305,9 +674,16 @@
 -                 destinationMap ? (destinationPrimary ? "primary allocation" : "offscreen allocation") :
 +                 destinationFirst ? (destinationPrimary ? "primary allocation" : "offscreen allocation") :
                   (toFlip ? "flipped surface" : "POST framebuffer"), mapFailed ? " (mapping failed, fell back)" : "");
++    return rows && wrotePost && !mapFailed && !toFlip && device->Liverpool && LiverpoolFlipScanned() == 0;
++
++blitTimeout:
++    if (map) WddmEndBlitSource(device, map, probed);
++    InterlockedIncrement(&wddm->BlitSkips);
++    return FALSE;
  }
  
-@@ -10867,14 +10953,9 @@
+ // PS4 (Liverpool): the picture check. A 16x9 grid of pixels sampled from what the console really scans out (the
+@@ -10867,14 +11018,9 @@
                   wddm->Blits, wddm->BlitsToFirmware, wddm->BlitsToFlip, wddm->BlitSkips, wddm->BlitRowsLast);
  }
  
@@ -325,16 +701,28 @@
  #define LVP_FLIP_COPY_REFRESH_MS 250ull
  static WORK_QUEUE_ITEM g_LvpFlipCopyItem;
  static volatile LONG g_LvpFlipCopyBusy;
-@@ -10882,6 +10963,17 @@
+@@ -10882,6 +11028,29 @@
  static volatile LONG64 g_LvpFlipCopyStamp;          // interrupt time of the last kick
  static volatile LONG g_LvpFlipCopies, g_LvpFlipCopySkips, g_LvpFlipCopyMaxMs, g_LvpFlipCopyLogged;
  static volatile LONG g_LvpFlipQueueMaxMs;  // kick (VSync DPC) to work-item start, per report window
 +
++extern BOOLEAN Ps4FlipSettled(BC250_DEVICE*,ULONGLONG);
++static volatile LONG Ps4LastPrimarySequence;
++static void Ps4PresentedPrimary(BC250_DEVICE* device, BC250_WDDM* wddm, LONG sequence, LONGLONG card)
++{
++    if (!(sequence & 1) && sequence != InterlockedCompareExchange(&Ps4LastPrimarySequence, 0, 0) && card &&
++        card == InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0) &&
++        sequence == InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0) && !WddmStopping(wddm)) {
++        InterlockedExchange(&Ps4LastPrimarySequence, sequence);
++        LiverpoolPresented(device);
++    }
++}
 +static EX_RUNDOWN_REF g_LvpFlipReferences;
 +static void WddmLiverpoolFlipCopyStart(void)
 +{
 +    g_LvpFlipCopyBusy = g_LvpTickBusy = g_LvpVBlankTicks = g_LvpTimerTicks = 0;
 +    g_LvpVBlankLast = 0;
++    Ps4LastPrimarySequence = -1;
 +    ExInitializeRundownProtection(&g_LvpFlipReferences);
 +    InterlockedExchange64(&g_LvpFlipCopyLast, 0);
 +    InterlockedExchange64(&g_LvpFlipCopyStamp, 0);
@@ -343,7 +731,7 @@
  
  static VOID WddmLiverpoolFlipCopyWork(_In_ PVOID Parameter)
  {
-@@ -10897,11 +10989,10 @@
+@@ -10897,57 +11066,70 @@
          const LONG queued = (LONG)((start - (ULONGLONG)InterlockedCompareExchange64(&g_LvpFlipCopyStamp, 0, 0)) / 10000ull);
          if (queued > g_LvpFlipQueueMaxMs) InterlockedExchange(&g_LvpFlipQueueMaxMs, queued);
      }
@@ -357,8 +745,18 @@
 +    const ULONGLONG dest = (ULONGLONG)post->PhysicAddress.QuadPart;
  
      if (wddm == NULL || WddmStopping(wddm) || framebuffer == NULL || post->Width == 0 || post->Height == 0) goto out;
++    const LONG sequence = InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0);
++    if (sequence & 1) goto out;
      card = InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0);
-@@ -10912,42 +11003,36 @@
++    if (Ps4FrameCopyUnsafe()) goto out;
+     // The CRTC scans this surface out itself (page flip): nothing to copy, only the start's confirmation to keep.
+-    if (card != 0 && LiverpoolFlipScanned() == (ULONGLONG)card) { LiverpoolPresented(device); goto out; }
++    if (card != 0 && LiverpoolFlipScanned() == (ULONGLONG)card) {
++        if (Ps4FlipSettled(device, (ULONGLONG)card)) Ps4PresentedPrimary(device, wddm, sequence, card);
++        goto out;
++    }
+     pitch = wddm->PrimaryPitch != 0 ? wddm->PrimaryPitch : post->Pitch;
+     swap = wddm->PrimaryPlaneFormat == BC250_PLANE_FORMAT_ABGR8888;
      if (wddm->PrimaryPlaneFormat > BC250_PLANE_FORMAT_ABGR8888 || pitch < post->Width * 4u ||
          !DcnTranslateCardAddress((ULONGLONG)card, device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
                                   device->VramLength, &physical)) {
@@ -378,7 +776,7 @@
 +    if (path == Ps4ScanDirect && LiverpoolFlipScanned() == 0) {
 +        // The active primary IS the POST surface. This is a presentation,
 +        // even though no bytes need moving. Preserve the desktop guard.
-+        LiverpoolPresented(device);
++        Ps4PresentedPrimary(device, wddm, sequence, card);
          goto out;
      }
 -    // On the GPU or not at all: SDMA1 copies the rows when they line up with the firmware's surface (same pitch, same
@@ -395,10 +793,24 @@
 -    InterlockedIncrement(&g_LvpFlipCopySkips);
 -    goto out;
 -copied:
-+    if (path != Ps4ScanCopy || dest - base > ~(ULONGLONG)0 - device->VramMcBase ||
-+        LiverpoolFlipScanned() != 0 || card != InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0) ||
-+        !LiverpoolRectCopy(device, (ULONGLONG)card, pitch, device->VramMcBase + (dest - base), post->Pitch,
-+                           post->Width * 4u, post->Height)) {
++    // Serialize with both the CPU fallback and recovery. A worker waiting
++    // for a previous blit must validate the current primary after acquiring.
++    DcnScanoutLock(device);
++    const BOOLEAN copied = !WddmStopping(wddm) && path == Ps4ScanCopy && !Ps4FrameCopyUnsafe() &&
++        post == (device->RuntimePostValid ? &device->RuntimePost : &device->Post) &&
++        dest == (ULONGLONG)post->PhysicAddress.QuadPart &&
++        framebuffer == (device->RuntimePostValid ? device->RuntimeFramebuffer : device->Framebuffer) &&
++        framebufferLength == (device->RuntimePostValid ? device->RuntimeFramebufferLength : device->FramebufferLength) &&
++        Ps4ScanoutPath(base, device->VramLength, physical, dest, framebufferLength,
++                       post->Width, post->Height, pitch, post->Pitch, swap) == Ps4ScanCopy &&
++        dest - base <= ~(ULONGLONG)0 - device->VramMcBase && LiverpoolFlipScanned() == 0 &&
++        card == InterlockedCompareExchange64(&wddm->PrimaryAddress.QuadPart, 0, 0) &&
++        sequence == InterlockedCompareExchange(&wddm->PrimarySequence, 0, 0) &&
++        LiverpoolRectCopy(device, (ULONGLONG)card, pitch, device->VramMcBase + (dest - base), post->Pitch,
++                          post->Width * 4u, post->Height);
++    if (!copied && Ps4FrameCopyUnsafe()) WddmReportEngineFault(device, "SDMA1 frame fence", FALSE);
++    DcnScanoutUnlock(device);
++    if (!copied) {
 +        InterlockedIncrement64(&Ps4Stats.FlipSkips); InterlockedIncrement(&g_LvpFlipCopySkips);
 +        goto out;
 +    }
@@ -408,17 +820,35 @@
          if (ms > g_LvpFlipCopyMaxMs) InterlockedExchange(&g_LvpFlipCopyMaxMs, ms);
          if (n <= 4) GuardLog("liverpool: flip copy %ld: card 0x%llX physical 0x%llX pitch %lu format %lu, %lu rows in %ld ms",
 -                             n, (ULONGLONG)card, physical, pitch, wddm->PrimaryPlaneFormat, y, ms);
+-    }
+-    LiverpoolPresented(device);
 +                             n, (ULONGLONG)card, physical, pitch, wddm->PrimaryPlaneFormat, post->Height, ms);
-     }
-     LiverpoolPresented(device);
++    }
++    Ps4PresentedPrimary(device, wddm, sequence, card);
  out:
      InterlockedExchange(&g_LvpFlipCopyBusy, 0);
 +    ExReleaseRundownProtection(&g_LvpFlipReferences);
  }
  
  // From WddmFlipPublish, any IRQL (DIRQL inside dxgmms2's synchronized flip): the published primary becomes the
-@@ -10984,6 +11069,10 @@
-     } else if (card == InterlockedCompareExchange64(&g_LvpFlipCopyLast, 0, 0) && now - last < LVP_FLIP_COPY_REFRESH_MS * 10000ull)
+@@ -10973,17 +11155,25 @@
+ static void WddmLiverpoolFlipKick(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm)
+ {
+     const ULONGLONG now = KeQueryInterruptTime();
++    const LONG sequence = InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0);
+     const LONGLONG card = InterlockedCompareExchange64(&Wddm->PrimaryAddress.QuadPart, 0, 0);
+     const ULONGLONG last = (ULONGLONG)InterlockedCompareExchange64(&g_LvpFlipCopyStamp, 0, 0);
+ 
+     if (!Device->Liverpool || !Device->FullWddm) return;
++    if ((sequence & 1) || sequence != InterlockedCompareExchange(&Wddm->PrimarySequence, 0, 0)) return;
+     // The primary went away (WddmPrimaryInvalidate has no device to say it with): the firmware's surface again.
+     if (card == 0) { LiverpoolFlipToFirmware(Device); return; }
+     if (LiverpoolFlipScanned() == (ULONGLONG)card) {
+         if (now - last < 10000000ull) return;           // flipped: the worker only confirms the start, once a second
+-    } else if (card == InterlockedCompareExchange64(&g_LvpFlipCopyLast, 0, 0) && now - last < LVP_FLIP_COPY_REFRESH_MS * 10000ull)
++    } else if (sequence == InterlockedCompareExchange(&Ps4LastPrimarySequence, 0, 0) &&
++               card == InterlockedCompareExchange64(&g_LvpFlipCopyLast, 0, 0) &&
++               now - last < LVP_FLIP_COPY_REFRESH_MS * 10000ull)
          return;
      if (InterlockedCompareExchange(&g_LvpFlipCopyBusy, 1, 0) != 0) return;
 +    if (!ExAcquireRundownProtection(&g_LvpFlipReferences)) {
@@ -428,7 +858,7 @@
      InterlockedExchange64(&g_LvpFlipCopyStamp, (LONG64)now);
  #pragma warning(suppress: 4996)     // ExQueueWorkItem: no device object of our own to give IoQueueWorkItem
      ExInitializeWorkItem(&g_LvpFlipCopyItem, WddmLiverpoolFlipCopyWork, Device);
-@@ -10993,17 +11082,14 @@
+@@ -10993,17 +11183,14 @@
      ExQueueWorkItem(&g_LvpFlipCopyItem, HyperCriticalWorkQueue);
  }
  
@@ -451,7 +881,61 @@
  }
  
  // From the interrupt DPC on the full table: one line every 10 s, the flip and VSync counters.
-@@ -12111,16 +12197,9 @@
+@@ -11051,7 +11238,7 @@
+ // The compatibility CPU path can run while a new sink is being detected.
+ // Serialize its geometry and surface access with passive connector transactions;
+ // high-IRQL Present calls retain the original no-copy result.
+-static void WddmPresentBlit(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXGKARG_PRESENT* Present)
++static BOOLEAN WddmPresentBlit(_In_ BC250_WDDM_OBJECT* Context, _In_ const DXGKARG_PRESENT* Present)
+ {
+     BOOLEAN passive=KeGetCurrentIrql()==PASSIVE_LEVEL;
+     BOOLEAN owned=ConnectorIsEnabled(Context->Device) && passive;
+@@ -11067,19 +11254,9 @@
+ #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+     Bd289BlitEnter(passive);        // blits inside, and whether this one holds the scan-out mutex
+ #endif
+-    {
+-        const LONG64 t0 = (LONG64)KeQueryInterruptTime();
+-        WddmPresentBlitOwned(Context,Present);
+-        {
+-            static LONG64 sum, max; static LONG n;
+-            const LONG64 d = (LONG64)KeQueryInterruptTime() - t0;
+-            sum += d; if (d > max) max = d;
+-            if (++n == 120) {
+-                GuardLog("wddm: present blit timing over 120: avg %lld us, max %lld us", sum / 1200, max / 10);
+-                n = 0; sum = max = 0;
+-            }
+-        }
+-    }
++    const BOOLEAN visible = (!Context->Device->Liverpool || !Ps4FrameCopyUnsafe()) &&
++                            WddmPresentBlitOwned(Context,Present);
++    const BOOLEAN pending = Context->Device->Liverpool && Ps4FrameCopyUnsafe();
+ #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+     Bd289BlitLeave();
+ #endif
+@@ -11087,10 +11264,11 @@
+     if (owned) ConnectorOperationRelease(Context->Device);
+     // Liverpool (liverpool.h): a present that reached the firmware scan-out confirms the start, as display.c's does
+     // on the display-only table (the boot-loop guard and the stage crash record).
+-    if (passive && Context->Device->Liverpool) LiverpoolPresented(Context->Device);
++    if (passive && visible && !pending) LiverpoolPresented(Context->Device);
+ #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+     Bd289BlitDepart();
+ #endif
++    return !pending;
+ }
+ 
+ // One STATUS_INVALID_PARAMETER of WddmBuildGpuPresent. The lab flavour counts it by the check that returned it; the first
+@@ -11277,7 +11455,7 @@
+     }
+     // ps4: the copy runs on SDMA1 when the start's test allowed it (liverpool_wddm.c): the same packets, rewritten.
+     // A buffer the rewrite does not recognize stays the CP's and is submitted as before.
+-    if (Context->Device->Liverpool && LiverpoolPresentOnSdma(Context->Device)) {
++    if (Context->Device->Liverpool && !(ib & 31u) && LiverpoolPresentOnSdma(Context->Device)) {
+         const int copies = Bc250GfxPresentToSdma(scratch, Present->DmaSize/4u);
+         // The record's version word: 2 = SDMA packets (Bc250GfxPresentMatches), and above bit 8 the dwords in use,
+         // rounded up to the eight an SDMA indirect buffer is counted in: the engine is not made to read the
+@@ -12111,16 +12289,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {
@@ -470,6 +954,25 @@
      return status;
  }
  
+@@ -12158,7 +12329,6 @@
+     // A flip is handled by SetVidPnSourceAddress. A gated Blt constructs one
+     // software packet below; its pixels are copied only at SubmitCommandVirtual.
+     // Colour fill remains unimplemented in this diagnostic path.
+-    if (pPresent->Flags.Blt) InterlockedExchange64(&g_BltPresentAt, (LONG64)KeQueryInterruptTime());
+     if (context != NULL && WddmFirstCalls((BC250_WDDM*)context->Device->Wddm, WddmDdiPresent))
+         GuardLog("wddm: Present flags 0x%08X source %u dest %u, %u sub-rectangles, %u DMA bytes free",
+                  pPresent->Flags.Value, pPresent->NumSrcAllocations, pPresent->NumDstAllocations,
+@@ -14071,7 +14241,9 @@
+     // plausible answer rather than a measured one - it is here because a driver claiming FlipOnVSyncMmIo that
+     // leaves GetScanLine NULL leaves dxgkrnl no way to ask where the beam is.
+     now = KeQueryPerformanceCounter(&frequency);
+-    period = (frequency.QuadPart > 0) ? ((ULONGLONG)frequency.QuadPart * BC250_WDDM_VSYNC_MS) / 1000 : 0;
++    period = frequency.QuadPart <= 0 ? 0 : wddm->Ps4VsyncTimer ?
++        (ULONGLONG)frequency.QuadPart / BC250_WDDM_VSYNC_HZ :
++        ((ULONGLONG)frequency.QuadPart * BC250_WDDM_VSYNC_MS) / 1000;
+     since = (ULONGLONG)(now.QuadPart - wddm->VSyncLast.QuadPart);
+     if (period == 0 || since >= period)
+     {
 --- a/driver/kmd/perf_data.c
 +++ b/driver/kmd/perf_data.c
 @@ -9,6 +9,9 @@
@@ -491,6 +994,80 @@
          S->LiverpoolThermalLimits = 1;
          S->TemperatureWarningMc = 85000u;       // the fan curve's top point is 80 C
          S->TemperatureMaxMc = 95000u;
+--- a/driver/kmd/liverpool_ih.c
++++ b/driver/kmd/liverpool_ih.c
+@@ -15,6 +15,7 @@
+ // Nothing enables an interrupt source at this level, so the ring stays empty: the test is the registers. The
+ // first source is the CP's end-of-pipe interrupt of level 4, which is also the proof that a message arrives.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ 
+ #define LVP_PCI_COMMAND            0x04
+@@ -117,6 +118,8 @@
+     return "?";
+ }
+ 
++// Single adapter, reset after the DPC rundown in LvpIhStop.
++static volatile LONG g_Ps4IhInvalid;
+ void LvpIhReport(_Inout_ LVP_HW* Hw, _In_z_ const char* When)
+ {
+     const ULONG seconds = (ULONG)((KeQueryInterruptTime() - Hw->IhSince) / 10000000ull);
+@@ -139,15 +142,33 @@
+ void LvpIhDrain(_Inout_ LVP_HW* Hw)
+ {
+     const ULONG mask = LVP_IH_RING_BYTES - 1;
+-    const volatile ULONG* ring = (const volatile ULONG*)Hw->Ih.Va;
+-    ULONG wptr, pass;
++    const volatile ULONG* ring;
++    ULONG wptr, pass, priorRaw = 0;
+     int overflow;
+     KIRQL irql;
+ 
+     KeAcquireSpinLock(&Hw->IhLock, &irql);
+     // Two passes: an entry that arrives while the read pointer is being written is taken by the second.
+     for (pass = 0; pass < 2 && InterlockedCompareExchange(&Hw->IhEnabled, 0, 0) && Hw->Ih.Va != NULL; pass++) {
+-        wptr = LvpIhWptr(*Hw->IhWptr, LVP_IH_RING_BYTES, &Hw->IhRptr, &overflow);
++        ULONG raw, remaining;
++        ring = (const volatile ULONG*)Hw->Ih.Va;
++        if (!Hw->IhWptr) break;
++        raw = *Hw->IhWptr;
++        // A posted clear may not have reached the writeback page by pass two.
++        // Do not replay the same ring or double-count its completion vectors.
++        if (pass && raw == priorRaw && (raw & LVP_IH_RB_WPTR_OVERFLOW)) break;
++        priorRaw = raw;
++        // CIK stores byte cursors with one overflow flag (liverpool_pure.h).
++        // A four-DWORD step cannot reach an unaligned producer. Never consume,
++        // acknowledge or reset a malformed cursor, including during overflow.
++        if ((raw & ~LVP_IH_RB_WPTR_OVERFLOW) >= LVP_IH_RING_BYTES ||
++            Hw->IhRptr >= LVP_IH_RING_BYTES ||
++            ((Hw->IhRptr | (raw & ~LVP_IH_RB_WPTR_OVERFLOW)) & 15u)) {
++            InterlockedIncrement(&g_Ps4IhInvalid);
++            break;
++        }
++        wptr = LvpIhWptr(raw, LVP_IH_RING_BYTES, &Hw->IhRptr, &overflow);
++        remaining = ((wptr - Hw->IhRptr) & mask) >> 4;
+         if (overflow) {
+             // cik_ih_get_wptr: clear the flag, and take the clear bit away again at once.
+             const ULONG cntl = LvpRead(Hw, LVP_mmIH_RB_CNTL);
+@@ -155,7 +176,7 @@
+             LvpWrite(Hw, LVP_mmIH_RB_CNTL, cntl & ~LVP_IH_RB_CNTL_WPTR_OVERFLOW_CLEAR);
+             InterlockedIncrement(&Hw->IhOverflows);
+         }
+-        while (Hw->IhRptr != wptr) {
++        for (; remaining; --remaining) {
+             ULONG words[4];
+             LVP_IH_ENTRY entry;
+             ULONG i;
+@@ -195,6 +216,8 @@
+         LvpIhReport(Hw, "stopped");
+     }
+     Hw->IhProgrammed = FALSE;
++    const LONG invalid = InterlockedExchange(&g_Ps4IhInvalid, 0);
++    if (invalid) GuardLog("liverpool: rejected %ld invalid IH cursor snapshots", invalid);
+     Hw->IhWptr = NULL;
+     LvpGartUnmap(Hw, &Hw->Ih);
+     LvpMemFree(&Hw->Ih);
 --- a/driver/kmd/state_kernel.c
 +++ b/driver/kmd/state_kernel.c
 @@ -626,6 +626,16 @@
@@ -666,7 +1243,18 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -316,7 +387,8 @@
+@@ -303,6 +374,10 @@
+ #define LIVERPOOL_CONFIRM_PRESENTS 32u
+ 
+ // One adapter owns this image (adapter_owner.c), and dxgkrnl serializes its presents against start and stop.
++static int Ps4MayConfirm(ULONG count, ULONGLONG elapsed)
++{
++    return count >= LIVERPOOL_CONFIRM_PRESENTS && elapsed >= (ULONGLONG)LIVERPOOL_CONFIRM_SECONDS * 10000000ull;
++}
+ static ULONGLONG g_FirstPresent;
+ static ULONG g_Presents;
+ static BOOLEAN g_Confirmed;
+@@ -316,11 +391,13 @@
  static ULONG g_PictureNowSeen;
  #endif
  
@@ -676,8 +1264,24 @@
  {
      ULONGLONG now;
  
-@@ -354,10 +426,24 @@
-         now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
+-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
++    if (!Device->Started || !Device->ModeActive || !Device->SourceVisible ||
++        Ps4Power != PowerDeviceD0 || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+     LiverpoolStagePresented(Device);
+     // The picture check (wddm.c WddmLiverpoolPictureDump): at the first present 20 s and 90 s into the start, on the
+     // full table, when the raw state value Ps4GpuPictureDump is not 0 (hwtest.py sets it).
+@@ -346,18 +423,28 @@
+     now = KeQueryInterruptTime();
+     if (g_Presents == 0) g_FirstPresent = now;
+     if (g_Presents < LIVERPOOL_CONFIRM_PRESENTS) g_Presents++;
+-    // 32 presents over 60 s, or, on a quiet desktop that presents only when something changes (the taskbar clock,
+-    // once a minute), any present 120 s after the first: a reboot of an idle full-table desktop within minutes of
+-    // the start must not read as a dead start (2026-12-02 02:59: the next boot fell back to display-only).
+-    if (now - g_FirstPresent < (ULONGLONG)LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
+-    if (g_Presents < LIVERPOOL_CONFIRM_PRESENTS &&
+-        now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
++    // Elapsed time cannot substitute for completed display work.
++    if (!Ps4MayConfirm(g_Presents, now - g_FirstPresent)) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
 -    GuardLog("liverpool: presents for %u s, confirming this start 0x%08X", LIVERPOOL_CONFIRM_SECONDS,
@@ -705,7 +1309,7 @@
  }
  
  // ---- the device life cycle ------------------------------------------------------------------------------------
-@@ -393,7 +479,7 @@
+@@ -393,7 +480,7 @@
      // The full table must name the real timing of the mode it keeps (dxgkrnl refuses unspecified frequencies there:
      // EnumVidPnCofuncModality failed with STATUS_GRAPHICS_INVALID_FREQUENCY on the console). The firmware (Ps4Pkg's
      // GOP) sets CEA-861 VIC 16, 1920x1080 in 2200x1125 at 148.5 MHz; the CRTC totals read above confirm it.
@@ -714,7 +1318,7 @@
          D3DKMDT_VIDEO_SIGNAL_INFO* signal = &Device->InheritedSignal;
          RtlZeroMemory(signal, sizeof(*signal));
          signal->VideoStandard = D3DKMDT_VSS_OTHER;
-@@ -438,6 +524,9 @@
+@@ -438,6 +525,9 @@
          GuardLog("liverpool: start refused, state activation 0x%08X", (ULONG)status);
          return status;
      }
@@ -724,7 +1328,7 @@
      GuardStage(StageStartEnter);
      GuardLogKeepEpisode(L"start");
      GuardRecordStartAttempt();
-@@ -452,6 +541,7 @@
+@@ -452,6 +542,7 @@
          // starts over, and the start goes on as stage 0. On the full table (which DriverEntry only takes with a
          // count of 0) there is no stage 0; it starts as it is, once, and the record keeps the next load off it.
          LiverpoolStageStop(Device);
@@ -732,7 +1336,7 @@
          GuardStage(StageRefusedByGuard);
          GuardLog("liverpool: guard refused the start (0x%08X): count reset, this start runs as stage 0", (ULONG)status);
          GuardResetUnconfirmedStarts();
-@@ -514,12 +604,18 @@
+@@ -514,12 +605,18 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -753,7 +1357,7 @@
      GuardStartStep(L"AcquirePostDisplayOwnership");
      status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
      GuardStartStep(L"PostDisplayGeometry");
-@@ -530,9 +626,11 @@
+@@ -530,9 +627,11 @@
      // display to hand over (after a full-table run, or any owner that did not hand it back).
      GuardStartStep(L"LiverpoolProbe");
      probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
@@ -767,7 +1371,7 @@
              status = STATUS_SUCCESS;
              GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
                       "inherited from the display engine", scanout.Width, scanout.Height, scanout.Pitch,
-@@ -552,11 +650,15 @@
+@@ -552,11 +651,15 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -783,7 +1387,7 @@
      GuardStage(StageStartFramebufferMapped);
  
      status = probeStatus;
-@@ -571,19 +673,51 @@
+@@ -571,19 +674,51 @@
      // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
      // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
      GuardStartStep(L"LiverpoolStage");
@@ -836,7 +1440,7 @@
      if (Device->FullWddm) {
          GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
          // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
-@@ -602,6 +736,8 @@
+@@ -602,15 +737,19 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -845,16 +1449,54 @@
      return status;
  }
  
-@@ -611,6 +747,8 @@
+-NTSTATUS LiverpoolStopDevice(_Inout_ BC250_DEVICE* Device)
++extern BOOLEAN Ps4FrameCopyUnsafe(void);
++static NTSTATUS Ps4Stop(_Inout_ BC250_DEVICE* Device, BOOLEAN release)
+ {
+     BOOLEAN wasStarted;
  
      if (Device->StopDone) return STATUS_SUCCESS;
      wasStarted = Device->Started;
 +    if (wasStarted) Ps4MetricsStop();
-+    if (wasStarted) Ps4RecordStart(Device, Ps4Stopped, STATUS_SUCCESS);
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -678,6 +816,11 @@
+@@ -633,6 +772,9 @@
+     Device->SourceVisible = FALSE;
+     Device->CommitSeen = FALSE;
+     Device->PresentSeen = FALSE;
++    if (wasStarted) Ps4RecordStart(Device, Ps4Stopped, STATUS_SUCCESS);
++    if (release && Device->Framebuffer && Device->FramebufferLength && !Ps4FrameCopyUnsafe())
++        RtlZeroMemory(Device->Framebuffer, Device->FramebufferLength);
+     DisplayUnmapFramebuffer(Device);
+     Device->StopDone = TRUE;
+     if (wasStarted) GuardReleaseStart();
+@@ -642,6 +784,11 @@
+     return STATUS_SUCCESS;
+ }
+ 
++NTSTATUS LiverpoolStopDevice(_Inout_ BC250_DEVICE* Device)
++{
++    return Ps4Stop(Device,FALSE);
++}
++
+ // The screen is kept: the next owner (Basic Display after an uninstall, this driver after a restart of the
+ // device) continues on the framebuffer the firmware set up, which is still what the CRTC scans out.
+ NTSTATUS LiverpoolStopAndRelease(_Inout_ BC250_DEVICE* Device, _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
+@@ -653,10 +800,8 @@
+ 
+     RtlZeroMemory(DisplayInfo, sizeof(*DisplayInfo));
+     GuardLog("liverpool: post-display release, started %u", (UINT)Device->Started);
+-    // WDDM 1.2: the surface on screen is black when the next owner takes it.
+-    if (Device->Framebuffer != NULL && Device->FramebufferLength != 0)
+-        RtlZeroMemory(Device->Framebuffer, Device->FramebufferLength);
+-    (void)LiverpoolStopDevice(Device);
++    (void)Ps4Stop(Device,TRUE);
++    if (!(!Ps4FrameCopyUnsafe())) return STATUS_IO_TIMEOUT;
+     if (!inherited) return STATUS_NOT_SUPPORTED;
+     *DisplayInfo = Device->Post;
+     DisplayInfo->TargetId = BC250_CHILD_UID;
+@@ -678,6 +823,11 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {
@@ -963,7 +1605,7 @@
               NT_SUCCESS(armStatus) ? "the armed attempt died: display-only table" : "display-only table");
      return g_EntryFullTable;
  }
-@@ -353,12 +391,39 @@
+@@ -353,12 +391,42 @@
      ULONG armed = 0;
      NTSTATUS status;
  
@@ -998,7 +1640,10 @@
 -        GuardLog("liverpool: stage: level 8 requested: full table armed for the next driver load (arm 0x%08X, 0x%08X)", Arm,
 +        if (NT_SUCCESS(status)) status = ReadValue(key,LVP_VALUE_FULL_ARM,&armed);
 +        if (NT_SUCCESS(status) && armed != Arm) status = STATUS_DATA_ERROR;
-+        if (!NT_SUCCESS(status) && wrote) {
++        // A reset or a different request can win while ZwFlushKey sleeps.
++        // Never remove a value that has changed or is no longer readable.
++        if (!NT_SUCCESS(status) && wrote &&
++            NT_SUCCESS(ReadValue(key,LVP_VALUE_FULL_ARM,&armed)) && armed == Arm) {
 +            DeleteValue(key,LVP_VALUE_FULL_ARM);
 +            (void)ZwFlushKey(key);
 +        }
@@ -1007,7 +1652,7 @@
                   (ULONG)status);
      } else if (Requested != LVP_STAGE_FULL_TABLE && NT_SUCCESS(status)) {
          DeleteValue(key, LVP_VALUE_FULL_ARM);
-@@ -367,6 +432,128 @@
+@@ -367,6 +435,128 @@
      }
      ZwClose(key);
      return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
@@ -1077,7 +1722,7 @@
 +    }
 +}
 +
-+// Called exactly once at PASSIVE_LEVEL, after the existing 60/120 s present
++// Called exactly once at PASSIVE_LEVEL, after the visible desktop present
 +// guard. Re-read both the driver key and durable guard before publishing.
 +void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
 +{
@@ -1136,7 +1781,7 @@
  }
  
  // ---- the level sequence ------------------------------------------------------------------------------------------
-@@ -393,7 +580,7 @@
+@@ -393,7 +583,7 @@
  // restart soon after is not taken for the aftermath of a hang.
  static void Abandon(_Inout_ LVP_HW* Hw)
  {
@@ -1145,7 +1790,7 @@
      Hw->Recorded = FALSE;
      Hw->Level = 0;
  }
-@@ -408,17 +595,35 @@
+@@ -408,17 +598,35 @@
      NTSTATUS status;
  
      if (hw != NULL) hw->Level = 0;
@@ -1192,7 +1837,7 @@
      status = DriverStateOpenData(&key);
      if (NT_SUCCESS(status)) {
          present = NT_SUCCESS(ReadValue(key, LVP_VALUE_TRYING, &recordLevel)) &&
-@@ -535,7 +740,9 @@
+@@ -535,7 +743,9 @@
      hw->InterruptIsMessage = InterruptIsMessage;
      hw->MmioPhysical = Bar;
      hw->MmioBytes = BarBytes;
@@ -1202,7 +1847,7 @@
          GuardLog("liverpool: stage: FAIL BAR5 0x%llX is %lu bytes, %lu needed", (ULONGLONG)Bar.QuadPart, BarBytes,
                   LVP_MMIO_MIN_BYTES);
          Abandon(hw);
-@@ -543,6 +750,7 @@
+@@ -543,6 +753,7 @@
      }
      hw->Mmio = (volatile UCHAR*)MmMapIoSpaceEx(Bar, BarBytes, PAGE_READWRITE | PAGE_NOCACHE);
      if (hw->Mmio == NULL) {
@@ -1210,7 +1855,7 @@
          GuardLog("liverpool: stage: FAIL BAR5 not mapped");
          Abandon(hw);
          return;
-@@ -552,11 +760,13 @@
+@@ -552,11 +763,13 @@
      LvpUvdProbe(hw);
      for (i = 0; i < RTL_NUMBER_OF(steps) && steps[i].Level <= hw->Level; i++) {
          GuardStartSubStep(NULL);
@@ -1224,7 +1869,7 @@
          if (!NT_SUCCESS(status)) break;
          hw->Reached = steps[i].Level;
      }
-@@ -593,7 +803,7 @@
+@@ -593,7 +806,7 @@
  {
      LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
  
@@ -1233,7 +1878,7 @@
      RecordClear();
      hw->Confirmed = TRUE;
      GuardLog("liverpool: stage: level %lu confirmed healthy, crash record cleared", hw->Reached);
-@@ -619,6 +829,7 @@
+@@ -619,6 +832,7 @@
          storm = (n <= 1 || now - last > 60ull * 10000000ull) ? 1 : storm + 1;
          last = now;
          if (storm != 3) return;
@@ -1241,7 +1886,7 @@
      }
      if (!Device->FullWddm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
      if (!NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm))) return;
-@@ -641,6 +852,7 @@
+@@ -641,6 +855,7 @@
      if (!Device->FullWddm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
      if (!NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm))) return;
      status = RecordWrite(LVP_STAGE_FULL_TABLE, arm);
@@ -1249,7 +1894,7 @@
      GuardLog("liverpool: the adapter reset failed: crash record written under arm 0x%08X (0x%08X), the next driver "
               "loads are display-only", arm, (ULONG)status);
  }
-@@ -675,13 +887,17 @@
+@@ -675,13 +890,17 @@
      return TRUE;
  }
  
@@ -1267,7 +1912,7 @@
      // Stage 2: the paging node's fence is memory; read it on every interrupt (its own trap, and the display's
      // vertical interrupts the firmware left on, ~60 a second, as a backstop). Reads Device->Wddm itself.
      if (Device->FullWddm) {
-@@ -692,7 +908,11 @@
+@@ -692,7 +911,11 @@
          WddmLiverpoolFlipReport(Device);
          // The display's own vertical blank (V_UPDATE entries the drain counted): the VSync tick runs on it, and the
          // 16 ms timer only when it stays away. Before WddmDpc, so that the report is paired in this pass.
@@ -1282,15 +1927,16 @@
          // a fence completion ran the report DPC: ETW showed five VSync DPCs handled in one batch every 78 ms, DWM
 --- a/driver/kmd/liverpool_wddm.c
 +++ b/driver/kmd/liverpool_wddm.c
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,8 @@
  // No register outside SDMA0 is written here; the GART's TLB is invalidated by the streams themselves
  // (SRBM_WRITE of VM_INVALIDATE_REQUEST, as cik_sdma_ring_emit_vm_flush does).
  #include "bc250kmd.h"
++#include "ps4_sdma.h"
 +#include "ps4_model.h"
  #include "liverpool_hw.h"
  #include "lvp_cik_sdma.h"
  
-@@ -51,6 +52,13 @@
+@@ -51,6 +53,21 @@
      return STATUS_SUCCESS;
  }
  
@@ -1298,19 +1944,28 @@
 +#include "ps4gpu_ioctl.h"
 +#include "ps4_fence.h"
 +static FAST_MUTEX g_FrameCopyMutex;
++static volatile LONG g_FrameCopyUnresolved;
++
++// A timeout quarantines SDMA1 until the next start. CPU access must wait
++// until a successful adapter reset also proves the old DMA cannot resume.
++BOOLEAN Ps4FrameCopyUnsafe(void)
++{
++    return g_FrameCopyUnresolved != 0;
++}
 +static volatile LONG g_FrameCopyClosed;
 +
 +static void Ps4ResetFlipCache(void);
  NTSTATUS LiverpoolGpuStartup(_Inout_ BC250_DEVICE* Device)
  {
      LVP_HW* hw = Hw(Device);
-@@ -97,6 +105,13 @@
+@@ -97,6 +114,14 @@
          LvpWddmRelease(hw);
          return status;
      }
 +    // Single adapter. WddmStart publishes Device->Wddm only after this returns.
 +    Ps4ResetFlipCache();
 +    Ps4FrameReset();
++    InterlockedExchange(&g_FrameCopyUnresolved, 0);
 +    ExInitializeFastMutex(&g_FrameCopyMutex);
 +    // A missing fence closes this start. Only a new, successful paging-node
 +    // startup may reopen the path. Keep the sequence across restarts.
@@ -1318,7 +1973,7 @@
      hw->PagingStarted = TRUE;
      // Node 0: VMID 1 spans the whole GpuMmu address space (liverpool.h LVP_VM_VA_BITS); its directory is set per job.
      if (hw->GfxRunning && hw->VmSaved) {
-@@ -111,6 +126,8 @@
+@@ -111,6 +136,8 @@
                   LvpRead(hw, LVP_mmVM_CONTEXT1_PAGE_TABLE_END_ADDR), hw->Node0Fence.Gpu);
          LvpCopyPathTest(hw);
      }
@@ -1327,7 +1982,7 @@
      // cik_sdma_set_trap_irq_state: the TRAP that ends each job raises IH source 224 on the MSI.
      LvpWrite(hw, LVP_mmSDMA0_CNTL, LvpRead(hw, LVP_mmSDMA0_CNTL) | LVP_SDMA_CNTL_TRAP_ENABLE);
      GuardLog("liverpool: wddm: paging node on SDMA0: ring %lu KiB at GART 0x%llX, IB area %lu KiB at 0x%llX, fence 0x%llX, "
-@@ -192,6 +209,7 @@
+@@ -192,6 +219,7 @@
      ring->Wptr = (wptr + n) & mask;
      KeMemoryBarrier();          // the IBs and the ring contents before the pointer that makes the engine read them
      ring->SetWptr(hw, ring);
@@ -1335,10 +1990,28 @@
      InterlockedIncrement(&hw->PagingJobs);
      InterlockedExchangeAdd(&hw->PagingWrites, (LONG)writes);
      if (Dwords > hw->PagingLargest) hw->PagingLargest = Dwords;
-@@ -241,6 +259,18 @@
+@@ -241,6 +269,34 @@
  // The paging engine did not retire its job: cik_sdma_soft_reset and a restart of both rings from position 0, the
  // trap enabled again. Only SDMA's SRBM bits (liverpool_sdma.c refuses when the display bit is set). PASSIVE_LEVEL,
  // with the paging node closed (GfxLiverpoolPagingRecover holds the ring lock around the pointer state).
++// With submissions drained and scanout locked, a copy may still be
++// outstanding behind an older GFX job, even if the newest job is GFX too.
++BOOLEAN Ps4SdmaRecoveryNeeded(_In_ BC250_DEVICE* Device)
++{
++    LVP_HW* hw = Hw(Device);
++    if (!hw || !hw->PagingStarted || !hw->SdmaRunning || Ps4FrameCopyUnsafe()) return TRUE;
++    if (hw->Node0Ready && hw->CopyOnSdma) {
++        if (!hw->Node0Fence.Va) return TRUE;
++        const ULONG done = ((volatile ULONG*)hw->Node0Fence.Va)[0];
++        if (done != hw->Node0Seq) {
++            for (ULONG i = 0; i < RTL_NUMBER_OF(hw->CopyVmidSeq); i++) {
++                if (hw->CopyVmidRoot[i] && (LONG)(done - hw->CopyVmidSeq[i]) < 0) return TRUE;
++            }
++        }
++    }
++    return FALSE;
++}
++
 +static void Ps4CancelDeferredCopies(LVP_HW* hw)
 +{
 +    KIRQL irql;
@@ -1346,15 +2019,13 @@
 +    KeAcquireSpinLock(&hw->CopyLock, &irql);
 +    // Do not send a deferred IB after reset advanced the predecessor fence.
 +    hw->CopyCount = hw->CopyHead = 0;
-+    hw->CopyIbVa = hw->CopyIbRoot = 0;
-+    hw->CopyIbDwords = 0;
 +    KeReleaseSpinLock(&hw->CopyLock, irql);
 +}
 +
  BOOLEAN LiverpoolSdmaRecover(_Inout_ BC250_DEVICE* Device)
  {
      LVP_HW* hw = Hw(Device);
-@@ -248,12 +278,24 @@
+@@ -248,12 +304,24 @@
      ULONG before;
  
      if (hw == NULL || hw->Mmio == NULL || !hw->PagingStarted) return FALSE;
@@ -1364,9 +2035,10 @@
 +    const LONG wasClosed = InterlockedExchange(&g_FrameCopyClosed, 1);
 +    ExReleaseFastMutex(&g_FrameCopyMutex);
 +    Ps4CancelDeferredCopies(hw);
++    // LvpSdmaResume resets the ring storage only after halting the engines.
      before = LvpRead(hw, LVP_mmSDMA0_STATUS_REG);
-     LvpRingReset(&hw->Sdma[0]);
-     LvpRingReset(&hw->Sdma[1]);
+-    LvpRingReset(&hw->Sdma[0]);
+-    LvpRingReset(&hw->Sdma[1]);
      status = LvpSdmaResume(hw);
 -    if (NT_SUCCESS(status))
 +    if (NT_SUCCESS(status) && hw->SdmaRunning) {
@@ -1375,14 +2047,18 @@
 +        if (hw->CopyOnSdma)
 +            LvpWrite(hw, LVP_mmSDMA0_CNTL + LVP_SDMA1_REGISTER_OFFSET,
 +                     LvpRead(hw, LVP_mmSDMA0_CNTL + LVP_SDMA1_REGISTER_OFFSET) | LVP_SDMA_CNTL_TRAP_ENABLE);
++        InterlockedExchange(&g_FrameCopyUnresolved, 0);
 +        if (!wasClosed) InterlockedExchange(&g_FrameCopyClosed, 0);
 +    }
      GuardLog("liverpool: wddm: SDMA reset for the adapter reset: status before 0x%08X, after 0x%08X, resume 0x%08X",
               before, LvpRead(hw, LVP_mmSDMA0_STATUS_REG), (ULONG)status);
      return NT_SUCCESS(status) && hw->SdmaRunning;
-@@ -268,47 +310,32 @@
+@@ -266,49 +334,35 @@
+ // tested by its ring test and by level 7's copy. Linear COPY packets of MC addresses in VMID 0 (the system aperture
+ // covers VRAM), then a fence in the write-back page, polled for at most LVP_FRAME_COPY_POLL_US. PASSIVE_LEVEL, one
  // caller at a time (the callers serialize). A fence that does not come closes the path for the rest of the start:
- // the callers fall back to the CPU, nothing is submitted to SDMA1 again.
+-// the callers fall back to the CPU, nothing is submitted to SDMA1 again.
++// defer CPU access until adapter reset, and keep SDMA1 closed for this start.
  #define LVP_FRAME_COPY_CHUNK    0x100000u
 -#define LVP_FRAME_COPY_POLL_US  200000u
 -static volatile LONG g_FrameCopyClosed, g_FrameCopySeq, g_FrameCopies, g_FrameCopyMaxUs;
@@ -1434,11 +2110,12 @@
 +        InterlockedAdd64(&g_FrameCopyWinTotalUs, waited);
 +        if ((LONG)waited > g_FrameCopyWinMaxUs) InterlockedExchange(&g_FrameCopyWinMaxUs, (LONG)waited);
 +    } else {
++        InterlockedExchange(&g_FrameCopyUnresolved, 1);
 +        InterlockedOr(&Ps4Stats.EngineCaps,PS4_DIAG_COPY_CLOSED);
          InterlockedExchange(&g_FrameCopyClosed, 1);
          GuardLog("liverpool: frame copy: FAIL no fence after %lu us (0x%X, want 0x%X), rptr 0x%X status 0x%08X: SDMA1 "
                   "closed for this start", waited, hw->WbData[LVP_WB_SDMA1_FENCE], seq,
-@@ -349,6 +376,17 @@
+@@ -349,6 +403,17 @@
  // such a primary is scanned out as it is - no conversion pass, on no processor.
  static volatile LONG g_LvpFlipSwap = -1;        // the crossbar this driver wrote last: 0 straight, 1 red/blue; -1 none
  static ULONG g_LvpFlipFirmwareSwap;
@@ -1456,7 +2133,7 @@
  
  static void LvpFlipSwapWrite(_In_ LVP_HW* Hw, LONG Swap)
  {
-@@ -364,13 +402,18 @@
+@@ -364,13 +429,18 @@
      if (hw == NULL || hw->Mmio == NULL || !g_LiverpoolPageFlip || CardMc == 0 || (CardMc & 0xFFFull) != 0 ||
          (CardMc >> 40) != 0)
          return FALSE;
@@ -1477,7 +2154,7 @@
              InterlockedExchange(&g_LvpFlipRefused, 1);
              GuardLog("liverpool: page flip: REFUSED, GRPH_UPDATE 0x%08X surface 0x%02X%08X", update, g_LvpFlipFirmwareHigh,
                       g_LvpFlipFirmwareLow);
-@@ -379,11 +422,14 @@
+@@ -379,11 +449,14 @@
              GuardLog("liverpool: page flip: on, firmware surface 0x%02X%08X, GRPH_UPDATE 0x%08X", g_LvpFlipFirmwareHigh,
                       g_LvpFlipFirmwareLow, update);
          }
@@ -1492,7 +2169,7 @@
          InterlockedIncrement(&g_LvpFlipCount);
      }
      return TRUE;
-@@ -395,7 +441,7 @@
+@@ -395,7 +468,7 @@
  {
      LVP_HW* hw = Hw(Device);
  
@@ -1501,7 +2178,7 @@
      if (InterlockedExchange64(&g_LvpScanCard, 0) == 0) return;
      LvpFlipSwapWrite(hw, 0);                    // the firmware's surface is B8G8R8A8
      LvpFlipWrite(hw, g_LvpFlipFirmwareHigh, g_LvpFlipFirmwareLow);
-@@ -405,21 +451,32 @@
+@@ -405,20 +478,43 @@
  // flip that stays pending for 8 asks is reported as taken, and said once: the desktop must not stall on a bit.
  BOOLEAN LiverpoolFlipPending(_Inout_ BC250_DEVICE* Device, ULONGLONG CardMc)
  {
@@ -1520,8 +2197,20 @@
      return FALSE;
  }
  
++// At most once a second in the passive startup worker. Unlike the VSync
++// report's bounded retry policy, a stuck pending bit is not display proof.
++// Reuse the existing DCE8 update register and masks from LiverpoolFlipPending.
++BOOLEAN Ps4FlipSettled(_Inout_ BC250_DEVICE* Device, ULONGLONG card)
++{
++    LVP_HW* hw = Hw(Device);
++    if (!hw || !hw->Mmio || !card || LiverpoolFlipScanned() != card) return FALSE;
++    const ULONG update = LvpRead(hw, LVP_mmGRPH_UPDATE);
++    return !(update & (LVP_GRPH_SURFACE_UPDATE_PENDING | LVP_GRPH_UPDATE_LOCK)) &&
++        LiverpoolFlipScanned() == card;
++}
++
  LONG LiverpoolFlipCount(void) { return g_LvpFlipCount; }
- 
++
 +static BOOLEAN Ps4CopyRange(const BC250_DEVICE* device, ULONGLONG start, ULONG pitch, ULONG bytes, ULONG rows)
 +{
 +    const ULONGLONG base = device->VramMcBase, length = device->VramLength;
@@ -1533,11 +2222,10 @@
 +
 +#define PS4_BLIT_IMPLEMENTATION
 +#include "ps4_blit.h"
-+
+ 
  BOOLEAN LiverpoolFrameCopy(_Inout_ BC250_DEVICE* Device, ULONGLONG SourceMc, ULONGLONG DestinationMc, ULONG Bytes)
  {
-     LVP_HW* hw = Hw(Device);
-@@ -427,9 +484,9 @@
+@@ -427,9 +523,9 @@
      BOOLEAN ok = FALSE;
  
      if (hw == NULL || hw->Mmio == NULL || !hw->SdmaRunning || g_FrameCopyClosed || Bytes == 0 ||
@@ -1549,7 +2237,7 @@
      ExAcquireFastMutex(&g_FrameCopyMutex);
      if (g_FrameCopyClosed) goto out;
      for (done = 0; done < Bytes; done += LVP_FRAME_COPY_CHUNK) {
-@@ -463,13 +520,18 @@
+@@ -463,13 +559,18 @@
      static volatile LONG rects;
  
      if (hw == NULL || hw->Mmio == NULL || !hw->SdmaRunning || g_FrameCopyClosed || RowBytes == 0 || Rows == 0 ||
@@ -1570,7 +2258,51 @@
      // One sub-window packet and one wait for the whole rectangle when it fits the packet's fields (it does for every
      // 32 bit surface up to 16383 pixels a side). Row by row, 16 rows a submission, a 1280x720 window present took
      // 90 ms (68 submissions, each waited for); Ps4GpuSubWindowCopy 0 goes back to that, to compare.
-@@ -642,6 +704,7 @@
+@@ -541,8 +642,6 @@
+ {
+     hw->CopyOnSdma = FALSE;
+     hw->Node0SdmaLast = FALSE;
+-    hw->CopyIbVa = hw->CopyIbRoot = 0;
+-    hw->CopyIbDwords = 0;
+     RtlZeroMemory(hw->CopyVmidRoot, sizeof(hw->CopyVmidRoot));
+     RtlZeroMemory(hw->CopyVmidSeq, sizeof(hw->CopyVmidSeq));
+     hw->Node0SdmaJobs = hw->Node0SdmaBusy = hw->Node0SdmaDeferred = 0;
+@@ -567,7 +666,7 @@
+ 
+     if (!hw->CopyOnSdma || hw->CopyCount == 0) return;
+     KeAcquireSpinLock(&hw->CopyLock, &irql);
+-    while (hw->CopyCount != 0) {
++    while (!g_FrameCopyClosed && hw->CopyCount != 0) {
+         const ULONG done = ((volatile ULONG*)hw->Node0Fence.Va)[0];
+         const ULONG slot = hw->CopyHead;
+         if ((LONG)(done - hw->CopyQueue[slot].After) < 0) break;
+@@ -582,13 +681,7 @@
+ BOOLEAN LiverpoolPresentOnSdma(_In_ BC250_DEVICE* Device)
+ {
+     LVP_HW* hw = Hw(Device);
+-    return hw != NULL && hw->Node0Ready && hw->CopyOnSdma && hw->SdmaRunning;
+-}
+-
+-void LiverpoolMarkCopyIb(_Inout_ BC250_DEVICE* Device, ULONGLONG Va, ULONGLONG RootPhysical, ULONG UsedDwords)
+-{
+-    LVP_HW* hw = Hw(Device);
+-    if (hw != NULL) { hw->CopyIbVa = Va; hw->CopyIbRoot = RootPhysical; hw->CopyIbDwords = UsedDwords; }
++    return hw != NULL && hw->Node0Ready && hw->CopyOnSdma && hw->SdmaRunning && !g_FrameCopyClosed;
+ }
+ 
+ static NTSTATUS Node0SubmitCopy(_Inout_ LVP_HW* hw, ULONGLONG RootPhysical, ULONGLONG Va, ULONG Bytes, _Out_ ULONG* Seq)
+@@ -612,6 +705,10 @@
+     packet[n++] = Bytes / 4;
+     n += LvpEmitSdmaFence(packet + n, hw->Node0Fence.Gpu, seq);
+     KeAcquireSpinLock(&hw->CopyLock, &irql);
++    if (g_FrameCopyClosed) {
++        KeReleaseSpinLock(&hw->CopyLock, irql);
++        return STATUS_DEVICE_NOT_READY;
++    }
+     if (hw->CopyCount != 0 || (LONG)(((volatile ULONG*)hw->Node0Fence.Va)[0] - hw->Node0Seq) < 0) {
+         // the job before this one is still running (or copies already wait): behind it
+         if (hw->CopyCount == RTL_NUMBER_OF(hw->CopyQueue)) {
+@@ -642,6 +739,7 @@
      KeReleaseSpinLock(&hw->CopyLock, irql);
      *Seq = seq;
      if (deferred) { InterlockedIncrement(&hw->Node0SdmaDeferred); LvpCopyPump(hw); }
@@ -1578,7 +2310,41 @@
      if (InterlockedIncrement(&hw->Node0SdmaJobs) <= 6)
          GuardLog("liverpool: node0: job %lu is a present copy on SDMA1: VMID %lu root 0x%llX, IB 0x%llX, %lu dwords%s", seq, vmid,
                   RootPhysical, Va, Bytes / 4, deferred ? ", behind a running job" : "");
-@@ -726,6 +789,7 @@
+@@ -670,6 +768,12 @@
+ NTSTATUS LiverpoolNode0Submit(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, ULONG Bytes,
+                               _Out_ ULONG* Seq)
+ {
++    return Ps4Node0Submit(Device, RootPhysical, Va, Bytes, Seq, 0);
++}
++
++NTSTATUS Ps4Node0Submit(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, ULONG Bytes,
++                              _Out_ ULONG* Seq, ULONG CopyDwords)
++{
+     LVP_HW* hw = Hw(Device);
+     ULONG packet[64], n, seq, done;
+ 
+@@ -678,10 +782,16 @@
+     if (Bytes == 0 || (Bytes & 3) != 0 || Bytes / 4 > 0xFFFFFu || (Va & 3) != 0 || RootPhysical == 0 ||
+         (RootPhysical & 0xFFFull) != 0 || (Va >> LVP_VM_VA_BITS) != 0)
+         return STATUS_INVALID_PARAMETER;
+-    if (hw->CopyOnSdma && hw->CopyIbVa == Va && hw->CopyIbRoot == RootPhysical) {
+-        const ULONG used = hw->CopyIbDwords;
+-        hw->CopyIbVa = hw->CopyIbRoot = 0;
+-        return Node0SubmitCopy(hw, RootPhysical, Va, used >= 8 && (used & 7) == 0 && used <= Bytes / 4 ? used * 4 : Bytes, Seq);
++    // Do not admit a new GFX job while an unretired frame still owns
++    // surfaces. Once reset resolves it, only the SDMA path stays closed.
++    if (Ps4FrameCopyUnsafe()) return STATUS_DEVICE_NOT_READY;
++    if (CopyDwords) {
++        // A stale/malformed SDMA record must never run on the command processor
++        // or use an address silently rounded down by the IB packet emitter.
++        if (!hw->CopyOnSdma || !hw->SdmaRunning || g_FrameCopyClosed) return STATUS_DEVICE_NOT_READY;
++        if (!Va || (Va & 31u) || (Bytes & 31u) || (CopyDwords & 7u) || CopyDwords > Bytes / 4u ||
++            Bytes > (1ull << LVP_VM_VA_BITS) - Va) return STATUS_INVALID_PARAMETER;
++        return Node0SubmitCopy(hw, RootPhysical, Va, CopyDwords * 4u, Seq);
+     }
+     done = ((volatile ULONG*)hw->Node0Fence.Va)[0];
+     seq = hw->Node0Seq + 1;
+@@ -726,6 +836,7 @@
      hw->Node0Root = RootPhysical;
      hw->Node0SdmaLast = FALSE;
      *Seq = seq;
@@ -1586,14 +2352,26 @@
      if (InterlockedIncrement(&hw->Node0Jobs) <= 8)
          GuardLog("liverpool: node0: job %lu: root 0x%llX, IB 0x%llX, %lu dwords", seq, RootPhysical, Va, Bytes / 4);
      return STATUS_SUCCESS;
-@@ -740,6 +804,7 @@
+@@ -738,8 +849,10 @@
+     NTSTATUS status;
+ 
      if (hw == NULL || !hw->Node0Ready) return TRUE;
++    if (!hw->Node0Fence.Va || !hw->Mmio) return FALSE;
      before = ((volatile ULONG*)hw->Node0Fence.Va)[0];
      if (before == hw->Node0Seq) return TRUE;
 +    Ps4CancelDeferredCopies(hw);
      GuardLog("liverpool: node0: job %lu did not end (fence 0x%X): CP_STAT 0x%08X GRBM_STATUS 0x%08X rptr 0x%X wptr 0x%X, "
               "VM fault 0x%08X addr 0x%08X", hw->Node0Seq, before, LvpRead(hw, LVP_mmCP_STAT), LvpRead(hw, LVP_mmGRBM_STATUS),
               LvpRead(hw, LVP_mmCP_RB0_RPTR), hw->Gfx.Wptr, LvpRead(hw, LVP_mmVM_CONTEXT1_PROTECTION_FAULT_STATUS),
+@@ -754,6 +867,8 @@
+              LvpRead(hw, 0x219Eu), LvpRead(hw, 0x219Cu), LvpRead(hw, 0x219Fu), LvpRead(hw, 0x21B8u));
+     status = LvpGfxRestart(hw);
+     InterlockedIncrement(&hw->Node0Resets);
++    // A failed restart does not release any allocations owned by this job.
++    if (!NT_SUCCESS(status)) return FALSE;
+     // Faults of the dead job out of the way, then the fence where the ring now is: nothing of it is in flight.
+     LvpWrite(hw, LVP_mmVM_CONTEXT1_CNTL2, 4 | 1);
+     LvpWrite(hw, LVP_mmVM_CONTEXT1_CNTL2, 4);
 --- a/driver/kmd/liverpool_caps.c
 +++ b/driver/kmd/liverpool_caps.c
 @@ -12,6 +12,7 @@
@@ -1744,7 +2522,7 @@
      if (Escape->PrivateDriverDataSize >= 8 && data != NULL && data->Magic == BC250_ESCAPE_MAGIC &&
          data->Command == BC250_HIP_JOURNAL_COMMAND)
          return HipJournalEscape(device, Escape);
-@@ -2222,30 +2228,146 @@
+@@ -2222,30 +2228,156 @@
      if (Rect.right > (LONG)Device->Post.Width) Rect.right = (LONG)Device->Post.Width;
      if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
      if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
@@ -1848,25 +2626,35 @@
 +// The source is the complete new frame. A full-screen dirty rectangle
 +// supersedes all move destinations and every other dirty rectangle. Check
 +// the most recent 16 updates first so the extra work per frame is bounded.
-+static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
++static BOOLEAN CopyVisibleRegions(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
 +{
 +    ULONG i, count = Present->NumDirtyRects;
 +    PS4_BATCH pending = {0};
-+    if (Ps4DisplayStats.Collect) {
-+        Ps4DisplayStats.Frames++;
-+        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
-+    }
++    BOOLEAN moved = FALSE;
 +    for (i = 0; i < count && i < 16u; ++i) {
 +        RECT r = Present->pDirtyRect[count-1u-i];
 +        if (r.left <= 0 && r.top <= 0 && r.right >= (LONG)device->Post.Width &&
 +            r.bottom >= (LONG)device->Post.Height) {
 +            CopyRect(device, Present, r);
-+            return;
++            return TRUE;
 +        }
 +    }
 +    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
 +    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
++    // An empty or entirely clipped batch is not evidence of a visible update.
++    if (!pending.Count) return moved;
 +    FlushRects(device, Present, &pending);
++    return TRUE;
++}
++
++static BOOLEAN CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
++{
++    if (!CopyVisibleRegions(device, Present)) return FALSE;
++    if (Ps4DisplayStats.Collect) {
++        Ps4DisplayStats.Frames++;
++        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + Present->NumDirtyRects;
++    }
++    return TRUE;
  }
  
  NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PRESENT_DISPLAYONLY* Present)
@@ -1889,7 +2677,7 @@
      // The source image is the complete new frame, so a move is just one more rectangle that changed.
 -    for (i = 0; i < Present->NumMoves; i++) CopyRect(device, Present, Present->pMoves[i].DestRect);
 -    for (i = 0; i < Present->NumDirtyRects; i++) CopyRect(device, Present, Present->pDirtyRect[i]);
-+    CopyUpdates(device, Present);
++    if (!CopyUpdates(device, Present)) return STATUS_SUCCESS;
 +    // The DOD DDI has a single writer. Publish once per frame, never per row.
 +    InterlockedExchange64(&Ps4Stats.DamageRects,Ps4DisplayStats.Regions);
 +    InterlockedExchange64(&Ps4Stats.CopyRects,Ps4DisplayStats.Copies);
@@ -1898,3 +2686,164 @@
      g_Presents++;
  
      if (!device->PresentSeen) { device->PresentSeen = TRUE; GuardStage(StageFirstPresentDone); }
+--- a/driver/kmd/liverpool_paging.c
++++ b/driver/kmd/liverpool_paging.c
+@@ -14,6 +14,7 @@
+ // for that reason, while its IB test and its page table updates use it inside IBs): the IB path is the one a
+ // paging buffer will take.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ 
+ #define LVP_PAGING_BYTES   0x10000u     // each test buffer
+@@ -73,7 +74,7 @@
+ NTSTATUS LvpPagingTest(_Inout_ LVP_HW* Hw)
+ {
+     LVP_MEM source, target, ib;
+-    NTSTATUS status, result = STATUS_SUCCESS;
++    NTSTATUS status;
+     ULONG engine;
+ 
+     if (!Hw->SdmaRunning) return STATUS_INVALID_DEVICE_STATE;
+@@ -89,10 +90,10 @@
+     if (NT_SUCCESS(status)) {
+         for (engine = 0; engine < 2; engine++) {
+             status = PagingRun(Hw, engine, &source, &target, &ib);
+-            if (!NT_SUCCESS(status)) result = status;
+-            else GuardLog("liverpool: paging: sdma%lu PASS copy, fill, entry write and entry generate from an IB", engine);
++            // The preceding IB can still own all three pages on a timeout.
++            if (!NT_SUCCESS(status)) break;
++            GuardLog("liverpool: paging: sdma%lu PASS copy, fill, entry write and entry generate from an IB", engine);
+         }
+-        status = result;
+     }
+     // An engine that did not answer may still hold these pages: it is halted before they go.
+     if (status == STATUS_IO_TIMEOUT) LvpSdmaStop(Hw, FALSE);
+--- a/driver/kmd/gfx.c
++++ b/driver/kmd/gfx.c
+@@ -33,6 +33,8 @@
+ //
+ // Registers only through g_MmioGfxAllow: what amdgpu itself read or wrote on unit A in these steps (E03 trace).
+ #include "bc250kmd.h"
++#include "ps4_sdma.h"
++#include "ps4_model.h"
+ #include "bc250_dma.h"         // BD-029 step 3: typed DMA addresses for SDMA PTE consumers
+ #include "lab_gate.h"          // BD-167: GfxEscape/GfxFenceEscape are the lab-only user GFX/FENCE submit entries
+ #include "bc250_fence_order.h"
+@@ -2280,6 +2282,13 @@
+                      ULONG SizeBytes, _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
+                      _Out_opt_ ULONG* VmidUsed)
+ {
++    return Ps4SubmitIb(Device, Vmid, RootPhysical, GpuAddress, SizeBytes, Identity, Seq, VmidUsed, 0);
++}
++
++NTSTATUS Ps4SubmitIb(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPhysical, ULONGLONG GpuAddress,
++                     ULONG SizeBytes, _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
++                     _Out_opt_ ULONG* VmidUsed, ULONG CopyDwords)
++{
+     BC250_GFX* gfx;
+     struct amdgpu_device* adev = NULL;
+     void* previousBackend = NULL;
+@@ -2300,7 +2309,8 @@
+         // generation (Bc250GfxSetGcn2 at WddmStart); before that they would be GFX10's and stay refused.
+         else if (Identity == NULL || (!(Identity->ContextFlags & BC250_PJ_CTX_UMD) && !Bc250GfxIsGcn2()))
+             status = STATUS_ACCESS_DENIED;
+-        else status = LiverpoolNode0Submit(Device, RootPhysical, GpuAddress, SizeBytes, Seq);
++        else if (CopyDwords && (Identity->ContextFlags & BC250_PJ_CTX_UMD)) status = STATUS_ACCESS_DENIED;
++        else status = Ps4Node0Submit(Device, RootPhysical, GpuAddress, SizeBytes, Seq, CopyDwords);
+         if (NT_SUCCESS(status)) {
+             gfx->SubmitSeq = *Seq;
+             InterlockedExchange(&gfx->SubmitInFlight, (LONG)*Seq);
+@@ -2310,6 +2320,7 @@
+         return status;
+     }
+ #endif
++    if (CopyDwords) return STATUS_INVALID_PARAMETER;
+     ProgressEnter(ProgressSiteGfxSubmit);   // before GartLock: a wait for it counts as inside
+     // PASSIVE_LEVEL only, because of this: DxgkDdiSubmitCommandVirtual is annotated PASSIVE_LEVEL
+     // (d3dkmddi.h) and DxgkDdiSubmitCommand is not, which is exactly why the paging path may not come here.
+@@ -5179,18 +5190,25 @@
+     BC250_GFX* gfx;
+     BOOLEAN ok = TRUE;
+ 
+-    if (GfxAccessAcquire(Device) == NULL) return TRUE;
+-    gfx = (BC250_GFX*)Device->Gfx;
+-    if (gfx != NULL && gfx->Liverpool != NULL && InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, 0) != 0 &&
++    // Both engines share a reset. A lost SDMA1 frame or node-0 copy
++    // requires it even when the paging fence on SDMA0 is already current.
++    gfx = GfxAccessAcquire(Device);
++    if (gfx == NULL) return FALSE;
++    if (gfx->Liverpool == NULL || gfx->PagingDevicePtr == NULL) {
++        GfxAccessRelease(Device);
++        return FALSE;
++    }
++    const BOOLEAN paging = InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, 0) != 0 &&
+         !bc250_fence_reached((ULONG)bc250_sdma_fence_read(gfx->PagingDevicePtr, BC250_PAGING_FENCE_SLOT),
+-                             gfx->PagingSubmitSeq)) {
++                             gfx->PagingSubmitSeq);
++    if (paging || Ps4SdmaRecoveryNeeded(Device)) {
+         ok = LiverpoolSdmaRecover(Device);
+-        if (ok) {
++        if (ok && paging) {
+             *(volatile u32*)((char*)gfx->PagingDevicePtr->sdma.fence_mem.cpu + BC250_PAGING_FENCE_SLOT * 8u) =
+                 gfx->PagingSubmitSeq;
+             KeMemoryBarrier();
+         }
+-        GuardLog("gfx: liverpool paging seq %lu did not retire: SDMA reset %s", gfx->PagingSubmitSeq, ok ? "done" : "FAILED");
++        GuardLog("gfx: Liverpool SDMA reset %s (paging outstanding %u)", ok ? "done" : "FAILED", (UINT)paging);
+     }
+     GfxAccessRelease(Device);
+     return ok;
+--- a/driver/kmd/liverpool_sdma.c
++++ b/driver/kmd/liverpool_sdma.c
+@@ -9,6 +9,7 @@
+ // that function: a CONSTANT_FILL of four bytes, because SDMA_OPCODE_WRITE does not work in the ring on this chip.
+ // The stop is cik_sdma_hw_fini. No SDMA interrupt source is enabled: the test polls, as Linux's does.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ 
+ static ULONG Offset(const LVP_RING* Ring) { return Ring->Instance ? LVP_SDMA1_REGISTER_OFFSET : 0; }
+@@ -84,9 +85,7 @@
+     }
+ 
+     // cik_sdma_load_microcode: both engines halted, then each microcode RAM.
+-    status = LvpSdmaResume(Hw);
+-    if (!NT_SUCCESS(status)) return status;
+-    return SdmaRingTests(Hw);
++    return LvpSdmaResume(Hw);
+ }
+ 
+ // cik_sdma_start on rings that already exist: halt, the SRBM soft reset (a second microcode load in one boot needs
+@@ -101,7 +100,10 @@
+     Hw->SdmaTouched = TRUE;
+     Hw->SdmaRunning = FALSE;
+     SdmaHalt(Hw);
+-    if (!SdmaSoftReset(Hw)) GuardLog("liverpool: sdma: note, SRBM_SOFT_RESET holds the display bit; no SDMA reset");
++    if (!SdmaSoftReset(Hw)) {
++        GuardLog("liverpool: sdma: SRBM_SOFT_RESET holds the display bit, refusing to reuse the rings");
++        return STATUS_DEVICE_HARDWARE_ERROR;
++    }
+     SdmaHalt(Hw);
+     for (i = 0; i < 2; i++) {
+         offset = i ? LVP_SDMA1_REGISTER_OFFSET : 0;
+@@ -149,6 +151,11 @@
+         offset = i ? LVP_SDMA1_REGISTER_OFFSET : 0;
+         LvpWrite(Hw, LVP_mmSDMA0_F32_CNTL + offset, LvpRead(Hw, LVP_mmSDMA0_F32_CNTL + offset) & ~LVP_SDMA_F32_CNTL_HALT);
+     }
++    const NTSTATUS tested = SdmaRingTests(Hw);
++    if (!NT_SUCCESS(tested)) {
++        SdmaHalt(Hw);
++        return tested;
++    }
+     Hw->SdmaRunning = TRUE;
+     return STATUS_SUCCESS;
+ }
+@@ -183,6 +190,7 @@
+                      LvpRead(Hw, LVP_mmVM_CONTEXT0_PROTECTION_FAULT_STATUS),
+                      LvpRead(Hw, LVP_mmVM_CONTEXT0_PROTECTION_FAULT_ADDR));
+             status = STATUS_IO_TIMEOUT;
++            break;
+         } else GuardLog("liverpool: sdma%lu: PASS ring test (CONSTANT_FILL through the GART)", i);
+     }
+     return status;

@@ -105,7 +105,10 @@ extern BOOLEAN Ps4FactoryPending(void);
         if (NT_SUCCESS(status)) status = ZwFlushKey(key);
         if (NT_SUCCESS(status)) status = ReadValue(key,LVP_VALUE_FULL_ARM,&armed);
         if (NT_SUCCESS(status) && armed != Arm) status = STATUS_DATA_ERROR;
-        if (!NT_SUCCESS(status) && wrote) {
+        // A reset or a different request can win while ZwFlushKey sleeps.
+        // Never remove a value that has changed or is no longer readable.
+        if (!NT_SUCCESS(status) && wrote &&
+            NT_SUCCESS(ReadValue(key,LVP_VALUE_FULL_ARM,&armed)) && armed == Arm) {
             DeleteValue(key,LVP_VALUE_FULL_ARM);
             (void)ZwFlushKey(key);
         }
@@ -192,7 +195,7 @@ void Ps4FinishQueue(BC250_DEVICE* Device, PHYSICAL_ADDRESS Bar, ULONG Bytes,
     }
 }
 
-// Called exactly once at PASSIVE_LEVEL, after the existing 60/120 s present
+// Called exactly once at PASSIVE_LEVEL, after the visible desktop present
 // guard. Re-read both the driver key and durable guard before publishing.
 void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
 {

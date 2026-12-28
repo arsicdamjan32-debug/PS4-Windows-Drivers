@@ -48,9 +48,9 @@ def generate(root, src, folder):
     (root/'native/gladius3d.patch').write_text(''.join(changes),newline='\n')
 
 
-BASE_VERSION='1.0.13.0'
-PRO_VERSION='1.1.0.8'
-DOD_VERSION='1.0.0.11'
+BASE_VERSION='1.0.14.0'
+PRO_VERSION='1.1.0.9'
+DOD_VERSION='1.0.0.12'
 
 
 def digest(file):

@@ -6,7 +6,8 @@ def apply(name,code,replace,display_only):
         return replace(code,'    Ps4ProbeBegin();', '''    RtlZeroMemory(&Ps4Stats,sizeof(Ps4Stats));
     Ps4ProbeBegin();''')
     if name=='display.c':
-        return replace(code,'    CopyUpdates(device, Present);', '''    CopyUpdates(device, Present);
+        on_skip='GlUnsafe() ? STATUS_IO_TIMEOUT : STATUS_SUCCESS' if display_only else 'STATUS_SUCCESS'
+        return replace(code,'    CopyUpdates(device, Present);', '''    if (!CopyUpdates(device, Present)) return '''+on_skip+''';
     // The DOD DDI has a single writer. Publish once per frame, never per row.
     InterlockedExchange64(&Ps4Stats.DamageRects,Ps4DisplayStats.Regions);
     InterlockedExchange64(&Ps4Stats.CopyRects,Ps4DisplayStats.Copies);

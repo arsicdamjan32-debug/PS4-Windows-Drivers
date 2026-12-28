@@ -83,6 +83,15 @@ int main(void){
         regs[LVP_mmGRPH_UPDATE]=LVP_GRPH_SURFACE_UPDATE_PENDING;
         for(int n=0;n<7;n++)assert(LiverpoolFlipPending(&hw,0x12000));
         assert(!LiverpoolFlipPending(&hw,0x12000));
+        // The eighth scheduler ask may proceed, but a stuck flip must not
+        // contribute to the one-shot desktop confirmation.
+        assert(!Ps4FlipSettled(&hw,0x12000));
+        regs[LVP_mmGRPH_UPDATE]=0xffffffffu;
+        assert(!Ps4FlipSettled(&hw,0x12000));
+        regs[LVP_mmGRPH_UPDATE]=0;
+        assert(!Ps4FlipSettled(&hw,0x13000));
+        assert(Ps4FlipSettled(&hw,0x12000));
+        regs[LVP_mmGRPH_UPDATE]=LVP_GRPH_SURFACE_UPDATE_PENDING;
         assert(LiverpoolFlipTo(&hw,0x13000,FALSE));
         assert(LiverpoolFlipPending(&hw,0x13000));
         LiverpoolFlipToFirmware(&hw);

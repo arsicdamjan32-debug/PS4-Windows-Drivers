@@ -19,8 +19,13 @@ def generate(root,src,obj,pro):
     counters=runpy.run_path(str(root/'native/counters.py'))
     fences=runpy.run_path(str(root/'native/fences.py'))
     blit=runpy.run_path(str(root/'native/blit.py'))
+    lifecycle=runpy.run_path(str(root/'native/lifecycle.py'))
     stage=runpy.run_path(str(root/'native/stage.py'))
-    for name in ["wddm.c","perf_data.c"]+(['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else ['state_kernel.c','liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c','liverpool_ucode.c','liverpool_gmc.c','display.c']):
+    common = ['wddm.c','perf_data.c','liverpool_ih.c']
+    variants = (['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else
+                ['state_kernel.c','liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c',
+                 'liverpool_ucode.c','liverpool_gmc.c','display.c','liverpool_paging.c','gfx.c','liverpool_sdma.c'])
+    for name in common + variants:
         rel='driver/kmd/'+name
         original=(src/rel).read_text()
         code=(folder/name).read_text() if pro and name in ('liverpool.c','liverpool_hw.c') else original
@@ -128,25 +133,35 @@ static void FlushRects(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAY
             helper+='''// The source is the complete new frame. A full-screen dirty rectangle
 // supersedes all move destinations and every other dirty rectangle. Check
 // the most recent 16 updates first so the extra work per frame is bounded.
-static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
+static BOOLEAN CopyVisibleRegions(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
 {
     ULONG i, count = Present->NumDirtyRects;
     PS4_BATCH pending = {0};
-    if (Ps4DisplayStats.Collect) {
-        Ps4DisplayStats.Frames++;
-        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
-    }
+    BOOLEAN moved = FALSE;
     for (i = 0; i < count && i < 16u; ++i) {
         RECT r = Present->pDirtyRect[count-1u-i];
         if (r.left <= 0 && r.top <= 0 && r.right >= (LONG)device->Post.Width &&
             r.bottom >= (LONG)device->Post.Height) {
             CopyRect(device, Present, r);
-            return;
+            return TRUE;
         }
     }
     for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
     for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
+    // An empty or entirely clipped batch is not evidence of a visible update.
+    if (!pending.Count) return moved;
     FlushRects(device, Present, &pending);
+    return TRUE;
+}
+
+static BOOLEAN CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
+{
+    if (!CopyVisibleRegions(device, Present)) return FALSE;
+    if (Ps4DisplayStats.Collect) {
+        Ps4DisplayStats.Frames++;
+        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + Present->NumDirtyRects;
+    }
+    return TRUE;
 }
 
 '''
@@ -398,10 +413,24 @@ BOOLEAN LiverpoolFrameCopy(''')
                 code=replace(code,'PS4 DOD: firmware display only, hardware acceleration disabled','PS4 Pro DOD: check GladiusLastCopy for SDMA state')
             if name=='display.c':
                 code=replace(code,'#include "ps4_start.h"','#include "ps4_start.h"\n#include "gladius_sdma.h"')
-                code=replace(code,'        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy','        GlInvalidate();\n        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy')
-                code=replace(code,'    // A tightly packed full-width update','    if (GlFill(Device,Present,Rect)) return;\n    // A tightly packed full-width update')
+                code=replace(code,'        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy','        if (!GlBlank(device)) status = STATUS_IO_TIMEOUT; // legacy')
+                code=replace(code,'    if (Ps4DisplayStats.Collect) {\n        Ps4DisplayStats.Copies++;', '''    if (GlUnsafe()) return;
+    const BOOLEAN filled = GlFill(Device,Present,Rect);
+    if (GlUnsafe()) return;
+    if (Ps4DisplayStats.Collect) {
+        Ps4DisplayStats.Copies++;''')
+                code=replace(code,'    // A tightly packed full-width update','    if (filled) return;\n    // A tightly packed full-width update')
+                code=replace(code,'    if (!CopyVisibleRegions(device, Present)) return FALSE;',
+                    '    if (!GlCanCopy(device) || !CopyVisibleRegions(device, Present) || GlUnsafe()) return FALSE;')
                 code=replace(code,'            CopyRect(device, Present, r);','            CopyRect(device, Present, r);\n            GlFullFrame();')
-                code=replace(code,'    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);','''    if (!GlMove(device,Present)) {
+                code=replace(code,'    for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);','''    moved = GlMove(device,Present);
+    if (GlUnsafe()) return FALSE;
+    if (moved && Ps4DisplayStats.Collect) {
+        const RECT r = Present->pMoves[0].DestRect;
+        Ps4DisplayStats.Copies++;
+        Ps4DisplayStats.Bytes += (ULONGLONG)(r.right-r.left)*(r.bottom-r.top)*4u;
+    }
+    if (!moved) {
         for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
     }''')
         if name in ('liverpool.c','display.c','wddm.c','perf_data.c'):
@@ -498,6 +527,7 @@ static void WddmCopyColorRow(''')
             code=stage['harden'](name,code)
             code=fences['apply'](name,code,replace)
         code=counters['apply'](name,code,replace,pro)
+        code=lifecycle['apply'](name,code,replace,pro)
         (folder/name).write_text(code,newline='\n')
         changes+=''.join(unified_diff(original.splitlines(True),code.splitlines(True),'a/'+rel,'b/'+rel))
     (root/'native'/('gladius.patch' if pro else 'family.patch')).write_text(changes,newline='\n')
@@ -512,7 +542,7 @@ def package(root,out,pro):
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/27/2026,'+engines['BASE_VERSION'])
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/28/2026,'+engines['BASE_VERSION'])
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     # Remove the obsolete Zink-era routing comment from the pinned INF.

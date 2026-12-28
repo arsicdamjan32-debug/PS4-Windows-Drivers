@@ -10,9 +10,19 @@ void GlStop(BC250_DEVICE*);
 void GlQuiesce(BC250_DEVICE*);
 void GlInvalidate(void);
 void GlFullFrame(void);
+BOOLEAN GlUnsafe(void);
+BOOLEAN GlCanCopy(const BC250_DEVICE*);
+BOOLEAN GlBlank(BC250_DEVICE*);
 #ifdef GL_IMPLEMENTATION
 // adapter_owner.c guarantees one device. Serialize power-down against transfers.
 static EX_PUSH_LOCK GlLock;
+// ResetDevice runs above DISPATCH_LEVEL. Keep the lifetime gate outside Gl
+// so a fresh start cannot erase a reader while it checks admission.
+static volatile LONG GlClosed=1, GlReaders;
+// A submitted transfer may outlive a failure report. Neither HALT nor a
+// successful register readback proves all memory transactions have drained.
+// 1 = scratch only, 2 = reads or writes the post-display surface.
+static volatile LONG GlOutstanding;
 static struct {
     BC250_DEVICE* Owner;
     LVP_HW Hw;
@@ -27,6 +37,7 @@ static void GlEnter(void) { KeEnterCriticalRegion(); ExAcquirePushLockExclusive(
 static void GlLeave(void) { ExReleasePushLockExclusive(&GlLock); KeLeaveCriticalRegion(); }
 void GlInvalidate(void) { InterlockedExchange(&Gl.Valid,0); }
 void GlFullFrame(void) { if (Gl.Running) InterlockedExchange(&Gl.Valid,1); }
+BOOLEAN GlUnsafe(void) { return GlOutstanding==2; }
 
 // Snapshot only at transitions, first hardware operation and desktop confirmation.
 static void GlReport(void)
@@ -67,9 +78,8 @@ static void GlWrite(ULONG reg, ULONG value) { LvpWrite(&Gl.Hw,reg,value); }
 static void GlKick(LVP_HW* hw,LVP_RING* r) { LvpWrite(hw,LVP_mmSDMA0_GFX_RB_WPTR,r->Wptr*4u); }
 static ULONG GlPointer(LVP_HW* hw,LVP_RING* r) { return (LvpRead(hw,LVP_mmSDMA0_GFX_RB_RPTR)>>2)&(r->Dwords-1); }
 
-void GlQuiesce(BC250_DEVICE* d)
+static void GlHalt(void)
 {
-    if (Gl.Owner!=d) return;
     InterlockedExchange(&Gl.Running,0);
     GlInvalidate();
     if (Gl.Touched && Gl.Hw.Mmio) {
@@ -78,9 +88,56 @@ void GlQuiesce(BC250_DEVICE* d)
         (void)GlRead(LVP_mmSDMA0_F32_CNTL);
     }
 }
+void GlQuiesce(BC250_DEVICE* d)
+{
+    InterlockedIncrement(&GlReaders);
+    if (!InterlockedCompareExchange(&GlClosed,0,0) && d && Gl.Owner==d) GlHalt();
+    InterlockedDecrement(&GlReaders);
+}
+
+// GlLock protects the mapping. Only the exact submitted fence permits a CPU
+// retry, and even then SDMA stays disabled for the rest of this start.
+static void GlCheckLateFence(void)
+{
+    if (GlOutstanding && Gl.Tail && Gl.Sequence && Gl.Tail[GL_FENCE/4]==Gl.Sequence) {
+        KeMemoryBarrier();
+        InterlockedExchange(&GlOutstanding,0);
+        if (Gl.State==9) { Gl.State=8; GlReport(); }
+    }
+}
+BOOLEAN GlCanCopy(const BC250_DEVICE* d)
+{
+    if (!GlUnsafe()) return TRUE;
+    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return FALSE;
+    GlEnter();
+    if (d && Gl.Owner==d) GlCheckLateFence();
+    GlLeave();
+    return !GlUnsafe();
+}
+
+BOOLEAN GlBlank(BC250_DEVICE* d)
+{
+    BOOLEAN safe;
+    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return FALSE;
+    GlEnter();
+    GlInvalidate();
+    if (Gl.Owner==d) GlCheckLateFence();
+    safe=!GlUnsafe();
+    if (safe) RtlZeroMemory(d->Framebuffer,d->FramebufferLength);
+    GlLeave();
+    return safe;
+}
+
 static void GlRelease(void)
 {
-    GlQuiesce(Gl.Owner);
+    LARGE_INTEGER pause;
+    pause.QuadPart=-10000;
+    InterlockedExchange(&GlClosed,1);
+    // Only passive teardown may wait for a register-only reset callback.
+    while (InterlockedCompareExchange(&GlReaders,0,0))
+        (void)KeDelayExecutionThread(KernelMode,FALSE,&pause);
+    GlHalt();
+    GlCheckLateFence();
     Gl.Touched=FALSE;
     if (Gl.Tail) MmUnmapIoSpace((PVOID)Gl.Tail,GL_TAIL);
     if (Gl.Hw.Mmio) MmUnmapIoSpace((PVOID)Gl.Hw.Mmio,Gl.Hw.MmioBytes);
@@ -101,15 +158,22 @@ void GlStop(BC250_DEVICE* d)
 static BOOLEAN GlSubmit(ULONG* packet,ULONG count)
 {
     volatile ULONG* done=Gl.Tail+GL_FENCE/4;
-    ULONGLONG start;
+    ULONGLONG start,qpc;
+    ULONG stalls=0;
     if (!count || count>GL_PACKET-4u || !Gl.Running) return FALSE;
     if (!++Gl.Sequence) ++Gl.Sequence;
     *done=0; KeMemoryBarrier();
     count+=GlFence(packet+count,Gl.Mc+GL_FENCE,Gl.Sequence);
     if (!LvpRingSubmit(&Gl.Hw,&Gl.Hw.Sdma[0],packet,count)) return FALSE;
-    start=KeQueryInterruptTime();
+    // A normal clock tick can exceed the entire 5 ms budget. Bound both
+    // elapsed time and the number of 2 us stalls, even on a frozen clock.
+    start=KeQueryInterruptTimePrecise(&qpc);
     while (*done!=Gl.Sequence) {
-        if (!Gl.Running || KeQueryInterruptTime()-start>=50000ull) return FALSE;
+        if (!Gl.Running || stalls>=2500u || KeQueryInterruptTimePrecise(&qpc)-start>=50000ull) {
+            InterlockedExchange(&GlOutstanding,Gl.State==6 ? 2 : 1);
+            return FALSE;
+        }
+        ++stalls;
         KeStallExecutionProcessor(2);
     }
     KeMemoryBarrier();
@@ -196,7 +260,13 @@ static void GlBegin(BC250_DEVICE* d,PHYSICAL_ADDRESS bar,ULONG bytes,BOOLEAN rea
     GlEnter();
     if (!Gl.Owner) {
         RtlZeroMemory(&Gl,sizeof(Gl));Gl.Owner=d;
-        if (GlConsume(d)) {
+        InterlockedExchange(&GlClosed,0);
+        if (GlOutstanding) {
+            // A device restart can reuse the image. Never recycle a ring,
+            // scratch area or fence while an old submission is unresolved.
+            (void)GlConsume(d);
+            Gl.State=GlUnsafe()?9:5;
+        } else if (GlConsume(d)) {
             Gl.State=1;GlReport();
             if (!ready || !GlInitialize(d,bar,bytes)) GlRelease();
             else LvpUcodeFree(&Gl.Hw);
@@ -209,7 +279,7 @@ static void GlConfirmed(void) { GlEnter();if (Gl.Running) GlReport();GlLeave(); 
 static BOOLEAN GlComplete(BOOLEAN ok,BOOLEAN move)
 {
     if (!ok) {
-        GlQuiesce(Gl.Owner);Gl.State=8;GlReport();
+        GlQuiesce(Gl.Owner);Gl.State=GlUnsafe()?9:8;GlReport();
     } else {
         if (move) ++Gl.Moves; else ++Gl.Fills;
         if ((move && Gl.Moves==1) || (!move && Gl.Fills==1)) GlReport();

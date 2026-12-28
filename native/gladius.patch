@@ -10,7 +10,165 @@
  #include "state_kernel.h"
  #include "vmid_pool.h"
  #include "startup.h"
-@@ -10335,10 +10338,35 @@
+@@ -861,6 +864,7 @@
+     // driver always had, so a contended notification is never a lost one.
+     volatile LONG NotifyDpcBusy;
+ 
++    PEX_TIMER Ps4VsyncTimer;          // Optional adapter-owned high-resolution fallback.
+     KTIMER VSyncTimer;
+     KDPC VSyncDpc;
+     BOOLEAN VSyncArmed;                 // the timer is running (a source is visible)
+@@ -3522,13 +3526,28 @@
+ static volatile LONG g_LvpTickBusy, g_LvpVBlankTicks, g_LvpTimerTicks;
+ 
+ // Progress record around the tick, outside it so that none of its early returns can skip the exit (hang.c).
++static BOOLEAN Ps4TryTimerTick(const BC250_DEVICE* device)
++{
++    BC250_WDDM* wddm;
++    LONG64 last;
++    // Acquire before sampling the hardware timestamp. A V_UPDATE that
++    // finished between a stale sample and acquisition wins this tick.
++    if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return FALSE;
++    wddm = (BC250_WDDM*)device->Wddm;
++    last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
++    if (!wddm || !wddm->VSyncArmed || WddmStopping(wddm) ||
++        (last && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS)) {
++        InterlockedExchange(&g_LvpTickBusy, 0);
++        return FALSE;
++    }
++    return TRUE;
++}
++
+ static void WddmVSyncDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_ PVOID Arg1, _In_opt_ PVOID Arg2)
+ {
+     const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
+     if (device != NULL && device->Liverpool) {
+-        const LONG64 last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
+-        if (last != 0 && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS) return;
+-        if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return;
++        if (!Ps4TryTimerTick(device)) return;
+         InterlockedIncrement(&g_LvpTimerTicks);
+         ProgressEnter(ProgressSiteVSyncDpc);
+         WddmVSyncDpcTick(Dpc, Context, Arg1, Arg2);
+@@ -3566,6 +3585,31 @@
+ // WDDM lock orders decisions against stop; DcnVsyncEnable then uses the graphics
+ // interrupt-synchronization callback to serialize MMIO and armed state with ISR.
+ // The synchronized callback never takes this WDDM lock (one-way lock order).
++static EXT_CALLBACK Ps4VsyncTick;
++static VOID Ps4VsyncTick(_In_ PEX_TIMER Timer, _In_opt_ PVOID Context)
++{
++    BC250_DEVICE* device = (BC250_DEVICE*)Context;
++    BC250_WDDM* wddm = (BC250_WDDM*)device->Wddm;
++    if (wddm && wddm->Ps4VsyncTimer == Timer && wddm->VSyncArmed)
++        WddmVSyncDpcRoutine(&wddm->VSyncDpc, Context, NULL, NULL);
++}
++
++static void Ps4SetVsyncTimer(BC250_WDDM* wddm, LARGE_INTEGER due)
++{
++    // ExSetTimer uses 100 ns units for both arguments. Keep GetScanLine in
++    // phase with the nominal software source. Hardware V_UPDATE still wins.
++    if (wddm->Ps4VsyncTimer) {
++        const LONGLONG period = (10000000ll + BC250_WDDM_VSYNC_HZ / 2) / BC250_WDDM_VSYNC_HZ;
++        ExSetTimer(wddm->Ps4VsyncTimer, -period, period, NULL);
++    } else KeSetTimerEx(&wddm->VSyncTimer, due, BC250_WDDM_VSYNC_MS, &wddm->VSyncDpc);
++}
++
++static void Ps4CancelVsyncTimer(BC250_WDDM* wddm)
++{
++    if (wddm->Ps4VsyncTimer) ExCancelTimer(wddm->Ps4VsyncTimer, NULL);
++    else KeCancelTimer(&wddm->VSyncTimer);
++}
++
+ static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
+ {
+     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+@@ -3599,20 +3643,15 @@
+     {
+         wddm->VSyncArmed = On;
+         changed = TRUE;
+-        if (On) KeSetTimerEx(&wddm->VSyncTimer, due, BC250_WDDM_VSYNC_MS, &wddm->VSyncDpc);
+-        else KeCancelTimer(&wddm->VSyncTimer);
++        if (On) Ps4SetVsyncTimer(wddm, due);
++        else Ps4CancelVsyncTimer(wddm);
+     }
+     KeReleaseSpinLock(&wddm->Lock, irql);
+     if (!changed) return;                       // logging stays outside the lock
+ 
+-    // ps4: the period is 16 ms, and at the default clock resolution (15.625 ms) a periodic timer of 16 ms fires every
+-    // second tick, 31.25 ms: DWM flipped at 32 Hz and every windowed Blt present waited for it (D3D9 and D3D11 alike
+-    // capped at 33 fps, 2026-12-04). 1 ms resolution while the software VSync runs.
+-    ExSetTimerResolution(10000, On ? TRUE : FALSE);
+-
+     if (On)
+-        GuardLog("wddm: software vsync on, %u ms period, target %u", (ULONG)BC250_WDDM_VSYNC_MS,
+-                 (ULONG)wddm->VSyncTargetId);
++        GuardLog("wddm: software vsync on, high resolution %u, target %u",
++                 (ULONG)(wddm->Ps4VsyncTimer != NULL), (ULONG)wddm->VSyncTargetId);
+     else
+         GuardLog("wddm: software vsync off after %ld ticks", wddm->VSyncTicks);
+ }
+@@ -5097,6 +5136,11 @@
+     ExFreePoolWithTag(startup,BC250_WDDM_TAG);
+     startup=NULL;
+     // DPC readers may begin only after the complete CPU and GPU setup.
++    // All fallible initialization is complete. Allocate before publication.
++    if (Device->Liverpool && !Device->VidPnFlipEnabled) {
++        wddm->Ps4VsyncTimer = ExAllocateTimer(Ps4VsyncTick, Device, EX_TIMER_HIGH_RESOLUTION);
++        if (!wddm->Ps4VsyncTimer) GuardLog("liverpool: standard software VSync timer in use");
++    }
+     InterlockedExchangePointer(&Device->Wddm,wddm);
+     GuardLog("wddm: GPU initialized before adapter admission");
+     // dxgkrnl fills DXGKRNL_INTERFACE to the size the declared version defines, and pnp.c copies only that much,
+@@ -5160,7 +5204,7 @@
+     // M15.14: the plane's format registers may change with its address. Unknown (NONE) makes the next flip
+     // write the format, whatever it is, and keeps the CPU blit off the plane until then (dcn.c).
+     if (Device->DcnPlaneFormats) Device->DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
+-    KeCancelTimer(&wddm->VSyncTimer);
++    Ps4CancelVsyncTimer(wddm);
+     KeCancelTimer(&wddm->SubmitTimer);
+     KeCancelTimer(&wddm->PagingSubmitTimer);
+     KeCancelTimer(&wddm->PagingDrainTimer);  // the normal pause: no queued paging job; the forced one requeues at D0
+@@ -5298,7 +5342,7 @@
+         if (wddm->VSyncEnabled && !Device->VidPnFlipEnabled) {
+             due.QuadPart=-((LONGLONG)BC250_WDDM_VSYNC_MS*10000);
+             wddm->VSyncArmed=TRUE;
+-            KeSetTimerEx(&wddm->VSyncTimer,due,BC250_WDDM_VSYNC_MS,&wddm->VSyncDpc);
++            Ps4SetVsyncTimer(wddm, due);
+         }
+         // The forced pause removed the DPCs that owed a report or a paging drain: they run again now.
+         if (lost & (BC250_POWER_BUSY_REPORT|BC250_POWER_BUSY_COMPLETION|BC250_POWER_BUSY_PREEMPTION|
+@@ -5383,7 +5427,7 @@
+     // (Level Three, see WddmSummary).
+     KeAcquireSpinLock(&wddm->Lock, &irql);
+     wddm->Stopping = TRUE;
+-    if (wddm->VSyncArmed) { wddm->VSyncArmed = FALSE; KeCancelTimer(&wddm->VSyncTimer); }
++    if (wddm->VSyncArmed) { wddm->VSyncArmed = FALSE; Ps4CancelVsyncTimer(wddm); }
+     if (Device->DcnVsyncArmed != 0) (void)DcnVsyncEnable(Device, FALSE);
+     KeReleaseSpinLock(&wddm->Lock, irql);
+     // KMD196: after Stopping, before anything is freed. A held submission wakes, sees Stopping and drops its own
+@@ -5392,7 +5436,7 @@
+     // moved past its snapshot and retests instead of waiting, and WddmSubmitHardware then refuses it.
+     GfxRetireSignal(Device);
+ 
+-    KeCancelTimer(&wddm->VSyncTimer);   // again, unconditionally: cheap, and it cannot be armed any more
++    Ps4CancelVsyncTimer(wddm);   // again, unconditionally: cheap, and it cannot be armed any more
+     KeCancelTimer(&wddm->SubmitTimer);
+     KeCancelTimer(&wddm->PagingSubmitTimer);
+     KeCancelTimer(&wddm->PagingDrainTimer);
+@@ -5403,6 +5447,12 @@
+     KeRemoveQueueDpc(&wddm->ComputeDpc);
+     KeRemoveQueueDpc(&wddm->VSyncDpc);
+     KeRemoveQueueDpc(&wddm->ReportDpc);
++    // At PASSIVE_LEVEL, outside the spin lock. Stop admission first, then
++    // join any active EX_TIMER callback before detaching its Device context.
++    if (wddm->Ps4VsyncTimer) {
++        ExDeleteTimer(wddm->Ps4VsyncTimer, TRUE, TRUE, NULL);
++        wddm->Ps4VsyncTimer = NULL;
++    }
+     InterlockedExchangePointer(&Device->Wddm, NULL);
+     KeFlushQueuedDpcs();                // join readers admitted before detach, even while IH remains enabled
+     // Liverpool: the VSync DPC that kicks the flip copy is joined; the copy it may have queued ends before the free.
+@@ -10335,10 +10385,35 @@
      return Format == D3DDDIFMT_A8B8G8R8 || Format == D3DDDIFMT_X8B8G8R8;
  }
  
@@ -46,7 +204,7 @@
      for (i = 0; i < Bytes; i += 4)
      {
          Dst[i] = Src[i + 2]; Dst[i + 1] = Src[i + 1];
-@@ -10355,6 +10383,10 @@
+@@ -10355,6 +10430,10 @@
      ULONG row;
      if (!DcnSurfaceBytes(Width,Height,SourcePitch,&srcBytes) || srcBytes>SourceBytes ||
          !DcnSurfaceBytes(Width,Height,DestinationPitch,&dstBytes) || dstBytes>DestinationBytes) return FALSE;
@@ -57,7 +215,7 @@
      for (row=0;row<Height;row++)
          RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,
              (const UCHAR*)Source+(SIZE_T)row*SourcePitch,(SIZE_T)Width*4);
-@@ -10404,7 +10436,7 @@
+@@ -10404,7 +10483,7 @@
      RECT whole;
      const RECT* rects;
      UINT count, i, rows = 0;
@@ -66,7 +224,7 @@
      const char* why = NULL;
      UCHAR* dst;                          // where the copy lands: Device->Framebuffer, or the flipped surface below
      SIZE_T dstLength;
-@@ -10422,8 +10454,9 @@
+@@ -10422,8 +10501,9 @@
      else if (KeGetCurrentIrql() != PASSIVE_LEVEL) why = "IRQL";
      else if (Context->RootPhysical == 0) why = "context has no root";
      else if (framebuffer == NULL || framebufferLength == 0) why = "no framebuffer";
@@ -78,7 +236,7 @@
      if (why != NULL)
      {
          if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: %s", why);
-@@ -10563,12 +10596,13 @@
+@@ -10563,12 +10643,13 @@
              if (dstSegment == BC250_WDDM_SEGMENT_VRAM &&
                  DcnTranslateCardAddress(raw[10], device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
                                          device->VramLength, &cpuPhysical) &&
@@ -93,7 +251,7 @@
          if (refused != NULL)
          {
              static volatile LONG refusedLogs;
-@@ -10658,21 +10692,23 @@
+@@ -10658,21 +10739,23 @@
      else if (toFlip)
      {
          rects = &whole;
@@ -121,7 +279,7 @@
          WddmRedFirst(alloc->Format) == destinationRedFirst)
      {
          const ULONGLONG vram = (ULONGLONG)device->VramPhysical.QuadPart, mc = device->VramMcBase;
-@@ -10724,6 +10760,8 @@
+@@ -10724,6 +10807,8 @@
          if (bottom > (LONG)dstHeight) bottom = (LONG)dstHeight;
          if (left + dx < 0 || top + dy < 0 || right + dx > (LONG)alloc->Width || bottom + dy > (LONG)alloc->Height) continue;
          if (right <= left || bottom <= top) continue;
@@ -130,7 +288,7 @@
          // Liverpool: the rectangle on SDMA1, whatever its place and the two pitches (LiverpoolRectCopy). The CPU loop
          // below stays for a byte-order change, a flip target and a start whose SDMA1 path closed.
          if (device->Liverpool && device->FullWddm && !toFlip && device->VramEnabled &&
-@@ -10736,7 +10774,7 @@
+@@ -10736,7 +10821,7 @@
              const ULONG bytes = (ULONG)(right - left) * 4u, n = (ULONG)(bottom - top);
              const ULONGLONG srcOff = (ULONGLONG)(top + dy) * alloc->Pitch + (ULONGLONG)(left + dx) * 4;
              const ULONGLONG dstOff = (ULONGLONG)top * dstPitch + (ULONGLONG)left * 4;
@@ -139,7 +297,7 @@
              if (target != 0 && first >= vram &&
                  srcOff + (ULONGLONG)(n - 1) * alloc->Pitch + bytes <= alloc->Size &&
                  dstOff + (ULONGLONG)(n - 1) * dstPitch + bytes <= dstLength &&
-@@ -10762,7 +10800,7 @@
+@@ -10762,7 +10847,7 @@
              if (dstOff + bytes > dstLength || src + bytes > alloc->Size) break;
              WddmCopyColorRow(dst + dstOff, map + src, bytes,
                  WddmRedFirst(alloc->Format) != destinationRedFirst);
@@ -148,7 +306,7 @@
                  right <= (LONG)post->Width && y < (LONG)post->Height)
              {
                  SIZE_T postOffset = (SIZE_T)y * post->Pitch + (SIZE_T)left * 4;
-@@ -12111,16 +12149,9 @@
+@@ -12111,16 +12196,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {
@@ -167,6 +325,17 @@
      return status;
  }
  
+@@ -14071,7 +14149,9 @@
+     // plausible answer rather than a measured one - it is here because a driver claiming FlipOnVSyncMmIo that
+     // leaves GetScanLine NULL leaves dxgkrnl no way to ask where the beam is.
+     now = KeQueryPerformanceCounter(&frequency);
+-    period = (frequency.QuadPart > 0) ? ((ULONGLONG)frequency.QuadPart * BC250_WDDM_VSYNC_MS) / 1000 : 0;
++    period = frequency.QuadPart <= 0 ? 0 : wddm->Ps4VsyncTimer ?
++        (ULONGLONG)frequency.QuadPart / BC250_WDDM_VSYNC_HZ :
++        ((ULONGLONG)frequency.QuadPart * BC250_WDDM_VSYNC_MS) / 1000;
+     since = (ULONGLONG)(now.QuadPart - wddm->VSyncLast.QuadPart);
+     if (period == 0 || since >= period)
+     {
 --- a/driver/kmd/perf_data.c
 +++ b/driver/kmd/perf_data.c
 @@ -9,6 +9,9 @@
@@ -188,6 +357,80 @@
          S->LiverpoolThermalLimits = 1;
          S->TemperatureWarningMc = 85000u;       // the fan curve's top point is 80 C
          S->TemperatureMaxMc = 95000u;
+--- a/driver/kmd/liverpool_ih.c
++++ b/driver/kmd/liverpool_ih.c
+@@ -15,6 +15,7 @@
+ // Nothing enables an interrupt source at this level, so the ring stays empty: the test is the registers. The
+ // first source is the CP's end-of-pipe interrupt of level 4, which is also the proof that a message arrives.
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "liverpool_hw.h"
+ 
+ #define LVP_PCI_COMMAND            0x04
+@@ -117,6 +118,8 @@
+     return "?";
+ }
+ 
++// Single adapter, reset after the DPC rundown in LvpIhStop.
++static volatile LONG g_Ps4IhInvalid;
+ void LvpIhReport(_Inout_ LVP_HW* Hw, _In_z_ const char* When)
+ {
+     const ULONG seconds = (ULONG)((KeQueryInterruptTime() - Hw->IhSince) / 10000000ull);
+@@ -139,15 +142,33 @@
+ void LvpIhDrain(_Inout_ LVP_HW* Hw)
+ {
+     const ULONG mask = LVP_IH_RING_BYTES - 1;
+-    const volatile ULONG* ring = (const volatile ULONG*)Hw->Ih.Va;
+-    ULONG wptr, pass;
++    const volatile ULONG* ring;
++    ULONG wptr, pass, priorRaw = 0;
+     int overflow;
+     KIRQL irql;
+ 
+     KeAcquireSpinLock(&Hw->IhLock, &irql);
+     // Two passes: an entry that arrives while the read pointer is being written is taken by the second.
+     for (pass = 0; pass < 2 && InterlockedCompareExchange(&Hw->IhEnabled, 0, 0) && Hw->Ih.Va != NULL; pass++) {
+-        wptr = LvpIhWptr(*Hw->IhWptr, LVP_IH_RING_BYTES, &Hw->IhRptr, &overflow);
++        ULONG raw, remaining;
++        ring = (const volatile ULONG*)Hw->Ih.Va;
++        if (!Hw->IhWptr) break;
++        raw = *Hw->IhWptr;
++        // A posted clear may not have reached the writeback page by pass two.
++        // Do not replay the same ring or double-count its completion vectors.
++        if (pass && raw == priorRaw && (raw & LVP_IH_RB_WPTR_OVERFLOW)) break;
++        priorRaw = raw;
++        // CIK stores byte cursors with one overflow flag (liverpool_pure.h).
++        // A four-DWORD step cannot reach an unaligned producer. Never consume,
++        // acknowledge or reset a malformed cursor, including during overflow.
++        if ((raw & ~LVP_IH_RB_WPTR_OVERFLOW) >= LVP_IH_RING_BYTES ||
++            Hw->IhRptr >= LVP_IH_RING_BYTES ||
++            ((Hw->IhRptr | (raw & ~LVP_IH_RB_WPTR_OVERFLOW)) & 15u)) {
++            InterlockedIncrement(&g_Ps4IhInvalid);
++            break;
++        }
++        wptr = LvpIhWptr(raw, LVP_IH_RING_BYTES, &Hw->IhRptr, &overflow);
++        remaining = ((wptr - Hw->IhRptr) & mask) >> 4;
+         if (overflow) {
+             // cik_ih_get_wptr: clear the flag, and take the clear bit away again at once.
+             const ULONG cntl = LvpRead(Hw, LVP_mmIH_RB_CNTL);
+@@ -155,7 +176,7 @@
+             LvpWrite(Hw, LVP_mmIH_RB_CNTL, cntl & ~LVP_IH_RB_CNTL_WPTR_OVERFLOW_CLEAR);
+             InterlockedIncrement(&Hw->IhOverflows);
+         }
+-        while (Hw->IhRptr != wptr) {
++        for (; remaining; --remaining) {
+             ULONG words[4];
+             LVP_IH_ENTRY entry;
+             ULONG i;
+@@ -195,6 +216,8 @@
+         LvpIhReport(Hw, "stopped");
+     }
+     Hw->IhProgrammed = FALSE;
++    const LONG invalid = InterlockedExchange(&g_Ps4IhInvalid, 0);
++    if (invalid) GuardLog("liverpool: rejected %ld invalid IH cursor snapshots", invalid);
+     Hw->IhWptr = NULL;
+     LvpGartUnmap(Hw, &Hw->Ih);
+     LvpMemFree(&Hw->Ih);
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
 @@ -26,8 +26,17 @@
@@ -358,33 +601,62 @@
          GuardLog("liverpool: started all the same, this image allows it");
  #else
          return STATUS_DEVICE_HARDWARE_ERROR;
-@@ -321,7 +388,7 @@
+@@ -303,6 +370,10 @@
+ #define LIVERPOOL_CONFIRM_PRESENTS 32u
+ 
+ // One adapter owns this image (adapter_owner.c), and dxgkrnl serializes its presents against start and stop.
++static int Ps4MayConfirm(ULONG count, ULONGLONG elapsed)
++{
++    return count >= LIVERPOOL_CONFIRM_PRESENTS && elapsed >= (ULONGLONG)LIVERPOOL_CONFIRM_SECONDS * 10000000ull;
++}
+ static ULONGLONG g_FirstPresent;
+ static ULONG g_Presents;
+ static BOOLEAN g_Confirmed;
+@@ -320,8 +391,9 @@
+ {
      ULONGLONG now;
  
-     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
 -    LiverpoolStagePresented(Device);
++    if (!Device->Started || !Device->ModeActive || !Device->SourceVisible ||
++        Ps4Power != PowerDeviceD0 || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
 +
      // The picture check (wddm.c WddmLiverpoolPictureDump): at the first present 20 s and 90 s into the start, on the
      // full table, when the raw state value Ps4GpuPictureDump is not 0 (hwtest.py sets it).
      if (Device->FullWddm && g_PictureWanted && g_Presents != 0) {
-@@ -354,9 +421,13 @@
-         now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
+@@ -346,18 +418,21 @@
+     now = KeQueryInterruptTime();
+     if (g_Presents == 0) g_FirstPresent = now;
+     if (g_Presents < LIVERPOOL_CONFIRM_PRESENTS) g_Presents++;
+-    // 32 presents over 60 s, or, on a quiet desktop that presents only when something changes (the taskbar clock,
+-    // once a minute), any present 120 s after the first: a reboot of an idle full-table desktop within minutes of
+-    // the start must not read as a dead start (2026-12-02 02:59: the next boot fell back to display-only).
+-    if (now - g_FirstPresent < (ULONGLONG)LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
+-    if (g_Presents < LIVERPOOL_CONFIRM_PRESENTS &&
+-        now - g_FirstPresent < 2ull * LIVERPOOL_CONFIRM_SECONDS * 10000000ull) return;
++    // Elapsed time cannot substitute for completed display work.
++    if (!Ps4MayConfirm(g_Presents, now - g_FirstPresent)) return;
      // Once per start, whatever the registry answers: a failed write leaves the count, which is the safe side.
      g_Confirmed = TRUE;
 -    GuardLog("liverpool: presents for %u s, confirming this start 0x%08X", LIVERPOOL_CONFIRM_SECONDS,
 -             (ULONG)GuardConfirmStartDurable());
 -    LiverpoolStageConfirm(Device);
+-    InteropStartConfirmed(Device);
 +    {
 +        NTSTATUS confirmed = GuardConfirmStartDurable();
 +        GuardLog("liverpool: start confirmation 0x%08X", (ULONG)confirmed);
++        if (NT_SUCCESS(confirmed)) {
++            GlConfirmed();
++            InteropStartConfirmed(Device);
++        }
 +        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);
 +    }
 +
-+    GlConfirmed();
-     InteropStartConfirmed(Device);
++
  }
  
-@@ -426,11 +497,12 @@
+ // ---- the device life cycle ------------------------------------------------------------------------------------
+@@ -426,11 +501,12 @@
  NTSTATUS LiverpoolStartDevice(_Inout_ BC250_DEVICE* Device, _In_ PDXGK_START_INFO StartInfo,
                                _In_ PDXGKRNL_INTERFACE Interface, _Out_ PULONG Sources, _Out_ PULONG Children)
  {
@@ -400,7 +672,7 @@
  
      // The durable state first, as on the BC-250: nothing below may run on an unpublished generation (pnp.c).
      status = DriverStateActivateDevice(Device->PhysicalDeviceObject);
-@@ -438,26 +510,17 @@
+@@ -438,26 +514,17 @@
          GuardLog("liverpool: start refused, state activation 0x%08X", (ULONG)status);
          return status;
      }
@@ -431,7 +703,7 @@
      }
      GuardStage(StageStartGuardPassed);
  
-@@ -514,30 +577,54 @@
+@@ -514,30 +581,54 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -499,7 +771,7 @@
      }
      Device->DisplayStart = Bc250DisplayStartClassify(status, Device->Post.Width, Device->Post.Height,
                                                       Device->Post.Pitch, (ULONGLONG)Device->Post.PhysicAddress.QuadPart);
-@@ -552,15 +639,18 @@
+@@ -552,15 +643,18 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -520,7 +792,7 @@
  
      // The one mode: the POST geometry with unspecified frequencies, the display-only form (FullWddm is FALSE, so
      // this reads no register), and modeset.c's software state for it: one source mode, identity, no EDID.
-@@ -568,30 +658,22 @@
+@@ -568,30 +662,22 @@
      status = DisplayPrepareInheritedTiming(Device);
      if (!NT_SUCCESS(status)) goto failed;
      ModesetStart(Device);
@@ -560,7 +832,7 @@
      return STATUS_SUCCESS;
  
  failed:
-@@ -602,6 +684,8 @@
+@@ -602,15 +688,19 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -569,18 +841,54 @@
      return status;
  }
  
-@@ -610,7 +694,10 @@
+-NTSTATUS LiverpoolStopDevice(_Inout_ BC250_DEVICE* Device)
++static NTSTATUS Ps4Stop(_Inout_ BC250_DEVICE* Device, BOOLEAN release)
+ {
      BOOLEAN wasStarted;
  
      if (Device->StopDone) return STATUS_SUCCESS;
 +    GlStop(Device);
      wasStarted = Device->Started;
 +    if (wasStarted) Ps4MetricsStop();
-+    if (wasStarted) Ps4RecordStart(Device, Ps4Stopped, STATUS_SUCCESS);
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -678,13 +765,20 @@
+@@ -633,6 +723,9 @@
+     Device->SourceVisible = FALSE;
+     Device->CommitSeen = FALSE;
+     Device->PresentSeen = FALSE;
++    if (wasStarted) Ps4RecordStart(Device, Ps4Stopped, STATUS_SUCCESS);
++    if (release && Device->Framebuffer && Device->FramebufferLength && !GlUnsafe())
++        RtlZeroMemory(Device->Framebuffer, Device->FramebufferLength);
+     DisplayUnmapFramebuffer(Device);
+     Device->StopDone = TRUE;
+     if (wasStarted) GuardReleaseStart();
+@@ -642,6 +735,11 @@
+     return STATUS_SUCCESS;
+ }
+ 
++NTSTATUS LiverpoolStopDevice(_Inout_ BC250_DEVICE* Device)
++{
++    return Ps4Stop(Device,FALSE);
++}
++
+ // The screen is kept: the next owner (Basic Display after an uninstall, this driver after a restart of the
+ // device) continues on the framebuffer the firmware set up, which is still what the CRTC scans out.
+ NTSTATUS LiverpoolStopAndRelease(_Inout_ BC250_DEVICE* Device, _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
+@@ -653,10 +751,8 @@
+ 
+     RtlZeroMemory(DisplayInfo, sizeof(*DisplayInfo));
+     GuardLog("liverpool: post-display release, started %u", (UINT)Device->Started);
+-    // WDDM 1.2: the surface on screen is black when the next owner takes it.
+-    if (Device->Framebuffer != NULL && Device->FramebufferLength != 0)
+-        RtlZeroMemory(Device->Framebuffer, Device->FramebufferLength);
+-    (void)LiverpoolStopDevice(Device);
++    (void)Ps4Stop(Device,TRUE);
++    if (!(!GlUnsafe())) return STATUS_IO_TIMEOUT;
+     if (!inherited) return STATUS_NOT_SUPPORTED;
+     *DisplayInfo = Device->Post;
+     DisplayInfo->TargetId = BC250_CHILD_UID;
+@@ -678,13 +774,20 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {
@@ -693,25 +1001,29 @@
      if (Escape->PrivateDriverDataSize >= 8 && data != NULL && data->Magic == BC250_ESCAPE_MAGIC &&
          data->Command == BC250_HIP_JOURNAL_COMMAND)
          return HipJournalEscape(device, Escape);
-@@ -1899,6 +1906,7 @@
+@@ -1899,7 +1906,7 @@
      else if (!Visibility->Visible && device->Framebuffer != NULL) {
          // Liverpool with a page flip in effect: the black picture is the firmware's surface, so the CRTC goes back to it.
          if (device->Liverpool) LiverpoolFlipToFirmware(device);
-+        GlInvalidate();
-         RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy no-MMIO display-only fallback
+-        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy no-MMIO display-only fallback
++        if (!GlBlank(device)) status = STATUS_IO_TIMEOUT; // legacy no-MMIO display-only fallback
      }
      if (NT_SUCCESS(status))
-@@ -2222,30 +2230,150 @@
+     {
+@@ -2222,30 +2229,170 @@
      if (Rect.right > (LONG)Device->Post.Width) Rect.right = (LONG)Device->Post.Width;
      if (Rect.bottom > (LONG)Device->Post.Height) Rect.bottom = (LONG)Device->Post.Height;
      if (Rect.left >= Rect.right || Rect.top >= Rect.bottom) return;
 -
++    if (GlUnsafe()) return;
++    const BOOLEAN filled = GlFill(Device,Present,Rect);
++    if (GlUnsafe()) return;
 +    if (Ps4DisplayStats.Collect) {
 +        Ps4DisplayStats.Copies++;
 +        Ps4DisplayStats.Bytes += (ULONGLONG)(Rect.right-Rect.left)*(Rect.bottom-Rect.top)*4u;
 +    }
 +
-+    if (GlFill(Device,Present,Rect)) return;
++    if (filled) return;
 +    // A tightly packed full-width update can use one contiguous write.
 +    // Partial or padded surfaces must preserve the pitch and untouched pixels.
 +    if (Rect.left == 0 && (ULONG)Rect.right == Device->Post.Width &&
@@ -806,28 +1118,45 @@
 +// The source is the complete new frame. A full-screen dirty rectangle
 +// supersedes all move destinations and every other dirty rectangle. Check
 +// the most recent 16 updates first so the extra work per frame is bounded.
-+static void CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
++static BOOLEAN CopyVisibleRegions(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
 +{
 +    ULONG i, count = Present->NumDirtyRects;
 +    PS4_BATCH pending = {0};
-+    if (Ps4DisplayStats.Collect) {
-+        Ps4DisplayStats.Frames++;
-+        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + count;
-+    }
++    BOOLEAN moved = FALSE;
 +    for (i = 0; i < count && i < 16u; ++i) {
 +        RECT r = Present->pDirtyRect[count-1u-i];
 +        if (r.left <= 0 && r.top <= 0 && r.right >= (LONG)device->Post.Width &&
 +            r.bottom >= (LONG)device->Post.Height) {
 +            CopyRect(device, Present, r);
 +            GlFullFrame();
-+            return;
++            return TRUE;
 +        }
 +    }
-+    if (!GlMove(device,Present)) {
++    moved = GlMove(device,Present);
++    if (GlUnsafe()) return FALSE;
++    if (moved && Ps4DisplayStats.Collect) {
++        const RECT r = Present->pMoves[0].DestRect;
++        Ps4DisplayStats.Copies++;
++        Ps4DisplayStats.Bytes += (ULONGLONG)(r.right-r.left)*(r.bottom-r.top)*4u;
++    }
++    if (!moved) {
 +        for (i = 0; i < Present->NumMoves; ++i) QueueRect(device, Present, &pending, Present->pMoves[i].DestRect);
 +    }
 +    for (i = 0; i < count; ++i) QueueRect(device, Present, &pending, Present->pDirtyRect[i]);
++    // An empty or entirely clipped batch is not evidence of a visible update.
++    if (!pending.Count) return moved;
 +    FlushRects(device, Present, &pending);
++    return TRUE;
++}
++
++static BOOLEAN CopyUpdates(BC250_DEVICE* device, const DXGKARG_PRESENT_DISPLAYONLY* Present)
++{
++    if (!GlCanCopy(device) || !CopyVisibleRegions(device, Present) || GlUnsafe()) return FALSE;
++    if (Ps4DisplayStats.Collect) {
++        Ps4DisplayStats.Frames++;
++        Ps4DisplayStats.Regions += (ULONGLONG)Present->NumMoves + Present->NumDirtyRects;
++    }
++    return TRUE;
  }
  
  NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_PRESENT_DISPLAYONLY* Present)
@@ -850,7 +1179,7 @@
      // The source image is the complete new frame, so a move is just one more rectangle that changed.
 -    for (i = 0; i < Present->NumMoves; i++) CopyRect(device, Present, Present->pMoves[i].DestRect);
 -    for (i = 0; i < Present->NumDirtyRects; i++) CopyRect(device, Present, Present->pDirtyRect[i]);
-+    CopyUpdates(device, Present);
++    if (!CopyUpdates(device, Present)) return GlUnsafe() ? STATUS_IO_TIMEOUT : STATUS_SUCCESS;
 +    // The DOD DDI has a single writer. Publish once per frame, never per row.
 +    InterlockedExchange64(&Ps4Stats.DamageRects,Ps4DisplayStats.Regions);
 +    InterlockedExchange64(&Ps4Stats.CopyRects,Ps4DisplayStats.Copies);

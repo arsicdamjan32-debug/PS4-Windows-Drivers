@@ -17,7 +17,7 @@ typedef struct {ULONG Type,DataLength;UCHAR Data[4];} KEY_VALUE_PARTIAL_INFORMAT
 typedef struct {int left,top,right,bottom;} RECT;
 typedef struct {struct {int x,y;} SourcePoint;RECT DestRect;} MOVE;
 typedef struct {UCHAR* pSource;int Pitch;ULONG NumMoves,NumDirtyRects;MOVE* pMoves;RECT* pDirtyRect;} DXGKARG_PRESENT_DISPLAYONLY;
-typedef struct {ULONG PciId,FullWddm,PhysicalDeviceObject;struct {PHYSICAL_ADDRESS PhysicAddress;ULONG Width,Height,Pitch;} Post;UCHAR* Framebuffer; ULONG FramebufferCacheProtect;} BC250_DEVICE;
+typedef struct {ULONG PciId,FullWddm,PhysicalDeviceObject;struct {PHYSICAL_ADDRESS PhysicAddress;ULONG Width,Height,Pitch;} Post;UCHAR* Framebuffer; ULONG FramebufferCacheProtect,FramebufferLength;} BC250_DEVICE;
 typedef struct _LVP_HW LVP_HW;
 typedef struct _RING {volatile ULONG* Data;ULONG Dwords,AlignMask,Nop,Lock,Wptr;void (*SetWptr)(LVP_HW*,struct _RING*);ULONG (*GetRptr)(LVP_HW*,struct _RING*);} LVP_RING;
 struct _LVP_HW {BC250_DEVICE* Device;ULONG MmioBytes,OutOfRange,WritesRefused,FwLoaded;volatile UCHAR* Mmio;LVP_RING Sdma[1];struct {struct {ULONG Words;} Info;} Fw[1];};
@@ -45,9 +45,15 @@ struct _LVP_HW {BC250_DEVICE* Device;ULONG MmioBytes,OutOfRange,WritesRefused,Fw
 #define ZwSetValueKey(k,n,o,t,p,b) memcpy(record,p,b)
 #define ZwClose(k) ((void)(k))
 #define KeGetCurrentIrql() 0
-#define KeQueryInterruptTime() ticks
-#define KeStallExecutionProcessor(n) (ticks+=(n)*10)
+// A coarse tick exceeds the fence budget. The precise source may also stall.
+#define KeQueryInterruptTime() (ticks & ~0x3ffffull)
+#define KeQueryInterruptTimePrecise(q) (*(q)=0, frozen ? 0 : ticks)
+#define KeStallExecutionProcessor(n) do { ticks+=(n)*10; assert(ticks-stallStart<=50000ull); } while (0)
 #define InterlockedExchange(a,v) (*(a)=(v))
+#define InterlockedCompareExchange(a,v,c) (*(a))
+#define InterlockedIncrement(a) (++*(a))
+#define InterlockedDecrement(a) (--*(a))
+#define KeDelayExecutionThread(mode,alertable,interval) assert(0 && (interval))
 #define ExAcquirePushLockExclusive(p) assert(!(*(p))++)
 #define ExReleasePushLockExclusive(p) assert((*(p))--==1)
 #define LvpUcodeLoad(h) ((h)->Fw[0].Info.Words=1050,(h)->FwLoaded=!badfw,badfw?-1:0)
@@ -61,8 +67,9 @@ struct _LVP_HW {BC250_DEVICE* Device;ULONG MmioBytes,OutOfRange,WritesRefused,Fw
 #define TAIL_MC (GL_SCREEN+(256ull<<20)-GL_TAIL)
 static ULONG regs[0xE000/4],tail[GL_TAIL/4],screen[SCREEN_WORDS],source[SCREEN_WORDS];
 static ULONG request,record[6],writes,submitted;
-static int flush,mapped,badfw,badmem,timeout,corrupt;
-static ULONGLONG ticks;
+static int flush,mapped,badfw,badmem,timeout,corrupt,refuse;
+static ULONGLONG ticks,stallStart;
+static int frozen;
 static int query(KEY_VALUE_PARTIAL_INFORMATION* info){
     info->Type=REG_DWORD;info->DataLength=4;memcpy(info->Data,&request,4);return 0;
 }
@@ -81,6 +88,7 @@ static ULONG* address(ULONG lo,ULONG hi,ULONG words){
 }
 static int LvpRingSubmit(LVP_HW* h,LVP_RING* r,ULONG* p,ULONG count){
     assert(r->Data==tail && count<=GL_PACKET && count>=4 && !regs[LVP_mmSDMA0_F32_CNTL]);
+    if(refuse)return 0;
     ++submitted;if(timeout && --timeout==0)return 1;
     while(count>4){
         if(p[0]==0x40000401u){
@@ -108,6 +116,7 @@ PS4_DISPLAY_STATS Ps4DisplayStats;
 int main(void){
     PHYSICAL_ADDRESS bar={0xc0000000};
     BC250_DEVICE d={0x99241002,0,1,{{0x100000000ll},1920,1080,7680},(UCHAR*)screen};
+    d.FramebufferLength=sizeof(screen);
     RECT dirty={0,0,1920,1080};MOVE move={{0,0},{0,0,1,1}};
     DXGKARG_PRESENT_DISPLAYONLY p={(UCHAR*)source,7680,0,1,&move,&dirty};
     regs[LVP_mmMC_VM_FB_LOCATION]=0xf0f0f00;regs[LVP_mmMC_VM_FB_OFFSET]=0x400;
@@ -122,8 +131,12 @@ int main(void){
     }
     corrupt=1;request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);
     assert(record[1]==5 && !Gl.Running && !mapped && regs[LVP_mmSDMA0_F32_CNTL]);GlStop(&d);
-    corrupt=0;timeout=1;request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);
-    assert(record[1]==5 && !Gl.Running && !mapped);GlStop(&d);
+    stallStart=ticks;corrupt=0;timeout=1;request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);
+    assert(ticks-stallStart==50000ull);
+    assert(record[1]==5 && !Gl.Running && !mapped && !GlUnsafe());GlStop(&d);
+    request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);
+    assert(!request && record[1]==5 && !Gl.Running && !mapped && CopyUpdates(&d,&p));
+    GlStop(&d);GlOutstanding=0; // New image for independent scenarios.
     GL_MOVE plan;
     assert(!GlPlan(&plan,INT_MAX,0,0,0,1920,1080,1920));
     assert(!GlPlan(&plan,0,INT_MIN,0,0,1920,1080,1920));
@@ -156,10 +169,38 @@ int main(void){
             assert(submitted==count+1 && Gl.Moves==65u+j && !memcmp(screen,source,sizeof(screen)));
         }
         move=overlap;
-        timeout=t+1;source[move.DestRect.top*pitch+move.DestRect.left]=123;
-        CopyUpdates(&d,&p);assert(!Gl.Running && record[1]==8 && !memcmp(screen,source,sizeof(screen)));
+        // A missing fence on either leg cannot authorize a CPU write or a
+        // subsequent frame. A later exact completion permits CPU copies only.
+        unsigned changed=move.DestRect.top*pitch+move.DestRect.left;
+        stallStart=ticks;frozen=t;timeout=t+1;source[changed]=screen[changed]^0x7f;
+        Ps4DisplayStats=(PS4_DISPLAY_STATS){0};Ps4DisplayStats.Collect=1;
+        assert(!CopyUpdates(&d,&p) && !Gl.Running && record[1]==9);
+        assert(!Ps4DisplayStats.Frames && !Ps4DisplayStats.Copies && !Ps4DisplayStats.Bytes);
+        p.NumMoves=0;p.NumDirtyRects=1;
+        assert(!CopyUpdates(&d,&p) && source[changed]!=screen[changed]);
+        tail[GL_FENCE/4]=Gl.Sequence+1;
+        assert(!CopyUpdates(&d,&p) && source[changed]!=screen[changed]);
+        tail[GL_FENCE/4]=Gl.Sequence;
+        assert(CopyUpdates(&d,&p) && !Gl.Running && !memcmp(screen,source,sizeof(screen)));
+        assert(Ps4DisplayStats.Frames==1 && Ps4DisplayStats.Copies==1);
         GlStop(&d);assert(!mapped);GlBegin(&d,bar,0xe000,1);assert(!Gl.Running && !request);GlStop(&d);
     }
-    puts("PASS simulated Gladius SDMA, 8 single-fence disjoint moves, 128 overlapping moves, padded and packed fills, startup guards, failed readback, both timeout legs, no retry");
+    p.Pitch=d.Post.Pitch=7680;memset(source,0x29,sizeof(source));
+    request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);assert(Gl.Running);
+    refuse=1;assert(CopyUpdates(&d,&p) && !Gl.Running && record[1]==8);
+    assert(!memcmp(screen,source,1920*1080*4));refuse=0;GlStop(&d);
+    request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);assert(Gl.Running);
+    stallStart=ticks;frozen=0;memset(source,0x9a,sizeof(source));timeout=1;
+    Ps4DisplayStats=(PS4_DISPLAY_STATS){0};Ps4DisplayStats.Collect=1;
+    assert(!CopyUpdates(&d,&p) && !Gl.Running && record[1]==9 && !Gl.Valid);
+    assert(!Ps4DisplayStats.Frames && !Ps4DisplayStats.Copies && screen[0]==0x29292929);
+    assert(!CopyUpdates(&d,&p) && screen[0]!=source[0]);
+    assert(!GlBlank(&d) && screen[0]==0x29292929);
+    GlStop(&d);assert(!mapped && GlUnsafe() && !GlReaders && GlClosed);
+    GlQuiesce(&d);assert(!GlReaders);
+    request=GL_REQUEST;GlBegin(&d,bar,0xe000,1);
+    assert(!request && record[1]==9 && !mapped && !CopyUpdates(&d,&p));
+    GlStop(&d);
+    puts("PASS simulated Gladius SDMA, 8 single-fence disjoint moves, 128 overlapping moves, padded and packed fills, startup guards, failed readback, both move legs, 5 ms stall cap with coarse and frozen clocks, fill timeout, refusal and late fence");
     return 0;
 }
