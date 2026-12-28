@@ -1,8 +1,37 @@
-# Liverpool v0.9.0 engineering review and bring-up
+# Liverpool 0.9.3 engineering review and bring-up
 
 This is an experimental development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. Earlier sections below record previous versions and their limitations.
 
-## v0.9.0 driver and launcher changes
+## 0.9.3 release decision
+
+**Limited preview for all four PCI IDs.** The kernel binaries changed on December 28, 2026. The user-mode renderer binaries come from the checked 0.9.0 kit. The unsigned Windows x64 package is intended for controlled testing with recovery media. There is no physical acceptance for any model, rendering API or performance claim. A working picture or a previous 0.9.2 installation cannot establish those results.
+
+| Severity | Driver | File or symbol | Root cause | Expected gain |
+|---|---|---|---|---|
+| Critical | WDDM SDMA | native/fences.py, native/ps4_sdma.h, native/blit.py | CPU reuse could race an unresolved DMA operation or a failed reset. | Keep affected writes blocked until verified completion or quiescence. Preserve failures across paging and adapter recovery. |
+| Critical | Pro display | native/gladius_sdma.h, GlSubmit and GlQuiesce | A late fence could reach the screen after a failed move or fill. A reset reader could outlive a mapping. | Separate scratch and display work, guard unmapping, refuse unsafe fallback and expose copy state 9. |
+| High | WDDM scanout | native/lifecycle.py, WddmLiverpoolFlipKick | An address-only refresh limit could suppress a new primary for up to 250 ms. | Treat new primary generations separately. Only suppress redundant maintenance at the same address and sequence. |
+| High | Interrupt and timing | native/lifecycle.py, LvpIhDrain and Ps4TryTimerTick | Invalid pointers could extend a drain. Timer and hardware ticks could overlap. | Limit interrupt work to the captured aligned range. Recheck progress after acquiring the tick gate and cancel the adapter timer before teardown. |
+| High | Display confirmation | native/family.py, native/lifecycle.py | Empty updates and elapsed time could look like a working desktop. | Require visible D0 activity, at least 32 presents and 60 seconds. Only confirm a settled primary. Time alone cannot satisfy the gate. |
+| High | Setup and recovery | ps4gpu/set-stage.ps1, src/Install.cs, src/Startup.cs | Boot records, PnP binding and a stage request can change independently. | Recheck ownership, block stale requests and retain explicit Stage 0 recovery for recognized failed starts. |
+| Medium | Pro copy | native/gladius_sdma.h | The ordinary interrupt clock can advance in increments larger than the 5 ms polling budget. | Check the precise clock and cap stalls at 2,500 two-microsecond iterations even if the clock stops. Preemption can still extend wall time. |
+| Medium | Panel and HUD | src/MetricWriter.cs, src/CpuCapture.cs | Synchronous CSV output and hidden chart updates compete with foreground work. | Bound the CSV queue, count dropped rows and skip hidden chart work during CPU-only capture. |
+
+### Interfaces, compatibility and recovery
+
+- Fat 1002:9920 and 1002:9922 and Slim 1002:9923 use ps4gpu 1.0.14.0. Pro 1002:9924 uses ps4dod 1.0.0.12 or the opt-in ps4gpu 1.1.0.9. Each INF changes DriverVer only. The existing 64-byte query and 256-byte diagnostics escape contracts below are unchanged. No added IOCTL, device IDs, required registry keys, firmware commands, fan writes or overclocking.
+- Stage 0 remains the driver default. A clean first install can explicitly ask for Stage 8 on eligible hardware. A saved request, the durable startup record, a queued restart, live D0 and a successful draw are distinct. The panel and script require a matching boot and a confirmed, idle or recovered Stage 0 desktop for a later request. Never delete startup guards. See INSTALL.md and ACCELERATION.md before updating.
+- Display-only recovery preserves the firmware framebuffer on a normal stop. Release clears the surface only after shutdown and only when reuse is safe. A missing exact completion for a submitted screen transfer suppresses further copies. State 9 is a failure to investigate. Save a report and stop testing before changing drivers.
+- CPU scheduling applies to the directly launched process. Restoring a changed setting checks the same process lifetime and effective state. The optional existing-plan selection affects Windows system-wide until game exit or restoration. Recovery checks the journal when Liverpool reopens. A launcher handing off to another process, concurrent users, forced power loss and plan deletion still require physical verification. No process injection or resident service is used.
+- The optional WDDM software tick targets the existing nominal cadence. It does not program HDMI. The monitor, DWM activity, game presents, firmware scanout and GPU execution need separate checks. A value of 1 from Windows can indicate an unspecified refresh.
+
+### Build evidence and limits
+
+The Windows 11 Pro 24H2 host was build 26100.2454. The x64 miniports were compiled with the pinned LLVM, WDK and SDK inputs in native/SOURCES.md. InfVerif and Inf2Cat from 10.0.22621.0 passed all three distinct packages. Four warning 1304 reports remain for the shared DesktopRouter and AppRouter AddReg entries in the two render packages. Catalog generation is an unsigned package check. The release has no production driver signature or WHQL certification.
+
+The native simulations exercised 3,600 same-address publications, invalid interrupt pointers, both clock paths, DMA failure, late fences, reset and teardown. The panel tests use simulated PS4 identities and a separate Windows host graphics adapter. Physical HDMI, MSI delivery, boot recovery, D0/D3, error handling under contention and game speed remain open. The host is unsuitable for console conclusions. The checklist below describes the evidence needed to promote each route.
+
+## Historical 0.9.0 driver and launcher changes
 
 | Severity | Driver | File or symbol | Root cause | Expected gain |
 |---|---|---|---|---|
@@ -17,7 +46,7 @@ This is an experimental development build for x64 Windows 10 build 19041 or late
 
 Hardware IDs are unchanged. Fat and Slim use ps4gpu 1.0.13.0, Pro uses ps4gpu 1.1.0.8 or display-only ps4dod 1.0.0.11. WDDM packages now include x64 and x86 GL, Vulkan and D3D9/11 routes and x64 D3D12. The installer and stage script must match these packages. Stage 0 remains the safe default. The installer writes the stage last. Ps4GpuInstallArm records an eligible first request. Only the kernel may queue full WDDM. Ps4GpuRecoverArm identifies an explicit reset. Ps4GpuLastAttempt preserves a 24-byte archive after a confirmed recovery. Engine step 15 reports the archive operation. Partial or mismatched records block automatic retirement. Never delete guard values by hand. The Pro desktop defaults to DwmForceCpu=1. Changing desktop preference affects subsequent Windows sessions. InfVerif 1304 remains for the shared DesktopRouter and AppRouter registrations.
 
-**Verification.** Run the steps in native/SOURCES.md, including both UMD architectures, simulated stage and signing cases, WDK catalog generation and both extracted panels. The host stress tests exercise the algorithm with simulated hardware. They cannot measure console frame rate. The companion checks compile shaders ahead of time. The Pro 2,100 MHz choice is a Windows AC power policy ceiling subject to reported hardware limits. Saved firmware settings are read-only.
+**Verification.** Run the steps in native/SOURCES.md, including both UMD architectures, simulated stage and signing cases, WDK catalog generation and both extracted panels. The host stress tests exercise the algorithm with simulated hardware. They cannot measure console frame rate. The companion checks compile shaders ahead of time. The 0.9.0 Pro 2,100 MHz policy option was retired in 0.9.3. Saved firmware settings are read-only.
 
 **TODO(HW-VERIFY)** Collect the translated BAR, message interrupt, PS4F and inherited CRTC/POST evidence for each PCI ID. Check the per-boot request, desktop confirmation, queue, live D0 and first draw over KD. Compare V_UPDATE, flips and DWM cadence against measured HDMI timing. Exercise SDMA timeout, removal, TDR, D3/resume, Stage 0 recovery and loss of video. Test x86 and x64 game launches separately and capture frame-time CSV under an identical workload before claiming any speedup. Leave all thermal controls in firmware. See the hardware checklist and sources below.
 

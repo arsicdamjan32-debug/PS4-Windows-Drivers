@@ -1,8 +1,8 @@
 # Local Windows build inputs
 
-For the **0.9.1 Windows installer**, use the [setup build and tests](../setup/README.md). They rebuild the control panel against the pinned 0.9.0 driver payload. The steps below describe the native dependencies and earlier portable kits. Keep the official input ZIP in a separate directory when rebuilding those kits.
+For the **0.9.3 Windows installer**, use the [setup build and tests](../setup/README.md). Rebuild the three kernel targets and regenerate the manifest first. Setup compiles the current panel and reuses verified 0.9.0 user-mode binaries. The steps below describe the native dependencies and earlier portable kits. Keep the official input ZIP in a separate directory when rebuilding those kits.
 
-## PS4 Pro only edition v0.9.0-pro.1
+## Optional PS4 Pro developer archive v0.9.3-pro.1
 
 Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
 
@@ -120,6 +120,6 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The packaged output is Liverpool-v0.9.0-test.1.zip. The Pro-only ZIP filters the embedded manifest to the two 9924 drivers. Run native/test-stage-plan.ps1 -ProKit with its extracted path. Check both panels and the isolated CPU renderer from their extracted folders.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The optional portable output is Liverpool-v0.9.3-test.1.zip. The public installer ZIP has a different layout and is built with setup/build.py. The Pro-only ZIP filters the embedded manifest to the two 9924 drivers. Run native/test-stage-plan.ps1 -ProKit with its extracted path. Check both panels and the isolated CPU renderer from their extracted folders.
 
 The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks the shared engine sequence and the Pro preflight for missing or malformed counters, changed requests, missing interrupts and incompatible scanout. It exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.
