@@ -399,6 +399,13 @@ internal static class Checks {
         Dashboard.CheckSoftwareGl(root,check);
         var cacheFile=Path.Combine(root,"0a",new string('f',62));File.WriteAllBytes(cacheFile,new byte[128]);
         var unrelated=Path.Combine(root,"0a","keep");File.WriteAllText(unrelated,"untouched");
+        check(Dashboard.CacheSummary(root).Contains("Last write") && File.Exists(cacheFile),"Read-only shader cache measurement preserves files");
+        check(Dashboard.KnownGraphicsName("PS4GPU_GL32.DLL") && !Dashboard.KnownGraphicsName("unknown.dll") && !Dashboard.KnownGraphicsName(@"private\vulkan-1.dll"),"Allow only known module basenames in CPU diagnostics");
+        using(var self=System.Diagnostics.Process.GetCurrentProcess()){
+            check(Dashboard.ReadGameModules(self.Id,DateTime.MinValue).Contains("changed"),"Skip stale game identities before reading modules");
+            string listing=Dashboard.ReadGameModules(self.Id,self.StartTime.ToUniversalTime());
+            check(!listing.Contains(@"\") && !listing.Contains("Liverpool.exe") && !listing.Contains("changed"),"Check active process modules without paths");
+        }
         check(Dashboard.CacheBytes(root,false)==128,"Only Mesa-style blobs counted");Dashboard.CacheBytes(root,true);
         check(!File.Exists(cacheFile) && File.ReadAllText(unrelated)=="untouched","Preserve non-cache files");
         var window=new FrameWindow();for(int i=0;i<999;i++)window.Push(10);window.Push(100);window.Compute();
@@ -422,7 +429,7 @@ internal static class Checks {
             check(GameCheck.Scan(exe).Contains("opengl32.dll"),"Read graphics imports for "+(x64?"x64":"x86"));
             Word(image,524,-1);File.WriteAllBytes(exe,image);check(GameCheck.Scan(exe).StartsWith("Unable"),"Reject invalid import range");
         }
-        FrameCsv.Check(check);
+        FrameCsv.Check(check);MetricWriterChecks.Run(check);
         PresentChannel.Check(check);
         Dashboard.CheckDesktop(check);
         PowerChecks.Run(root,check);
@@ -484,8 +491,14 @@ internal static class Checks {
             var copy=new byte[24];Word(copy,0,Device.CopyOnce);Word(copy,4,6);Word(copy,8,1);
             Array.Copy(BitConverter.GetBytes(DateTime.UtcNow.ToFileTimeUtc()),0,copy,16,8);
             check(Device.ReadCopy(copy).Contains("self-test passed"),"Passed SDMA test");
-            Word(copy,4,8);check(Device.ReadCopy(copy).Contains("CPU fallback"),"SDMA timeout");
-            Word(copy,4,9);check(Device.ReadCopy(copy)=="","Unknown copy state");
+            Word(copy,4,8);check(Device.ReadCopy(copy).Contains("CPU fallback"),"SDMA refused or retired");
+            Word(copy,4,9);pro.ObserveCopy(copy);
+            check(pro.CopyReport.Contains("unconfirmed") && !pro.CanCopy && !pro.CanInstall3D && !pro.CanInstallFresh3D &&
+                pro.Reason.Contains("unconfirmed"),"Block a new test or upgrade while a submitted copy may still run");
+            Word(copy,4,8);pro.ObserveCopy(copy);
+            check(pro.CanCopy && pro.CanInstall3D,"Retired copy clears the hold");
+            pro.ObserveCopy(null);
+            Word(copy,4,10);check(Device.ReadCopy(copy)=="","Unknown copy state");
             Word(copy,4,4);check(Device.ReadCopy(copy)=="","Reject transfers before init");
             check(Dashboard.LaunchDevice(pro) && !pro.CanRender,"Allow game launcher on healthy Pro display-only without bypassing 3D guards");
             pro.Ambiguous=true;check(!Dashboard.LaunchDevice(pro),"Block ambiguous console launch");pro.Ambiguous=false;
@@ -493,12 +506,15 @@ internal static class Checks {
             CheckSetupDialog(form.InstallOptions(pro),output+".install.png","Install + Stage 8",check);
             check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
             pro.Service="ps4gpu";pro.Version="1.1.0.5";pro.Stage="8";
-            pro.EngineUtc=pro.StartUtc.AddMilliseconds(-1);pro.ObserveArm(42,null,null,null,0);
+            pro.EngineIdle=true;pro.EngineUtc=pro.StartUtc.AddMilliseconds(-1);pro.ObserveArm(42,null,null,null,0);
             pro.ReadReceipt(42,42,DateTime.UtcNow.ToFileTimeUtc());
             form.DisplayDevice(pro);Capture(form,bmp,output+".saved.png");
             check(pro.FirstRestartReady && pro.BootStatus(0,0).Contains("Restart 1 of 2") && !Has(form,"Stage 8",true),"Pro .5 saved request after confirmed desktop");
             check(pro.StartupAdvice(7,1).Contains("Run GPU tests") && !pro.StartupAdvice(7,1).Contains("Restart"),"Live Stage 8 supersedes a saved request");
             pro.Version=Device.ProVersion;pro.ObserveArm(42,42,0x107,42,0);pro.EngineProblem=true;
+            check(!Install.StageTarget(pro,false),"Missing display class key cannot offer a recovery write");
+            pro.DriverKey=@"{4d36e968-e325-11ce-bfc1-08002be10318}\0001";
+            check(Install.StageTarget(pro,false),"Present display class key allows guarded Stage 0 recovery");
             form.DisplayDevice(pro);
             CheckSetupDialog(form.SetupWindow(),output+".setup-held.png","Return to Stage 0",check);
             pro.EngineProblem=false;pro.ObserveArm(42,null,null,null,0);pro.ReadStart(StartRecord("9924",8));
@@ -514,7 +530,15 @@ internal static class Checks {
             }
             CheckSetupDialog(form.RenderEditor(advanced),output+".game-options.png","Inherit all",check);
             form.CheckNavigation(check);Capture(form,bmp,output+".8.png");
-            form.SelectPage(9);CheckSetupDialog(form.ClockEditor(pro),output+".clocks.png","Use next launch",check);form.CheckCpu(check);Capture(form,bmp,output+".9.png");form.CheckHud(check,output);
+            form.SelectPage(9);CheckSetupDialog(form.ClockEditor(pro),output+".clocks.png","Use next launch",check);form.CheckCpu(check);Capture(form,bmp,output+".9.png");
+            CheckSetupDialog(form.CoreFixture(),output+".cores.png","Freeze",check);
+            CheckSetupDialog(form.CaptureOptions(),output+".capture.png","Cancel",check);
+            CheckSetupDialog(form.CpuChanges(),output+".restore.png","Close",check);
+            CheckSetupDialog(form.CpuEvidence(true),output+".workers.png","Refresh",check);
+            CheckSetupDialog(form.CpuEvidence(false),output+".providers.png","Refresh",check);
+            CheckSetupDialog(form.PlaybackFixture(),output+".analysis.png","Longest interval",check);
+            for(int tab=1;tab<4;tab++){form.SnapshotCpu(tab);Capture(form,bmp,output+".cpu"+tab+".png");}
+            form.SnapshotCpu(0);form.CheckHud(check,output);
             check(Dashboard.BriefResult(0,"OpenGL 1.1 GDI Generic").Contains("CPU OpenGL") && Dashboard.BriefResult(1,"vkEnumeratePhysicalDevices -3").Contains("discovery"),"Explain display-only OpenGL and Vulkan errors");
             form.ExportReport(output+".zip","fixture");
             using(var file=File.OpenRead(output+".zip"))using(var zip=new System.IO.Compression.ZipArchive(file))check(zip.Entries.Count==4,"Diagnostics ZIP");

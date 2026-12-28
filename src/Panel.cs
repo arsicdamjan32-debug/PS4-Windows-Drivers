@@ -38,8 +38,11 @@ partial class Dashboard:Form {
         var bt=new Button{Text=s,Bounds=new Rectangle(x,y,w,34),BackColor=main?hot:control,ForeColor=white,FlatStyle=FlatStyle.Flat,Cursor=Cursors.Hand,Font=new Font("Segoe UI",9,FontStyle.Bold)};
         bt.FlatAppearance.BorderSize=0;
         bt.Paint+=delegate(object sender,PaintEventArgs e){
-            if(bt.Enabled)return;
-            e.Graphics.Clear(bt.BackColor);
+            if(bt.Enabled){
+                if(bt.Focused && bt.Width>5 && bt.Height>5)e.Graphics.DrawRectangle(Pens.White,2,2,bt.Width-5,bt.Height-5);
+                return;
+            }
+            e.Graphics.Clear(control);
             TextRenderer.DrawText(e.Graphics,bt.Text,bt.Font,bt.ClientRectangle,muted,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
         };bt.Click+=delegate{try{act();}catch(Exception ex){Error(ex);}}; p.Controls.Add(bt);return bt;
     }
@@ -48,7 +51,7 @@ partial class Dashboard:Form {
         m.SetBounds(x,y,width,30);m.DropDownStyle=ComboBoxStyle.DropDownList;m.FlatStyle=FlatStyle.Flat;m.BackColor=control;m.ForeColor=white;m.Font=new Font("Segoe UI",10);m.DrawMode=DrawMode.OwnerDrawFixed;m.ItemHeight=21;
         m.DrawItem+=delegate(object sender,DrawItemEventArgs e){
             if(e.Bounds.Width<=0)return;
-            bool focus=(e.State&DrawItemState.Selected)!=0;
+            bool focus=m.Enabled && (e.State&DrawItemState.Selected)!=0;
             var fill=focus?hot:control;
             using(var brush=new SolidBrush(fill))e.Graphics.FillRectangle(brush,e.Bounds);
             string label=e.Index<0?"Select a game executable…":m.Items[e.Index].ToString();
@@ -63,18 +66,20 @@ partial class Dashboard:Form {
         // Restore a prior plan before any profile parsing or UI setup that can
         // fail on a stripped image. Self-tests never touch real power policy.
         if(!preview && File.Exists(PowerFile))try{powerStatus=GamePower.Recover(plans,PowerFile);}
-        catch(Exception e){powerStatus="Check Power Options. Temporary plan recovery failed. "+e.Message;}
+        catch(Exception e){powerStatus="Restore incomplete. Check Power Options and retry CPU > Clocks > Restore Windows plan. "+e.Message;}
         string recoveredFile="";
         entries=preview?new List<Game>():Game.LoadForStartup(db,out recoveredFile);
+        // Loading a saved selection raises the same events as editing it. Keep
+        // startup read-only, including when a previous launch was interrupted.
+        profilesPaused=!preview && (File.Exists(pending) || File.Exists(PowerFile));
         BuildShell();
+        loadingProfiles=false;
         foreach(var g in entries)games.Items.Add(g);
         if(entries.Count>0) games.SelectedIndex=0;else LoadGame();
         if(preview)DisplayDevice(new Device());else {
-            bool recover=File.Exists(pending);
-            if(recover)ResetProfiles();
             RefreshDevice();timer.Tick+=delegate{Tick();};timer.Start();StartTray();
-            if(recover)notice.Text="Previous launch interrupted. Restored driver defaults. Profile backup retained.";
-            if(powerStatus.Length>0)notice.Text=powerStatus;
+            if(profilesPaused)notice.Text=PausedNotice;
+            if(powerStatus.Length>0 && (!profilesPaused || File.Exists(PowerFile)))notice.Text=powerStatus;
             if(recoveredFile!="")notice.Text="Could not read previous profiles. Saved the original as "+Path.GetFileName(recoveredFile)+" in %LOCALAPPDATA%"+(char)92+"Liverpool.";
         }
     }
@@ -85,7 +90,7 @@ partial class Dashboard:Form {
     internal void DisplayDevice(Device detected){
         if(dev==null || dev.Instance!=detected.Instance || dev.Version!=detected.Version || dev.Service!=detected.Service || dev.Stage!=detected.Stage || dev.StartUtc!=detected.StartUtc)
             {lastDraw="";ClearTests();ClearSamples();}
-        if(nextPowerMode!=0 && (dev==null || dev.Instance!=detected.Instance || !CanEditCpu(detected) || detected.Id!=nextPowerId))ResetClockChoice();
+        if(nextPlan!=null && (dev==null || dev.Instance!=detected.Instance || !CanEditCpu(detected) || detected.Id!=nextPowerId))ResetClockChoice();
         dev=detected;UpdateDesktopRoute(true);purge.Enabled=false;headline.Text=dev.Name;status.Text=dev.Summary();
         test.Visible=arm.Visible=reset.Visible=dev.Wddm;
         run.Visible=clean.Visible=!dev.Excluded;
@@ -103,7 +108,7 @@ partial class Dashboard:Form {
         if(!preview && dev.Bound && dev.Edk && !dev.Excluded)monitor=Gpu.OpenMonitor(0);
         if(!pro && !dev.Wddm)notice.Text="Connect a supported console to enable driver actions.";
         UpdateHome();
-        arm.Enabled=!installing && dev.CanRequest8;reset.Enabled=!installing && dev.CanRender;test.Enabled=!installing && !drawing && dev.CanRender;
+        arm.Enabled=!installing && Install.StageTarget(dev,true);reset.Enabled=!installing && Install.StageTarget(dev,false) && !dev.ResetPending;test.Enabled=!installing && !drawing && dev.CanRender;
         LaunchState();
         if(pro)notice.Text=dev.CopyReport!=""?"Last SDMA record    /    "+dev.CopyReport:"Startup counters cover initial desktop activity. Select Refresh to read the latest record.";
         else if(dev.Wddm)notice.Text=dev.EngineReport!="" && (dev.EngineProblem || dev.Queued || dev.FullStart)?dev.EngineReport:dev.LastStart==""?"No startup record available. Use Draw test to verify 3D rendering.":dev.LastStart+"    /    Save report for details";
@@ -153,7 +158,7 @@ partial class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.9.2-pro.1 PS4 Pro only    ":"Liverpool v0.9.2-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.9.3-pro.1 PS4 Pro only    ":"Liverpool v0.9.3-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             if(lastInstall!="")report.AppendLine(lastInstall);
@@ -183,6 +188,9 @@ partial class Dashboard:Form {
             if(dev.Wddm)report.AppendLine("GPU 3D   "+values[0].Text+"    APU   "+values[1].Text);
             report.AppendLine("CPU   "+values[2].Text);
             clocks.Read();report.AppendLine(CpuReport());report.AppendLine(PowerReport());
+            if(log!=null)report.AppendLine("CSV recording    /    Dropped rows    "+log.Dropped);
+            else if(closingLog!=null)report.AppendLine("CSV finishing    /    Dropped rows    "+closingLog.Dropped);
+            else if(lastCsv!="")report.AppendLine(lastCsv);
             report.AppendLine(CoolingStatus());
             if(active!=null)report.AppendLine(GameGpuSummary());
             report.AppendLine(HealthText());
@@ -211,7 +219,9 @@ partial class Dashboard:Form {
             if(total!=0 && delta>0)cpu=(int)Math.Max(0,Math.Min(100,100.0*(delta-i+idle)/delta));
             total=k+u;idle=i;
         }
-        if(page==9 || powerSession!=null)clocks.Read();
+        bool cpuStrip=HudActive && hud.ShowCpu;
+        if(page==9 || cpuStrip || CpuWatching)clocks.Read();
+        if((page==9 && cpuTab==0) || cpuStrip)ReadGameCpu();
         DesktopSample();
         SampleMetrics(load,temp,cpu);
     }
@@ -219,7 +229,8 @@ partial class Dashboard:Form {
         loading=true;
         for(int i=0;i<6;i++){inputs[i].Enabled=Selected!=null;inputs[i].SelectedIndex=Selected==null?0:Selected.Options[i];}
         LoadDetails();loading=false;LaunchState();
-        notice.Text=Selected==null?"Add a game executable to create a profile. The charts show the last 60 seconds.":"Use Launch game for these settings. The overlay shows FPS and frame times on supported D3D11 games.";
+        if(page==9)UpdateCpu();
+        notice.Text=profilesPaused?PausedNotice:Selected==null?"Add a game executable to create a profile. The charts show the last 60 seconds.":"Use Launch game for these settings. The overlay shows FPS and frame times on supported D3D11 games.";
     }
     void Save(){
         if(Selected==null)return;

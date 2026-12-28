@@ -61,6 +61,8 @@ partial class Dashboard {
         for(int i=0;i<PresetNames.Length;i++){int j=i;select.DropDownItems.Add(PresetNames[i],null,delegate{global.SelectedIndex=j;});}
         menu.Items.Add("Toggle HUD",null,delegate{ToggleHud();});
         menu.Items.Add("HUD settings",null,delegate{EditHud();});
+        menu.Items.Add("CPU test",null,delegate{ShowPanel();if(IsWindowEnabled(Handle)){SelectPage(9);ChooseCpuTab(2);}});
+        menu.Items.Add("Restore CPU session",null,delegate{ShowPanel();if(IsWindowEnabled(Handle))OpenCpuRestore();});
         menu.Items.Add("Reset launch settings",null,delegate{ShowPanel();if(IsWindowEnabled(Handle))SafeReset();});
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit",null,delegate{Close();});
@@ -82,18 +84,20 @@ partial class Dashboard {
         if(setup)try{SelectPage(0);ShowSetup();}catch(Exception e){Error(e);}
     }
     protected override void WndProc(ref Message m){
-        if(m.Msg==0x312){try{if(m.WParam.ToInt32()==1)ToggleHud();else if(m.WParam.ToInt32()==2)ToggleLogging();else if(m.WParam.ToInt32()==3)EditHud();}catch(Exception e){Error(e);}return;}
+        if(m.Msg==0x312){try{if(m.WParam.ToInt32()==1)ToggleHud();else if(m.WParam.ToInt32()==2)ToggleLogging();else if(m.WParam.ToInt32()==3)EditHud();else if(m.WParam.ToInt32()==4)MarkCpuCapture();}catch(Exception e){Error(e);}return;}
         base.WndProc(ref m);
     }
     void StopTools(){
         if(!toolsStarted)return;toolsStarted=false;
+        FinishCpuCapture("Panel closed");
         if(IsHandleCreated){UnregisterHotKey(Handle,1);UnregisterHotKey(Handle,2);UnregisterHotKey(Handle,3);}
         if(tray!=null){tray.Visible=false;tray.ContextMenuStrip.Dispose();tray.Dispose();}
         if(applicationIcon!=null)applicationIcon.Dispose();
         if(hud!=null && !hud.IsDisposed){hud.SaveOptions();hud.Dispose();}if(cover.Image!=null)cover.Image.Dispose();
         PowerCleanup(false);
-        StopTrace();try{StopLog();}catch(IOException){}
+        StopTrace();StopLog();
         try{FinishGame();}catch(IOException){}
+        CheckLogging(1500); // Bound shutdown even with a stalled disk.
     }
     string HealthText(){
         if(dev==null)return "";

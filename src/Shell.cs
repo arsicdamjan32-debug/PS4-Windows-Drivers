@@ -82,7 +82,7 @@ partial class Dashboard {
         global.SelectedIndex=LoadDefaults();SelectPage(0);
     }
     void UpdateHome(){
-        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.9.2    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
+        headlineTag.Text=(Device.ProOnly?"PRO ONLY":"PS4 GRAPHICS")+"    /    0.9.3    /    "+(dev.Found?(dev.Liverpool?"LIVERPOOL":"GLADIUS"):"OFFLINE");
         adapterName.Text=(dev.Found?"AMD Radeon   /   "+(dev.Liverpool?"Liverpool":"Gladius")+"   /   ":"")+dev.Name+(dev.Version==""?"":"     /     "+dev.Service+" "+dev.Version);
         if(page==8)UpdateAdvisors();
         if(page==9)UpdateCpu();

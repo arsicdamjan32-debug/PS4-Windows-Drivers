@@ -25,7 +25,7 @@ partial class Dashboard {
         readonly Dashboard owner;
         readonly Panel settings;
         readonly Button corner,record,budget;
-        readonly CheckBox[] options=new CheckBox[7];
+        readonly CheckBox[] options=new CheckBox[8];
         readonly Font small=new Font("Segoe UI",12,FontStyle.Regular,GraphicsUnit.Pixel),
             bold=new Font("Segoe UI",12,FontStyle.Bold,GraphicsUnit.Pixel),
             number=new Font("Segoe UI",31,FontStyle.Bold,GraphicsUnit.Pixel),
@@ -36,12 +36,12 @@ partial class Dashboard {
         int position,target;
         static string ConfigPath {get{return Path.Combine(Path.GetDirectoryName(db),"overlay.bin");}}
         static bool Decode(byte[] bytes){
-            return bytes!=null && bytes.Length==4 && bytes[0]==1 && bytes[1]<4 && bytes[2]<budgets.Length && bytes[3]<128;
+            return bytes!=null && bytes.Length==4 && bytes[1]<4 && bytes[2]<budgets.Length && ((bytes[0]==1 && bytes[3]<128) || bytes[0]==2);
         }
         byte[] Encode(){
             byte flags=0;
             for(int i=0;i<options.Length;i++)if(options[i].Checked)flags|=(byte)(1<<i);
-            return new[]{(byte)1,(byte)position,(byte)target,flags};
+            return new[]{(byte)2,(byte)position,(byte)target,flags};
         }
         void LoadOptions(){
             if(owner.preview)return;
@@ -71,6 +71,7 @@ partial class Dashboard {
         const int mainWidth=312,settingsWidth=198;
         internal bool Editing {get;private set;}
         bool Compact {get{return options[0].Checked;}}
+        internal bool ShowCpu {get{return !Compact && options[7].Checked;}}
         protected override bool ShowWithoutActivation {get{return true;}}
         protected override CreateParams CreateParams {
             get {
@@ -86,18 +87,18 @@ partial class Dashboard {
             StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
             BackColor=Color.FromArgb(19,19,22);ForeColor=white;DoubleBuffered=true;Opacity=.93;
             Text="Liverpool metrics";
-            settings=owner.Card(this,mainWidth,0,settingsWidth,376);
+            settings=owner.Card(this,mainWidth,0,settingsWidth,404);
             var heading=owner.Caption(settings,"HUD SETTINGS",12,5,170,26,9,white,true);heading.Font=bold;
-            string[] names={"Compact FPS bar","1% and 0.1% lows","Frame time graph","GPU and CPU load","APU and RAM","Clocks and VRAM","Frame pacing"};
+            string[] names={"Compact FPS bar","1% and 0.1% lows","Frame time graph","GPU and CPU load","APU and RAM","Clocks and VRAM","Frame pacing","Game CPU and peak core"};
             for(int i=0;i<options.Length;i++){
                 var option=new CheckBox{Text=names[i],Checked=i>0 && i!=5,Bounds=new Rectangle(14,32+i*28,178,26),Font=small,TabStop=false};
                 options[i]=option;settings.Controls.Add(option);
                 option.CheckedChanged+=delegate{Arrange();};
             }
-            budget=owner.ActionButton(settings,"",12,231,174,delegate{target=(target+1)%budgets.Length;Arrange();});
-            corner=owner.ActionButton(settings,"",12,266,174,delegate{position=(position+1)%4;Arrange();});
-            record=owner.ActionButton(settings,"",12,301,174,owner.ToggleLogging);
-            var done=owner.ActionButton(settings,"Done   Ctrl+Shift+M",12,336,174,owner.EditHud,true);
+            budget=owner.ActionButton(settings,"",12,259,174,delegate{target=(target+1)%budgets.Length;Arrange();});
+            corner=owner.ActionButton(settings,"",12,294,174,delegate{position=(position+1)%4;Arrange();});
+            record=owner.ActionButton(settings,"",12,329,174,owner.ToggleLogging);
+            var done=owner.ActionButton(settings,"Done   Ctrl+Shift+M",12,364,174,owner.EditHud,true);
             foreach(var button in new[]{budget,corner,record,done}){button.Height=30;button.Font=bold;button.TabStop=false;}
             LoadOptions();building=false;Configure(false);
         }
@@ -112,7 +113,10 @@ partial class Dashboard {
             Arrange();
         }
         internal void RefreshValues(){
-            if(Editing)record.Text=owner.log==null?"Record CSV":"Stop recording";
+            if(Editing){
+                record.Enabled=owner.closingLog==null;
+                record.Text=owner.closingLog!=null?"Finishing CSV...":owner.log==null?"Record CSV":"Stop recording";
+            }
             Invalidate();
         }
         int FullHeight(){
@@ -123,6 +127,7 @@ partial class Dashboard {
             if(options[4].Checked)height+=24;
             if(options[5].Checked)height+=48;
             if(options[6].Checked)height+=48;
+            if(ShowCpu)height+=24;
             return height;
         }
         void Arrange(){
@@ -175,6 +180,11 @@ partial class Dashboard {
             base.OnPaint(e);var g=e.Graphics;var f=owner.frames;
             using(var stripe=new SolidBrush(hot))g.FillRectangle(stripe,0,0,3,Height);
             string hint=owner.preview?"Simulated preview":owner.TraceHint();
+            if(owner.cpuRecording!=null){
+                string marker=owner.cpuKey?"Ctrl+Shift+K    /    "+owner.cpuRecording.Trial.Marks+" markers":"Markers unavailable";
+                hint="CPU test "+(owner.cpuSlot==0?"A":"B")+"    /    "+marker;
+            }
+            if(owner.log!=null && owner.log.Dropped>0)hint="CSV lag    /    "+owner.log.Dropped+" rows dropped";
             string state=owner.preview?"PREVIEW":owner.log!=null?"● REC":f.Count>0?owner.SourceName:"WAIT";
             Ink(g,"FPS",bold,red,14,2,78,21);
             Ink(g,"FRAME TIME",bold,muted,133,2,103,21);
@@ -194,6 +204,10 @@ partial class Dashboard {
                 }
                 g.DrawLine(grid,14,y,298,y);y+=7;
                 if(options[3].Checked){Row(g,y,owner.active==null?"GPU":"Game 3D",owner.active==null?owner.stats[0].Text:Percent(owner.gameGpu),"CPU",owner.stats[2].Text);y+=24;}
+                if(ShowCpu){
+                    double equivalent=owner.RecentGameCpu;
+                    Row(g,y,"Game CPU",equivalent<0?"-":CpuEquivalent(equivalent),"Busiest",Percent(owner.RecentBusiest));y+=24;
+                }
                 if(options[4].Checked){Row(g,y,"APU",owner.thermal.Text,"RAM",owner.stats[3].Text);y+=24;}
                 if(options[5].Checked){
                     Row(g,y,"GPU clk",owner.stats[6].Text,"Mem clk",owner.stats[7].Text);y+=24;
@@ -205,13 +219,14 @@ partial class Dashboard {
         }
         internal void CaptureTest(Action<bool,string> check,string output){
             if(!owner.preview)throw new InvalidOperationException();
-            check(Decode(Encode()) && !Decode(new byte[]{2,0,0,0}) && !Decode(new byte[]{1,4,0,0}) &&
+            check(Decode(new byte[]{1,0,0,127}) && Decode(new byte[]{2,0,0,255}) && ShowCpu && Encode()[0]==2,"The optional game CPU strip preserves v1 HUD settings");
+            check(Decode(Encode()) && !Decode(new byte[]{3,0,0,0}) && !Decode(new byte[]{1,4,0,0}) &&
                 !Decode(new byte[]{1,0,10,0}) && !Decode(new byte[]{1,0,0,128}) && !Decode(new byte[3]),"Bound overlay layout, options and frame pacing guide");
             Opacity=0;Configure(false);Show();
             check((CreateParams.ExStyle&0x08000020)==0x08000020 && ShowWithoutActivation,"HUD in play mode passes clicks and never activates");
             using(var bmp=new Bitmap(Width,Height)){DrawToBitmap(bmp,ClientRectangle);bmp.Save(output+".hud.png");}
             int full=Height;options[0].Checked=true;
-            check(Height<full && Width==mainWidth,"Compact HUD keeps live FPS and timing");
+            check(Height<full && Width==mainWidth && !ShowCpu,"Compact HUD keeps live FPS and timing");
             using(var bmp=new Bitmap(Width,Height)){DrawToBitmap(bmp,ClientRectangle);bmp.Save(output+".hud.compact.png");}
             options[0].Checked=false;Configure(true);
             check((CreateParams.ExStyle&0x20)==0 && settings.Visible && settings.Bottom<=Height && settings.Right<=Width,"HUD settings support live adjustments without activation");

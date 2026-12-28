@@ -28,7 +28,8 @@ sealed class Chart:Control {
         }
     }
 }
-// Rolling 2048 intervals. Lows are the reciprocal of the slowest tail's mean duration.
+// Rolling 2048 intervals. Lows use the slowest ceil(fraction * N)
+// durations and remain unavailable until at least 100 / 1000 samples.
 internal sealed class FrameWindow {
     readonly double[] times=new double[2048],work=new double[2048];int count,index;
     internal double Fps,Low,VeryLow,Ms,P95,P99;
@@ -45,7 +46,7 @@ internal sealed class FrameWindow {
         Ms=n>0?total/n:0;Fps=Ms>0?1000/Ms:0;
         if(!tails)return;
         Array.Copy(times,work,count);Array.Sort(work,0,count);
-        Low=Rate(count/100);VeryLow=Rate(count/1000);
+        Low=count>=100?Rate((count+99)/100):0;VeryLow=count>=1000?Rate((count+999)/1000):0;
         P95=count>=20?work[count-1-count/20]:0;
         P99=count>=100?work[count-1-count/100]:0;
     }
@@ -65,14 +66,15 @@ partial class Dashboard {
     uint traceError,frameSource,kernelError;
     bool kernelTried;
     bool HudActive {get{return hud!=null && !hud.IsDisposed && hud.Visible;}}
-    string SourceName {get{
-        switch(frameSource){
+    string SourceName {get{return TimingName(frameSource);}}
+    static string TimingName(uint source){
+        switch(source){
             case 1:return "DXGI";case 2:return "WDDM";
             case 3:return "WGL";case 4:return "WGL GDI";
             case 5:return "Vulkan";case 6:return "VK GDI";case 7:return "Mixed";
             default:return "";
         }
-    }}
+    }
     PresentChannel present;
     readonly Timer frameTimer=new Timer{Interval=250};
     bool DirectCapture {get{return present!=null && present.Enabled;}}
@@ -99,7 +101,7 @@ partial class Dashboard {
     readonly Chart[] graphs=new Chart[9];readonly Label[] stats=new Label[9];
     readonly CheckBox capture=new CheckBox();readonly FrameWindow frames=new FrameWindow();
     readonly long[] times=new long[2048];long previous;
-    IntPtr trace;StreamWriter log;Button logging;Label traceStatus;Snapshot live;
+    IntPtr trace;MetricWriter log,closingLog;Button logging;Label traceStatus;Snapshot live;
     int ram=-1,gameGpu=-1,gamePeak=-1,gameSamples;
     string GameGpuSummary(){
         return gameSamples==0?"No matching game GPU samples.":"Game 3D engine peak "+gamePeak+"% in "+gameSamples+" samples.";
@@ -137,9 +139,9 @@ partial class Dashboard {
         return playing && (visible || (!clean && (keep || recording)));
     }
     void SyncFrameCapture(){
-        // Opening the overlay opts into measuring only the tracked game. A
-        // Clean launch still requires an explicitly visible HUD for capture.
-        if(!WantsCapture(active!=null && !active.HasExited,plain,HudActive,capture.Checked,log!=null)){
+        // A scheduled CPU test subscribes only once the profiled game has
+        // focus. Clean launches still require an explicitly visible HUD.
+        if(!WantsCapture(active!=null && !active.HasExited,plain,HudActive,capture.Checked || CpuTracing,log!=null)){
             StopTrace();return;
         }
         if(Capturing){frameTimer.Enabled=DirectCapture && HudActive;return;}
@@ -174,20 +176,31 @@ partial class Dashboard {
         return "No presents. Launch the game EXE directly.";
     }
     void TraceLabel(){
+        if(skipCpuPaint)return;
         string hint=TraceHint();
         traceStatus.Text=hint.Length!=0?hint:SourceName+"   /   1% low   "+Rate(frames.Low," FPS")+"       0.1% low   "+Rate(frames.VeryLow," FPS");
     }
     bool ReadDirect(int load,int temp,int cpu,bool tails){
         uint source;bool gap;
+        ulong before=present.Lost;
         int n=present.Read(times,out source,out gap);
-        if(n==0){if(gap && frameSource>=3){previous=0;frames.Reset();}return false;}
+        if(n==0){
+            if(gap && (frameSource>=3 || frameSource==0)){
+                CpuFrames(0,frameSource,true,present.Lost-before);previous=0;frames.Reset();
+            }
+            return false;
+        }
         StopEtw();
         directLast=times[n-1];
         ApplyTiming(n,source,gap,load,temp,cpu,tails);
         return true;
     }
-    void ApplyTiming(int n,uint source,bool gap,int load,int temp,int cpu,bool tails){
+    void ApplyTiming(int n,uint source,bool gap,int load,int temp,int cpu,bool tails,ulong dropped=0){
+        CpuFrames(n,source,gap,dropped);
         if(gap || source!=frameSource){frames.Reset();previous=0;frameSource=source;}
+        // No HUD, CSV or rolling monitor requested. The trial owns its raw
+        // buffer and computes tails exactly once, after the timed window.
+        if(skipCpuPaint){previous=0;frames.Reset();return;}
         for(int i=0;i<n;i++){
             double ms=(times[i]-previous)*1000.0/Stopwatch.Frequency;
             if(previous!=0 && ms>0 && ms<3000){frames.Push(ms);if(log!=null)WriteSample(times[i],ms,load,temp,cpu);}
@@ -203,7 +216,7 @@ partial class Dashboard {
         if(DirectCapture && directLast>0 && now-directLast<3*Stopwatch.Frequency){
             ApplyTiming(0,frameSource,false,load,temp,cpu,true);TraceLabel();return;
         }
-        if(frameSource>=3){frames.Reset();previous=directLast=0;frameSource=0;}
+        if(frameSource>=3){CpuFrames(0,frameSource,true);frames.Reset();previous=directLast=0;frameSource=0;}
         if(trace==IntPtr.Zero && traceError==0 && active!=null && !active.HasExited &&
             (!DirectCapture || now-traceStarted>=Stopwatch.Frequency)){
             traceStarted=now;trace=TraceFrames(active.Id,out traceError);
@@ -217,16 +230,33 @@ partial class Dashboard {
         if(!kernelTried && source==0 && now-traceStarted>=3*Stopwatch.Frequency){
             kernelTried=true;kernelError=TryKernelPresents(trace);
         }
-        ApplyTiming(n,source,dropped>0,load,temp,cpu,true);
+        ApplyTiming(n,source,dropped>0,load,temp,cpu,true,dropped);
         TraceLabel();
+    }
+    bool skipCpuPaint;
+    internal static bool CpuOnlyTick(bool hidden,bool watching,bool hud,bool csv,bool monitor){
+        return hidden && watching && !hud && !csv && !monitor;
     }
     void Tick(){
         try{
+            CheckLogging(0);
             if(active!=null && active.HasExited)FinishGame();
-            if((!Visible || WindowState==FormWindowState.Minimized) && log==null && !Capturing && !HudActive)return;
+            CheckPowerSource();
+            bool hidden=!Visible || WindowState==FormWindowState.Minimized;
+            if(hidden && log==null && !Capturing && !HudActive && !CpuWatching)return;
+            if(CpuOnlyTick(hidden,CpuWatching,HudActive,log!=null,capture.Checked)){
+                skipCpuPaint=true;
+                try{
+                    if(CpuTracing && Capturing)ReadTiming(-1,-1,-1);
+                    TickCpuCapture();
+                }finally{skipCpuPaint=false;}
+                return;
+            }
             CheckStartup();
             Poll();
-        }catch(Exception e){StopLog();notice.Text=e.Message;}
+            TickCpuCapture();
+            if(page==9 && !hidden)RefreshCpuWorkspace();
+        }catch(Exception e){FinishCpuCapture("Sampling failed");StopLog();notice.Text=e.Message;}
     }
     static string Rate(double n,string unit){return n>0?n.ToString("0.0")+unit:"—";}
     static string Percent(int n){return n<0?"—":n+" %";}
@@ -257,7 +287,10 @@ partial class Dashboard {
         UpdateGraph(8,vram,(vram<0?"\u2014":vram.ToString())+((live.Caps&32)!=0?" / "+(live.Vram>>20):"")+" MiB");
         apiLabel.Text=(active==null?"":"Game 3D   "+Percent(gameGpu)+"    /    ")+LiveText();if(page==5)health.Text=HealthText();
         if(HudActive)PaintHud();
-        if(log!=null){WriteSample(Stopwatch.GetTimestamp(),0,load,temp,cpu);log.Flush();}
+        if(log!=null){
+            WriteSample(Stopwatch.GetTimestamp(),0,load,temp,cpu);log.Flush();
+            if(log.Dropped!=0)notice.Text="CSV storage is slow. Dropped "+log.Dropped+" rows. Stop logging to finish the file.";
+        }
         RememberSample(load,temp,cpu);
     }
     string LiveText(){
@@ -273,14 +306,34 @@ partial class Dashboard {
         log.WriteLine(String.Format(inv,"{0},{1},,{2},{3},{4},{5},{6},{7},{8},{9},{10},",time,Stopwatch.Frequency,gpu,temp,cpu,ram,
             live.Caps==0?"":live.Presents.ToString(inv),gpuClock,memClock,vram,gameGpu)+DriverCsv());
     }
-    void StopLog(){if(log==null)return;var output=log;log=null;logging.Text="Record CSV   Ctrl+Shift+L";
-        if(!HudActive && !capture.Checked)StopTrace();
-        if(HudActive)PaintHud();output.Dispose();}
+    string lastCsv="";
+    void StopLog(){
+        if(log==null)return;
+        closingLog=log;log=null;closingLog.Dispose();
+        logging.Text="Finishing CSV...";logging.Enabled=false;
+        if(!HudActive && !capture.Checked && !CpuTracing)StopTrace();
+        if(HudActive)PaintHud();
+    }
+    void CheckLogging(int wait){
+        if(log!=null && log.Failure!=null)StopLog();
+        if(closingLog==null || !closingLog.Wait(wait))return;
+        lastCsv=(closingLog.Failure==null?"CSV saved":"CSV incomplete. Check file permissions and free space")+"    /    Dropped rows    "+closingLog.Dropped;
+        if(closingLog.Failure!=null)lastCsv+="    /    "+closingLog.Failure.GetType().Name;
+        notice.Text=lastCsv;closingLog=null;
+        logging.Enabled=true;logging.Text="Record CSV   Ctrl+Shift+L";
+        if(HudActive)PaintHud();
+    }
     void ToggleLogging(){
-        if(log!=null){StopLog();notice.Text="CSV recording stopped.";return;}
-        var dir=Path.Combine(Path.GetDirectoryName(db),"Metrics");Directory.CreateDirectory(dir);
+        if(log!=null){StopLog();notice.Text="Finishing CSV...";CheckLogging(0);return;}
+        CheckLogging(0);
+        if(closingLog!=null){notice.Text="Waiting for the previous CSV to finish. Check the drive.";return;}
+        var dir=Path.Combine(Path.GetDirectoryName(db),"Metrics");
         string path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")+".csv");
-        log=new StreamWriter(path,false,Encoding.ASCII,16384);log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source"+DriverColumns);
+        log=new MetricWriter(delegate{
+            Directory.CreateDirectory(dir);
+            return new StreamWriter(new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read),Encoding.ASCII,16384);
+        });
+        log.WriteLine("qpc,qpc_hz,frame_ms,gpu_pct,apu_deci_c,cpu_pct,ram_pct,adapter_presents,gpu_mhz,memory_mhz,dedicated_mib,game_gpu_pct,present_source"+DriverColumns);
         SyncFrameCapture();if(HudActive)PaintHud();
         notice.Text="Recording   /   "+path;logging.Text="Stop CSV   Ctrl+Shift+L";
     }

@@ -7,14 +7,22 @@ partial class Dashboard {
     readonly CpuClocks clocks=new CpuClocks();
     readonly IPowerPlans plans=new WindowsPlans();
     GamePower powerSession;
-    int nextPowerMode;
+    PowerChoice nextPlan;
     string nextPowerId="",powerStatus="";
     Button clocksButton;
     static string PowerFile {get{return Path.Combine(Path.GetDirectoryName(db),"cpu-power.pending");}}
     string PowerReport(){
         return clocks.Summary+Environment.NewLine+"Power policy    "+(powerStatus==""?"Windows plan":powerStatus);
     }
-    void ResetClockChoice(){nextPowerMode=0;nextPowerId="";if(clocksButton!=null)clocksButton.Text="Clocks";}
+    void ResetClockChoice(){nextPlan=null;nextPowerId="";if(clocksButton!=null)clocksButton.Text="Clocks";}
+    // Check the live lease even when the UI is minimized. Once another plan
+    // wins or the source becomes unknown, release once and never reactivate it.
+    void CheckPowerSource(){
+        if(preview || powerSession==null)return;
+        try{if(powerSession.TrialActive())return;}
+        catch(Exception ex){lastGame+="    Cannot confirm AC power or active plan. "+ex.Message;}
+        PowerCleanup(false);notice.Text=powerStatus;
+    }
     void PowerCleanup(bool startup){
         if(preview || (powerSession==null && !startup))return;
         try{
@@ -22,19 +30,18 @@ partial class Dashboard {
             powerSession=null;
             if(result.Length>0){powerStatus=result;if(startup)notice.Text=result;else lastGame+="    "+result;}
         }catch(Exception e){
-            powerStatus="Check Power Options. Temporary plan recovery failed. "+e.Message;
+            if(powerSession!=null){powerSession.LeaveForRecovery();powerSession=null;}
+            powerStatus="Restore incomplete. Check Power Options and retry CPU > Clocks > Restore Windows plan. "+e.Message;
             notice.Text=powerStatus;lastGame+="    "+powerStatus;
         }
     }
-    void ApplyGamePower(Device current,int mode){
-        if(mode==0)return;
-        if(preview || !CanEditCpu(current) || nextPowerId!=current.Id || mode!=nextPowerMode || powerSession!=null ||
+    void ApplyGamePower(Device current,PowerChoice choice){
+        if(choice==null)return;
+        if(preview || !CanEditCpu(current) || nextPowerId!=current.Id || choice!=nextPlan || powerSession!=null ||
             !CanEditCpu(dev) || dev.Id!=current.Id || dev.Instance!=current.Instance)
             throw new InvalidOperationException("The CPU target or console changed. Review CPU > Clocks.");
-        clocks.Read();
-        if(!clocks.Valid)throw new InvalidOperationException("Processor power data is no longer available. Select Windows plan.");
-        powerSession=GamePower.Begin(plans,PowerFile,current.Id,mode,clocks.Headroom,clocks.Count);
-        powerStatus=GamePower.Options[mode]+"    /    Temporary Windows plan active. AC limits verified.";
+        powerSession=GamePower.Begin(plans,PowerFile,choice);
+        powerStatus="Temporary system plan active. AC selection verified. "+choice.Settings;
         lastGame+="    "+powerStatus;ResetClockChoice();
     }
     void OpenClocks(){
@@ -43,12 +50,12 @@ partial class Dashboard {
         using(var dialog=ClockEditor(source)){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             if(!CanEditCpu(dev) || source.Id!=dev.Id || source.Instance!=dev.Instance)throw new InvalidOperationException("Console changed. Open Clocks again.");
-            int selection=(int)dialog.Tag;
+            var selection=dialog.Tag as PowerChoice;
             ResetClockChoice();
-            if(selection!=0){
-                nextPowerMode=selection;nextPowerId=dev.Id;clocksButton.Text="Clocks  •";cpuRestore.Enabled=true;
-                notice.Text="Next profiled game only    /    "+GamePower.Options[selection]+"    /    Launch to confirm.";
-            }else notice.Text="CPU plan override cleared. Windows will manage CPU limits.";
+            if(selection!=null){
+                nextPlan=selection;nextPowerId=dev.Id;clocksButton.Text="Clocks  *";
+                notice.Text="Next profiled game only    /    "+selection+"    /    Launch to confirm.";
+            }else notice.Text="Next launch will keep your Windows plan.";
             UpdateCpu();
         }
     }
@@ -66,57 +73,66 @@ partial class Dashboard {
             values[i]=Caption(row,"",11,24,175,33,12,white,true);
             Card(row,0,60,196,3).BackColor=i<4?hot:Color.FromArgb(147,28,52);
         }
-        Caption(dialog,"Next profiled launch",21,232,351,31,12,white,true);
-        var description=Caption(dialog,"",22,261,813,45,9,muted);
-        var note=Caption(dialog,"",23,362,805,74,10,white);
-        var consent=new CheckBox{Text="Experimental / Unverified Hardware   •   Allow a temporary system-wide AC plan for one game",
-            Font=new Font("Segoe UI",10,FontStyle.Bold),ForeColor=white,BackColor=raised,Bounds=new Rectangle(22,442,808,41),Padding=new Padding(9,0,0,0)};
+        Caption(dialog,"Power    /    Next profiled launch",21,232,520,32,12,white,true);
+        var description=Caption(dialog,"",22,264,810,53,9,muted);
+        var choices=new ComboBox{AccessibleName="Existing Windows power plan"};
+        choices.Items.Add("Keep the current Windows plan");AddSelector(dialog,choices,22,325,807);
+        var note=Caption(dialog,"",23,358,805,76,9,white);
+        var consent=new CheckBox{Text="Allow a system-wide plan switch on AC until this game closes",Font=new Font("Segoe UI",10,FontStyle.Bold),
+            ForeColor=white,BackColor=raised,Bounds=new Rectangle(22,442,808,41),Padding=new Padding(9,0,0,0)};
         dialog.Controls.Add(consent);
-        var buttons=new Button[GamePower.Options.Length];
-        int selected=nextPowerId==id?nextPowerMode:0;
-        consent.Checked=selected!=0;
-        bool readable=false,frequency=false;
-        string why="";
-        if(preview){readable=frequency=true;why="Sample only. No changes are made in this preview.";}
+        bool pending=!preview && (powerSession!=null || File.Exists(PowerFile));
+        bool allowed=false;int select=0;
+        if(preview)description.Text="Simulated preview. Windows controls CPU frequency. No power settings are changed here.";
         else try{
-            var scheme=plans.Active();uint min=plans.Read(scheme,GamePower.Min),max=plans.Read(scheme,GamePower.Max);
-            readable=min<=max && max<=100;
-            why="Current AC policy    "+min+"% minimum    /    "+max+"% maximum";
-            try{uint limit=plans.Read(scheme,GamePower.Frequency);frequency=true;why+="    /    "+(limit==0?"No MHz cap":limit+" MHz cap");}
-            catch(System.ComponentModel.Win32Exception){why+="    /    Frequency setting unavailable";}
-        }catch(Exception ex){why="Windows power settings unavailable. "+ex.Message;}
-        var save=ActionButton(dialog,"Use next launch",631,506,199,delegate{dialog.Tag=selected;dialog.DialogResult=DialogResult.OK;},true);
+            Guid current=plans.Active();bool ac=plans.OnAc(),permitted=plans.CanSwitch();
+            string activeName=plans.Name(current);
+            description.Text="Active    "+activeName+"    /    "+current+"\n"+(ac?"On AC":"AC unconfirmed")+"    /    "+(permitted?"Plan switching allowed by policy":"Switching blocked by policy")+
+                "    /    AC minimum "+plans.Read(current,GamePower.Min)+"%    /    maximum "+plans.Read(current,GamePower.Max)+"%";
+            foreach(Guid target in WindowsPlans.Available()){
+                if(target==current)continue;
+                try{
+                    var item=new PowerChoice(plans,current,target);
+                    int index=choices.Items.Add(item);
+                    if(nextPlan!=null && id==nextPowerId && nextPlan.Original==current && nextPlan.Selected==target)select=index;
+                }catch(System.ComponentModel.Win32Exception){}catch(InvalidDataException){}
+            }
+            allowed=ac && permitted && choices.Items.Count>1;
+        }catch(Exception error){description.Text="Windows power choices unavailable. "+error.Message;}
+        if(pending)description.Text="A plan is active or needs recovery. Restore the previous plan before choosing another.\n"+powerStatus;
+        if(profilesPaused && !pending)description.Text=PausedNotice;
+        choices.Enabled=!preview && allowed && !profilesPaused && !pending && active==null && !installing && !probing;
+        choices.SelectedIndex=choices.Enabled?select:0;
+        consent.Checked=choices.SelectedIndex!=0;
+        var save=ActionButton(dialog,"Use next launch",631,506,199,delegate{
+            var selection=choices.SelectedItem as PowerChoice;
+            if(selection!=null){
+                if(!choices.Enabled || !consent.Checked || active!=null || profilesPaused || pending || installing || probing)return;
+                selection.Validate(plans,false);
+            }
+            dialog.Tag=selection;dialog.DialogResult=DialogResult.OK;
+        },true);
         dialog.CancelButton=ActionButton(dialog,"Cancel",485,506,134,delegate{dialog.Close();});
         var restore=ActionButton(dialog,"Restore Windows plan",22,506,230,delegate{ResetClockChoice();PowerCleanup(true);dialog.Close();});
-        var saved=ActionButton(dialog,"Saved targets",261,506,202,ViewFirmware);
-        saved.Enabled=firmwareProfile!=null;
-        bool pendingRecovery=!preview && (powerSession!=null || File.Exists(PowerFile));
-        restore.Enabled=pendingRecovery;
-        consent.Enabled=!pendingRecovery && readable && active==null && !installing && !probing;
-        description.Text=pendingRecovery?"A temporary plan is still active or needs recovery. Restore it before selecting another CPU limit.":why;
+        restore.Enabled=pending;
+        var saved=ActionButton(dialog,"Cooling targets",261,506,202,ViewFirmware);saved.Enabled=firmwareProfile!=null;
         Action refresh=delegate{
             if(!preview)clocks.Read();
             int count=preview?8:clocks.Count;
             uint ceiling=preview?(id=="9924"?2100u:1600u):clocks.Headroom;
             status.Text=preview?"Simulated 8-core sample    /    "+ceiling+" MHz ceiling":clocks.Summary;
-            for(int i=0;i<values.Length;i++)values[i].Text=preview?(ceiling+" MHz    "+(7+i*9)+"%"):clocks.Core(i);
-            bool allow=consent.Checked && consent.Enabled;
-            if(!allow)selected=0;
-            for(int i=0;i<buttons.Length;i++){
-                bool can=i==0 || (allow && GamePower.Eligible(id,i,ceiling,count) && (i!=GamePower.Pro || frequency));
-                MarkCpu(buttons[i],can,i==selected);
+            for(int i=0;i<values.Length;i++){
+                values[i].Parent.Visible=i<count;
+                values[i].Text=preview?(ceiling+" MHz    "+(7+i*9)+"%"):clocks.Core(i);
             }
-            save.Enabled=buttons[selected].Enabled;
-            note.Text=selected==0?"Windows controls clocks by default. Reported MHz are OS estimates. The Pro option requires a 2,100 MHz or higher reported ceiling on every visible CPU and an available frequency setting.":
-                selected==GamePower.Pro?"Requests 100% maximum state with a 2,100 MHz ceiling on PS4 Pro. Firmware and thermal limits still apply. This cannot raise a lower hardware limit. Liverpool restores the earlier plan on exit or next startup.":
-                "Sets the maximum processor state to "+GamePower.Percent(selected)+"% on AC for all apps while this game runs. The current MHz cap stays in place. The original plan is restored on exit or next Liverpool startup.";
+            var selection=choices.SelectedItem as PowerChoice;
+            consent.Visible=selection!=null;
+            save.Enabled=selection==null || (choices.Enabled && consent.Checked);
+            note.Text=selection==null?"Clocks are Windows estimates. Choose an existing plan to try it for one game. Liverpool never creates plans or edits processor limits. Firmware controls frequency and thermal protection.":
+                "Selected    "+selection.Selected+"    /    "+selection.Settings+"\nThe plan applies to all apps until game exit. After interruption, reopen Liverpool to recover. A plan cap is not a measured clock.";
         };
-        for(int i=0;i<buttons.Length;i++){
-            int mode=i;
-            buttons[i]=ActionButton(dialog,GamePower.Options[i],22+i*162,315,157,delegate{selected=mode;refresh();});
-        }
-        consent.CheckedChanged+=delegate{refresh();};
-        refresh();
+        choices.SelectedIndexChanged+=delegate{consent.Checked=false;refresh();};
+        consent.CheckedChanged+=delegate{refresh();};refresh();
         var clockTimer=new Timer{Interval=1000};
         clockTimer.Tick+=delegate{if(!dialog.IsDisposed && dialog.Visible)refresh();};
         dialog.Shown+=delegate{if(!preview)clockTimer.Start();};

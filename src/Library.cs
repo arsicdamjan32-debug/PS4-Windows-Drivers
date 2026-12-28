@@ -16,13 +16,15 @@ partial class Dashboard {
     readonly PictureBox cover=new PictureBox();
     Label duration;Button clean,checkGame;
     Process active;Game playing;bool changing;
+    const string PausedNotice="Profiles paused after an unfinished launch. Games start clean until you choose Gaming > Games > Resume profiles.";
+    bool loadingProfiles=true,profilesPaused;
+    FileStream launchMarker;
     readonly Stopwatch elapsed=new Stopwatch();
     static string settings {get{return Path.Combine(Path.GetDirectoryName(db),"defaults.txt");}}
     static string pending {get{return Path.Combine(Path.GetDirectoryName(db),"launch.pending");}}
     int LoadDefaults(){
         if(preview)return 1;
         try{
-            if(File.Exists(pending))return 4;
             if(!File.Exists(settings))return 1;
             string[] parts=File.ReadAllLines(settings);
             var api=RenderOptions.Parse(parts);
@@ -43,7 +45,7 @@ partial class Dashboard {
         if(changing)return;
         SyncSwitches();
         if(global.SelectedIndex==4)for(int n=0;n<6;n++)profiles[4][n]=defaults[n].SelectedIndex;
-        UpdateGameGraphics();if(preview)return;
+        UpdateGameGraphics();if(preview || loadingProfiles)return;
         try{
             Directory.CreateDirectory(Path.GetDirectoryName(db));
             string temp=settings+"."+Guid.NewGuid().ToString("N")+".tmp";
@@ -105,7 +107,11 @@ partial class Dashboard {
         ActionButton(library,"Defaults",22,470,130,delegate{Preset(new int[6]);});
         ActionButton(library,"Steady 30",164,470,130,delegate{Preset(new[]{2,2,2,2,2,1});});
         ActionButton(library,"Target 60",306,470,130,delegate{Preset(new[]{6,1,1,2,2,1});});
-        clean=ActionButton(library,"Clean launch",496,470,188,delegate{StartGame(Selected,true);});
+        clean=ActionButton(library,"Clean launch",496,470,188,delegate{
+            if(!profilesPaused){StartGame(Selected,true);return;}
+            if(MessageBox.Show(this,"Resume saved arguments, graphics and CPU profiles on future launches?\n\nIf Windows or the panel stopped unexpectedly, review the game settings first.","Resume profiles",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes)
+                ResumeProfiles();
+        });
         run=ActionButton(library,"Launch game",720,470,216,Launch,true);
     }
     void SaveIfSelected(){if(!loading && Selected!=null)try{Save();}catch(Exception e){Error(e);}}
@@ -162,6 +168,35 @@ partial class Dashboard {
             }
         }}catch(Exception ex){Error(ex);}
     }
+    // Home, Gaming and diagnostic launches all pass through this decision.
+    // A clean run never acknowledges a previous interruption on the user's behalf.
+    bool UseCleanLaunch(bool requested){
+        if(!profilesPaused && launchMarker==null && (File.Exists(pending) || File.Exists(PowerFile))){
+            profilesPaused=true;ResetClockChoice();LaunchState();notice.Text=PausedNotice;
+        }
+        return requested || profilesPaused;
+    }
+    void ResumeProfiles(){
+        if(active!=null || launchMarker!=null)throw new InvalidOperationException("Close the running game before resuming profiles.");
+        if(powerSession!=null || File.Exists(PowerFile))throw new InvalidOperationException("Resolve the temporary power plan in CPU > Clocks before resuming profiles.");
+        // Another running instance holds its marker exclusively. Never clear it.
+        try{if(File.Exists(pending))File.Delete(pending);}
+        catch(IOException e){throw new IOException("Cannot clear the pending launch. Close other Liverpool sessions and retry.",e);}
+        profilesPaused=false;ResetClockChoice();LaunchState();notice.Text="Saved profiles will apply to future launches.";
+    }
+    void BeginProfileLaunch(){
+        var marker=new FileStream(pending,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        try{
+            var stamp=System.Text.Encoding.ASCII.GetBytes(DateTime.UtcNow.ToString("o"));
+            marker.Write(stamp,0,stamp.Length);marker.Flush(true);launchMarker=marker;
+        }catch{marker.Dispose();throw;}
+    }
+    void EndProfileLaunch(bool completed){
+        if(launchMarker==null)return;
+        launchMarker.Dispose();launchMarker=null;
+        if(completed && powerSession==null && !File.Exists(PowerFile))File.Delete(pending);
+        else profilesPaused=true;
+    }
     void SafeReset(){
         if(MessageBox.Show(this,"Clear all launch overrides and arguments for future launches? Local OpenGL files stay in place. Use Check game to undo them.","Reset profiles",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
         ResetProfiles();
@@ -180,20 +215,42 @@ partial class Dashboard {
             }
             File.WriteAllText(CpuPath("9924"),"32");check(ReadCpuPolicy("9924").Stock,"Reject unsupported CPU priority");
             SaveCpuPolicy("9924",new CpuPolicy(1,1));
-            Game.Save(db,entries);File.WriteAllText(pending,"test");ResetProfiles();var restored=Game.Load(db)[0];
-            check(Array.TrueForAll(cpuIds,id=>!File.Exists(CpuPath(id))),"Reset all per-model CPU settings after interruption");
-            check(restored.Priority==0 && !restored.ReserveCpu && restored.Arguments=="" && restored.Options[0]==0 && Array.TrueForAll(restored.Render,x=>x==0) && !File.Exists(pending),"Interrupted launch reset");
+            entries.Add(new Game{Exe=Path.Combine(root,"second.exe"),Arguments="--second",Priority=1});
+            Game.Save(db,entries);File.WriteAllText(settings,"3\n6\n1\n1\n2\n2\n1\n");
+            string saved=File.ReadAllText(db),defaultsText=File.ReadAllText(settings);
+            File.WriteAllText(pending,"interrupted");
+            check(UseCleanLaunch(false) && clean.Text=="Resume profiles" && run.Text=="Clean launch" && play[0].Text==run.Text,"Pause game and Home launches after interruption");
+            EndProfileLaunch(true);
+            check(File.Exists(pending) && UseCleanLaunch(false),"A clean run never resumes saved overrides");
+            File.WriteAllText(PowerFile,"unresolved");bool blocked=false;
+            try{ResumeProfiles();}catch(InvalidOperationException){blocked=true;}
+            check(blocked && File.Exists(pending) && profilesPaused,"Block resume before power recovery");File.Delete(PowerFile);
+            using(new FileStream(pending,FileMode.Open,FileAccess.Read,FileShare.None)){
+                blocked=false;try{ResumeProfiles();}catch(IOException){blocked=true;}
+                check(blocked && profilesPaused,"Do not resume over a live panel's launch");
+            }
+            ResumeProfiles();
+            check(!File.Exists(pending) && !UseCleanLaunch(false) && UseCleanLaunch(true) && clean.Text=="Clean launch","Resume only by explicit choice and keep one-off clean launches");
+            check(File.ReadAllText(db)==saved && File.ReadAllText(settings)==defaultsText && ReadCpuPolicy("9924").Priority==1 && !File.Exists(db+".before-reset"),"Preserve all games, global defaults and CPU settings on recovery");
+            BeginProfileLaunch();EndProfileLaunch(false);
+            check(File.Exists(pending) && UseCleanLaunch(false),"Keep launch marker when closing before game exit");
+            ResumeProfiles();BeginProfileLaunch();EndProfileLaunch(true);
+            check(!File.Exists(pending) && !UseCleanLaunch(false),"A handled exit releases its marker");
+            File.WriteAllText(pending,"test");ResetProfiles();var restored=Game.Load(db)[0];
+            check(Array.TrueForAll(cpuIds,id=>!File.Exists(CpuPath(id))),"Manual reset clears per-model CPU settings");
+            check(restored.Priority==0 && !restored.ReserveCpu && restored.Arguments=="" && restored.Options[0]==0 && Array.TrueForAll(restored.Render,x=>x==0) && !File.Exists(pending),"Explicit launch reset");
             check(Game.Load(db+".before-reset")[0].Priority==2,"Keep pre-reset profile backup");
         }finally{db=original;}
     }
     void ResetProfiles(){
-        ResetClockChoice();PowerCleanup(true);
+        if(active!=null || launchMarker!=null)throw new InvalidOperationException("Close the running game before resetting profiles.");
+        PowerCleanup(true);ResumeProfiles();
         if(File.Exists(db))File.Copy(db,db+".before-reset",true);
         foreach(string id in cpuIds)SaveCpuPolicy(id,new CpuPolicy());
         if(page==9)UpdateCpu();
         foreach(var item in entries){item.Options=new int[6];item.Render=new int[RenderOptions.Count];item.ReserveCpu=false;item.Priority=0;item.Arguments="";}
         profiles[4]=new int[6];apiCustom=new int[RenderOptions.Count];global.SelectedIndex=4;SelectProfile();LoadGame();Game.Save(db,entries);
-        File.Delete(pending);notice.Text="Launch settings reset to driver defaults.";
+        notice.Text="Launch settings reset to driver defaults.";
     }
     string lastGame="",launchType="";
     [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
@@ -220,7 +277,11 @@ partial class Dashboard {
     internal static bool LaunchDevice(Device d){return d!=null && d.Edk && !d.Excluded && d.Bound && (d.Wddm || d.Offer3D);}
     bool Available {get{return LaunchDevice(dev) && active==null && !installing && !drawing && !probing;}}
     void LaunchState(){
-        run.Enabled=clean.Enabled=Available && Selected!=null;
+        run.Enabled=Available && Selected!=null;
+        clean.Enabled=profilesPaused?active==null && !installing && !drawing && !probing:run.Enabled;
+        clean.Text=profilesPaused?"Resume profiles":"Clean launch";
+        run.Text=profilesPaused?"Clean launch":"Launch game";
+        foreach(var button in play)button.Text=profilesPaused?"Clean launch":"Launch";
         UpdateRecent();
     }
     // Only read the names of known graphics components. Never load a game DLL here.
@@ -414,7 +475,7 @@ partial class Dashboard {
         }finally{File.Delete(extra);File.Delete(file);Directory.Delete(fixture);}
     }
     string ProfileStamp(Game g){
-        return nextPowerId+"/"+nextPowerMode+"/"+String.Join("/",g.Options)+"/"+String.Join("/",g.Render)+"/"+String.Join("/",ApiSettings)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
+        return nextPowerId+"/"+(nextPlan==null?"":nextPlan.Selected.ToString())+"/"+String.Join("/",g.Options)+"/"+String.Join("/",g.Render)+"/"+String.Join("/",ApiSettings)+"/"+global.SelectedIndex+"/"+String.Join("/",profiles[global.SelectedIndex])+"/"+
             g.Priority+"/"+g.ReserveCpu+"/"+ReadCpuPolicy(dev.Id).Summary+"/"+(g==Selected?args.Text:g.Arguments);
     }
     async Task<bool> CheckLaunchGpu(Game g,Device source,int routes,bool usePrivate,ProcessStartInfo info){
@@ -455,6 +516,7 @@ partial class Dashboard {
         if(g==null || !Available)return;
         var previousDevice=dev;RefreshDevice();
         var current=dev;if(!Available || current.Instance!=previousDevice.Instance || current.Version!=previousDevice.Version || current.Service!=previousDevice.Service)return;
+        unmodified=UseCleanLaunch(unmodified);
         if(Selected!=null)Save();
         var info=unmodified?g.CleanLaunch():g.LaunchInfo(profiles[global.SelectedIndex],ApiSettings);
         launchType=GameType(info.FileName);
@@ -463,12 +525,12 @@ partial class Dashboard {
         int routes=0;bool usePrivate=false;
         string stamp=gpu?ProfileStamp(g):"";
         DateTime modified=gpu?File.GetLastWriteTimeUtc(g.Exe):DateTime.MinValue;
-        string warning=current.Id=="9924" && !current.LatestRender && launchType=="32-bit"?"This older Pro driver has no 32-bit GPU support.\n":
+        string warning=current.Id=="9924" && !current.HasRecoveryRecords && launchType=="32-bit"?"This older Pro driver has no 32-bit GPU support.\n":
             (live.Caps&4)==0?"Full WDDM is unconfirmed. Check Graphics tests.\n":"";
         if(gpu){
             string block=HardwareBlock(current,live);
             if(block.Length!=0){SelectPage(7);Details("Launch stopped • PS4 GPU unavailable",block);return;}
-            if(wow && !current.LatestRender)throw new InvalidOperationException("Update the PS4 driver for verified 32-bit hardware launches.");
+            if(wow && !current.HasRecoveryRecords)throw new InvalidOperationException("Update the PS4 driver for verified 32-bit hardware launches.");
             routes=DirectRoutes(GameCheck.Scan(g.Exe));
             if(routes==0){RequireGameFiles(g.Exe,0);routes=ChooseRoute();}
             if(routes==0)return;
@@ -486,8 +548,11 @@ partial class Dashboard {
         }
         if(HasSoftwareReceipt(g.Exe))warning+="Local CPU OpenGL files were added to this folder. Use Check game to undo.\n";
         if(current.Offer3D)warning+="This display-only driver provides no PS4 3D acceleration.\n";
-        int powerMode=unmodified?0:nextPowerMode;
-        if(powerMode!=0)warning+="Temporary Windows plan for all apps on AC until game exit    /    "+GamePower.Options[powerMode]+"\n";
+        if(profilesPaused)warning+=PausedNotice+"\n";
+        var powerChoice=unmodified?null:nextPlan;
+        var launchCpu=unmodified?new CpuPolicy():EffectiveCpuPolicy(g,ReadCpuPolicy(current.Id));
+        if(!unmodified)warning+="CPU    /    Direct game process only    /    "+launchCpu.Summary+"\n";
+        if(powerChoice!=null)warning+="All apps on AC until game exit. Reopen Liverpool after an interruption to restore.\nCurrent    "+powerChoice.Preview+"\n";
         if(!unmodified)warning+=RenderOptions.Describe(info)+"\n";
         string prompt=unmodified?"Start without saved arguments or profile? A visible HUD still measures presents.":"Launch with this profile?";
         if(MessageBox.Show(this,warning+prompt+"\n\n"+info.FileName+"\n"+info.Arguments,"Game launcher",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
@@ -496,40 +561,44 @@ partial class Dashboard {
                 throw new InvalidOperationException("Launch settings or game files changed. Review your profile and try again.");
             if(!await CheckLaunchGpu(g,current,routes,usePrivate,info))return;
         }
+        if(!unmodified && (!Available || !launchCpu.Equals(EffectiveCpuPolicy(g,ReadCpuPolicy(current.Id))) || powerChoice!=nextPlan))
+            throw new InvalidOperationException("The CPU profile changed. Review settings and launch again.");
         gameGpu=gamePeak=-1;gameSamples=0;
         plain=unmodified;launchSerial++;
         lastGame=DateTime.UtcNow.ToString("u")+"    "+Path.GetFileName(g.Exe)+"    "+launchType+(comparison==1?"    GL GDI":comparison==2?"    GL CPU":plain?"    clean":"    profiled")+"    local graphics files    "+LocalGraphics(g.Exe);
         if(!plain)lastGame+="    "+RenderOptions.Describe(info);
         if(gpu)lastGame+="    GPU preflight passed"+(usePrivate?"    private Vulkan loader offered via PATH":"");
         UpdateTestSummary();
-        if(!plain)File.WriteAllText(pending,DateTime.UtcNow.ToString("o"));
+        if(!plain)BeginProfileLaunch();
         try{
             if(usePrivate)gameLoader=UsePrivateLoader(info,wow?WowLoaderFolder:LoaderFolder,wow);
-            ApplyGamePower(current,powerMode);
-            if(!plain && current.LatestRender && HardwareReady(current,live))present=PresentChannel.Create(info);
+            ApplyGamePower(current,powerChoice);
+            if(!plain && current.HasRecoveryRecords && HardwareReady(current,live))present=PresentChannel.Create(info);
             launchedUtc=DateTime.UtcNow;
             active=Process.Start(info);
             if(active==null)throw new InvalidOperationException("Windows returned no game process.");
             try{launchedUtc=active.StartTime.ToUniversalTime();}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
         }catch(Exception ex){
             ReleasePresent();
-            PowerCleanup(powerMode!=0);
+            PowerCleanup(powerChoice!=null);
             if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
             var win=ex as System.ComponentModel.Win32Exception;
             lastGame+=win==null?"    Start failed":"    Win32 error "+win.NativeErrorCode;
-            if(!plain)File.Delete(pending);
+            EndProfileLaunch(true);
             notice.Text="Launch failed. Check Graphics tests or Save report.";UpdateTestSummary();throw;
         }
         purge.Enabled=false;playing=g;elapsed.Restart();g.LastPlayed=DateTime.UtcNow.Ticks;LaunchState();
         notice.Text="Playing   /   "+Path.GetFileName(g.Exe);
-        if(!plain)ApplyCpuPolicy(current,g);
+        cpuSessionReport="Clean launch. No process settings applied.";
+        if(!plain)ApplyCpuPolicy(current,launchCpu);
         SyncFrameCapture();
     }
     void FinishGame(){
         if(active==null)return;
-        PowerCleanup(false);
+        RestoreChildPolicy();gameCpuChanges=null;PowerCleanup(false);
         if(gameLoader!=null){gameLoader.Dispose();gameLoader=null;}
         string timing=EndCaptureSummary();
+        FinishCpuCapture("Game ended");
         StopTrace();ReleasePresent();elapsed.Stop();playing.Seconds+=(long)elapsed.Elapsed.TotalSeconds;
         bool exited=active.HasExited;
         int code=exited?active.ExitCode:0;
@@ -539,7 +608,7 @@ partial class Dashboard {
         if(exited && code!=0 && toolsStarted)MatchCrash(launchSerial,Path.GetFileName(playing.Exe),active.Id,launchedUtc);
         active.Dispose();active=null;playing=null;
         // A handled child failure is different from an interrupted panel or OS session.
-        if(!plain)File.Delete(pending);
+        EndProfileLaunch(exited);
         Game.Save(db,entries);LoadGame();UpdateTestSummary();
         notice.Text=launchType+"    /    "+detail;
     }
