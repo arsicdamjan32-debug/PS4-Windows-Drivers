@@ -24,6 +24,7 @@ internal sealed class PresentChannel:IDisposable {
     int pid;
     internal bool Enabled {get;private set;}
     internal ulong Lost {get;private set;}
+    internal uint Stream {get{return Enabled?stream:0;}}
     internal static PresentChannel Create(ProcessStartInfo game,uint initial=0){
         game.EnvironmentVariables.Remove(Variable);
         var c=new PresentChannel();
@@ -129,8 +130,10 @@ internal sealed class PresentChannel:IDisposable {
             v.Write(28,4);Thread.SpinWait(100);
             int n=c.Read(ticks,out source,out gap);
             check(n==5 && ticks[0]==c.since+1 && ticks[4]==c.since+5 && source==7 && gap && v.ReadInt32(32)==4,"Ignore splash, flag mixed transport and consume across cursor wrap");
+            check(c.Stream==456,"Expose the selected game window to paired runs");
             v.Write(28,5);v.Write(36,1);
             check(c.Read(ticks,out source,out gap)==0 && gap && c.Lost==2,"Discard a discontinuous presentation batch");
+            check(c.Stream==0,"Clear the selected window on event loss");
             v.Write(28,Int32.MaxValue);
             check(c.Read(ticks,out source,out gap)==0 && gap,"Ignore oversized producer delta without indexing it");
             v.Write(4,2);
