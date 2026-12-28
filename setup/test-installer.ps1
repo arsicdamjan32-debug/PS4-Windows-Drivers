@@ -1,6 +1,6 @@
 # Only run the private, non-admin build made by setup/build.py --smoke.
 [CmdletBinding()]
-param([string]$OutputDirectory)
+param([string]$OutputDirectory, [switch]$PanelChecks)
 $ErrorActionPreference = 'Stop'
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup93' }
 $dir = (Resolve-Path -LiteralPath $OutputDirectory).Path
@@ -49,6 +49,25 @@ function Test-LiverpoolFiles {
 }
 Invoke-LiverpoolSmoke 'first' ''
 Test-LiverpoolFiles
+if ($PanelChecks) {
+    # Exercise the exact compiled panel in the public manifest. A second
+    # compiler invocation can give the same sources a new module ID.
+    $published = Join-Path $dir 'Liverpool-Setup-v0.9.3-x64.manifest'
+    if ((Get-FileHash -LiteralPath $list).Hash -ne (Get-FileHash -LiteralPath $published).Hash) {
+        throw 'Private test payload differs from the release payload.'
+    }
+    $report = Join-Path (Split-Path $dir -Parent) ('panel-' + [guid]::NewGuid().ToString('N') + '.txt')
+    foreach ($binary in 'Liverpool.exe','Compact.exe') {
+        $arguments = if ($binary -eq 'Liverpool.exe') { '--self-test "' + $report + '"' } else { '--self-test' }
+        $p = Start-Process -FilePath (Join-Path $root "Panel\$binary") -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+        if ($p.ExitCode -ne 0) { throw "Packaged $binary checks failed with code $($p.ExitCode). See $report" }
+        Write-Output "PASS packaged $binary --self-test"
+    }
+    $results = Get-Content -LiteralPath $report
+    if ($results -match '^FAIL' -or -not ($results -match '^PASS')) { throw "Invalid test results in $report" }
+    Write-Output "PASS $(($results -match '^PASS').Count) packaged panel checks in $report"
+    Test-LiverpoolFiles
+}
 Test-LiverpoolLink 'Desktop\Liverpool Graphics' 'Liverpool.exe'
 Test-LiverpoolLink 'Start\Liverpool Graphics' 'Liverpool.exe'
 Test-LiverpoolLink 'Start\GPU setup' 'Liverpool.exe' '--setup'
