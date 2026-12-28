@@ -11,23 +11,29 @@ internal sealed class CpuClocks {
     [StructLayout(LayoutKind.Sequential)] internal struct Cpu {
         internal uint Number,Max,Current,Limit,MaxIdle,Idle;
     }
-    [StructLayout(LayoutKind.Sequential)] struct Times {
+    [StructLayout(LayoutKind.Sequential)] internal struct Times {
         internal long Idle,Kernel,User,Reserved1,Reserved2;
         internal uint Reserved3;
     }
     [DllImport("powrprof.dll")] static extern int CallNtPowerInformation(int level,IntPtr input,uint length,[Out] Cpu[] data,uint bytes);
     [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int level,[Out] Times[] data,uint bytes,out uint result);
     [DllImport("kernel32.dll")] static extern uint GetActiveProcessorCount(ushort group);
-    readonly Cpu[] readings;
-    readonly Times[] times,previous;
-    internal readonly int[] Loads;
+    Cpu[] readings;
+    Times[] times,previous;
+    internal int[] Loads {get;private set;}
+    internal CpuHistory History {get;private set;}
     internal int Count {get{return readings.Length;}}
     internal bool Valid {get;private set;}
     internal uint Highest,Lowest,Headroom,Peak;
     bool history;
-    internal CpuClocks(){
+    static int VisibleCount(){
         uint count=GetActiveProcessorCount(0xffff);
-        if(count>64)count=0; // group-dependent topology is out of scope here
+        return count<=64?(int)count:0; // group-dependent topology is out of scope here
+    }
+    internal CpuClocks(){Configure(VisibleCount());}
+    void Configure(int count){
+        History=new CpuHistory(count,System.Diagnostics.Stopwatch.Frequency);
+        history=Valid=false;Highest=Lowest=Peak=Headroom=0;
         readings=new Cpu[count];times=new Times[count];previous=new Times[count];Loads=new int[count];
         for(int i=0;i<Count;i++)Loads[i]=-1;
     }
@@ -44,30 +50,37 @@ internal sealed class CpuClocks {
         if(highest==0)lowest=0;
         return true;
     }
-    internal void Read(){
+    internal void ResetWindow(){History.Clear();Peak=0;history=false;}
+    internal void Read(bool immediate=false){
+        int count=VisibleCount();
+        if(count!=Count)Configure(count);
+        if(count==0)return;
+        long now=System.Diagnostics.Stopwatch.GetTimestamp();
+        // A modal view can be open during the main sampling timer. Reuse the
+        // last reading instead of shortening the load interval to a few ms.
+        if(!immediate && History.Size>0){
+            long age=now-History.Tick(History.Size-1);
+            if(age>=0 && age<History.Frequency/2)return;
+        }
         Valid=false;
-        if(Count==0)return;
         try{
             if(CallNtPowerInformation(11,IntPtr.Zero,0,readings,(uint)Count*24)==0)
                 Valid=Decode(readings,out Lowest,out Highest,out Headroom);
         }catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
         if(!Valid)Highest=Lowest=Headroom=0;
-        Peak=Math.Max(Peak,Highest);
+        bool continuous=History.Begin(now);
+        Peak=continuous?Math.Max(Peak,Highest):Highest;
         uint length,bytes=(uint)Count*48;
         bool fresh=NtQuerySystemInformation(8,times,bytes,out length)>=0 && length==bytes;
         for(int i=0;i<Count;i++){
-            Loads[i]=-1;
-            if(fresh && history){
-                long total=(times[i].Kernel-previous[i].Kernel)+(times[i].User-previous[i].User);
-                long idle=times[i].Idle-previous[i].Idle;
-                if(total>0 && idle>=0 && idle<=total)Loads[i]=(int)Math.Round((total-idle)*100.0/total);
-            }
+            var p=CpuHistory.Measure(previous[i],times[i],Valid?readings[i].Current:0,continuous && fresh && history);
+            History.Set(i,p);Loads[i]=p.Busy;
             previous[i]=times[i];
         }
         history=fresh;
     }
     internal string Core(int i){
-        if(i>=Count)return "Unavailable";
+        if(i<0 || i>=Count)return "Unavailable";
         string load=Loads[i]<0?"—":Loads[i]+"%";
         return (Valid && readings[i].Current>0?readings[i].Current+" MHz":"—")+"     "+load;
     }
@@ -78,15 +91,14 @@ internal sealed class CpuClocks {
     }
 }
 
-// The optional AC policy lives in a duplicate. Never write to an existing plan
-// or switch away from a different plan chosen while the game was running.
+// New trials switch between existing plans. Remove is used only to clean up
+// a validated duplicate created by an older Liverpool release.
 internal interface IPowerPlans {
+    bool OnAc();
     Guid Active();
-    Guid Duplicate(Guid original);
-    void Name(Guid id,string name);
+    bool CanSwitch();
     string Name(Guid id);
     uint Read(Guid id,Guid setting);
-    void Write(Guid id,Guid setting,uint value);
     void Activate(Guid id);
     void Remove(Guid id);
 }
@@ -94,12 +106,11 @@ internal sealed class WindowsPlans : IPowerPlans {
     // SDK winnt.h GUID_PROCESSOR_SETTINGS_SUBGROUP.
     static readonly Guid processor=new Guid("54533251-82be-4824-96c1-47b60b740d00");
     [DllImport("powrprof.dll")] static extern int PowerGetActiveScheme(IntPtr root,out IntPtr id);
-    [DllImport("powrprof.dll")] static extern int PowerDuplicateScheme(IntPtr root,ref Guid source,ref IntPtr id);
+    [DllImport("powrprof.dll")] static extern int PowerEnumerate(IntPtr root,IntPtr scheme,IntPtr subgroup,int access,uint index,out Guid id,ref uint bytes);
+    [DllImport("powrprof.dll")] static extern int PowerSettingAccessCheck(int access,IntPtr setting);
     [DllImport("powrprof.dll")] static extern int PowerSetActiveScheme(IntPtr root,ref Guid id);
     [DllImport("powrprof.dll")] static extern int PowerDeleteScheme(IntPtr root,ref Guid id);
-    [DllImport("powrprof.dll")] static extern int PowerWriteACValueIndex(IntPtr root,ref Guid id,ref Guid sub,ref Guid setting,uint value);
     [DllImport("powrprof.dll")] static extern int PowerReadACValueIndex(IntPtr root,ref Guid id,ref Guid sub,ref Guid setting,out uint value);
-    [DllImport("powrprof.dll")] static extern int PowerWriteFriendlyName(IntPtr root,ref Guid id,IntPtr sub,IntPtr setting,byte[] data,uint size);
     [DllImport("powrprof.dll")] static extern int PowerReadFriendlyName(IntPtr root,ref Guid id,IntPtr sub,IntPtr setting,[Out] byte[] data,ref uint size);
     [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr memory);
     static readonly IntPtr none=IntPtr.Zero;
@@ -108,10 +119,21 @@ internal sealed class WindowsPlans : IPowerPlans {
         if(pointer==none)throw new IOException("The Windows power plan identifier is unavailable.");
         try{return (Guid)Marshal.PtrToStructure(pointer,typeof(Guid));}finally{LocalFree(pointer);}
     }
+    public bool OnAc(){return System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus==System.Windows.Forms.PowerLineStatus.Online;}
     public Guid Active(){IntPtr p;Ensure(PowerGetActiveScheme(none,out p));return ReadGuid(p);}
-    public Guid Duplicate(Guid original){IntPtr p=none;Ensure(PowerDuplicateScheme(none,ref original,ref p));return ReadGuid(p);}
-    public void Name(Guid id,string name){
-        var data=Encoding.Unicode.GetBytes(name+"\0");Ensure(PowerWriteFriendlyName(none,ref id,none,none,data,(uint)data.Length));
+    // powrprof.h POWER_DATA_ACCESSOR. Enumerate only on explicit visits.
+    public bool CanSwitch(){return PowerSettingAccessCheck(19,none)==0;}
+    internal static Guid[] Available(){
+        var result=new System.Collections.Generic.List<Guid>();
+        for(uint index=0;index<128;index++){
+            uint size=16;Guid id;
+            int rc=PowerEnumerate(none,none,none,16,index,out id,ref size);
+            if(rc==259)return result.ToArray(); // ERROR_NO_MORE_ITEMS
+            Ensure(rc);
+            if(size!=16 || id==Guid.Empty || result.Contains(id))throw new InvalidDataException("Invalid Windows plan list.");
+            result.Add(id);
+        }
+        throw new InvalidDataException("Too many Windows plans. Choose a plan in Power Options.");
     }
     public string Name(Guid id){
         var bytes=new byte[512];uint size=(uint)bytes.Length;
@@ -120,7 +142,6 @@ internal sealed class WindowsPlans : IPowerPlans {
         return Encoding.Unicode.GetString(bytes,0,(int)size).TrimEnd('\0');
     }
     public uint Read(Guid id,Guid setting){uint value;Guid sub=processor;Ensure(PowerReadACValueIndex(none,ref id,ref sub,ref setting,out value));return value;}
-    public void Write(Guid id,Guid setting,uint value){Guid sub=processor;Ensure(PowerWriteACValueIndex(none,ref id,ref sub,ref setting,value));}
     public void Activate(Guid id){Ensure(PowerSetActiveScheme(none,ref id));}
     public void Remove(Guid id){Ensure(PowerDeleteScheme(none,ref id));}
 }
@@ -129,89 +150,119 @@ internal sealed class GamePower {
     // SDK winnt.h GUID_PROCESSOR_THROTTLE_{MINIMUM,MAXIMUM} and GUID_PROCESSOR_FREQUENCY_LIMIT.
     internal static readonly Guid Min=new Guid("893dee8e-2bef-41e0-89c6-b55d0929964c"),Max=new Guid("bc5038f7-23e0-4960-96da-33abaf5935ec"),
         Frequency=new Guid("75b0ae3f-bce0-45a7-8c89-c9611c25e100");
-    internal static readonly string[] Options={"Windows plan","80% ceiling","90% ceiling","Allow 100%","Pro • 2.1 GHz limit"};
-    internal const int Pro=4;
-    internal static bool Eligible(string id,int mode,uint headroom,int count){
-        if(mode==0)return true;
-        if(mode<1 || mode>=Options.Length || count<1 || count>8 || headroom==0 || headroom>10000)return false;
-        if(id!="9920" && id!="9922" && id!="9923" && id!="9924")return false;
-        return mode!=Pro || (id=="9924" && headroom>=2100);
-    }
+    const int Pro=4; // Legacy v2 journal, never a new frequency request.
     internal static uint Percent(int mode){return mode==1?80u:mode==2?90u:100u;}
     readonly IPowerPlans api;
     readonly string path;
     readonly Guid original,temporary;
-    internal GamePower(IPowerPlans plans,string marker,Guid source,Guid copy){
+    FileStream owner;
+    bool existing;int mode;uint minimum;
+    internal string Summary {get{return "Previous    "+original+Environment.NewLine+"Selected    "+temporary;}}
+    GamePower(IPowerPlans plans,string marker,Guid source,Guid copy){
         if(source==Guid.Empty || copy==Guid.Empty || source==copy)throw new InvalidDataException("Invalid temporary plan identity.");
         api=plans;path=marker;original=source;temporary=copy;
     }
     string Label {get{return "Liverpool session "+temporary.ToString("N")+" from "+original.ToString("N");}}
+    // The exclusive handle is the live owner's lease. A second panel cannot
+    // mistake it for a crash, and a process exit releases it without a PID check.
+    // Legacy records describe a duplicate. A v3 record names two existing
+    // schemes. Neither may be removed during v3 recovery.
     static GamePower Load(IPowerPlans api,string path){
-        if(new FileInfo(path).Length!=65)throw new InvalidDataException("Invalid power recovery record.");
-        string[] ids=File.ReadAllText(path).Split('|');
-        if(ids.Length!=2)throw new InvalidDataException("Invalid recovery identifiers.");
-        return new GamePower(api,path,Guid.ParseExact(ids[0],"N"),Guid.ParseExact(ids[1],"N"));
-    }
-    void Save(){
-        var bytes=Encoding.ASCII.GetBytes(original.ToString("N")+"|"+temporary.ToString("N"));
-        using(var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
-            file.Write(bytes,0,bytes.Length);file.Flush(true);
-        }
-    }
-    void Set(Guid setting,uint value){
-        api.Write(temporary,setting,value);
-        if(api.Read(temporary,setting)!=value)throw new IOException("Windows did not retain the temporary CPU limit.");
-    }
-    internal static GamePower Begin(IPowerPlans api,string path,string id,int mode,uint headroom,int count){
-        if(mode==0)return null;
-        if(!Eligible(id,mode,headroom,count))throw new InvalidOperationException("CPU limit unavailable on this model or Windows power policy. Recheck CPU > Clocks.");
-        if(File.Exists(path))throw new InvalidOperationException("Earlier power plan recovery is still pending. Use CPU > Clocks.");
-        var active=api.Active();
-        if(active==Guid.Empty)throw new IOException("No Windows power plan.");
-        uint min=api.Read(active,Min),max=api.Read(active,Max),limit=Percent(mode);
-        if(min>max || max>100)throw new IOException("Unsupported Windows CPU power policy.");
-        if(mode==Pro)api.Read(active,Frequency); // require explicit support before creating a duplicate
-        var copy=api.Duplicate(active);
-        var session=new GamePower(api,path,active,copy);
-        bool saved=false;
+        var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.None);
         try{
-            api.Name(copy,session.Label);
-            if(api.Name(copy)!=session.Label)throw new IOException("Cannot verify the temporary plan name.");
-            session.Save();saved=true;
-            if(min>limit)session.Set(Min,limit);
-            session.Set(Max,limit);
-            if(mode==Pro)session.Set(Frequency,2100);
-            if(api.Active()!=active)throw new IOException("The active power plan changed during launch.");
-            api.Activate(copy);
-            if(api.Active()!=copy || api.Read(copy,Max)!=limit || (mode==Pro && api.Read(copy,Frequency)!=2100))
-                throw new IOException("Windows did not activate the requested CPU policy.");
+            if(file.Length!=65 && file.Length!=68 && file.Length!=74)throw new InvalidDataException("Invalid power recovery record.");
+            var data=new byte[file.Length];int read=0;
+            while(read<data.Length){
+                int n=file.Read(data,read,data.Length-read);if(n==0)throw new EndOfStreamException();read+=n;
+            }
+            string text=Encoding.ASCII.GetString(data);
+            string[] fields=text.Split('|');bool legacy=data.Length==65;
+            int offset=legacy?0:1;Guid source,copy;
+            if(fields.Length!=(legacy?2:data.Length==68?3:5) || !Guid.TryParseExact(fields[offset],"N",out source) || !Guid.TryParseExact(fields[offset+1],"N",out copy))
+                throw new InvalidDataException("Invalid recovery identifiers.");
+            var lease=new GamePower(api,path,source,copy);
+            lease.existing=data.Length==68;
+            if(lease.existing && text!=lease.Record)throw new InvalidDataException("Invalid plan selection recovery record.");
+            if(!legacy && !lease.existing && (fields[0]!="v2" || !int.TryParse(fields[3],NumberStyles.None,CultureInfo.InvariantCulture,out lease.mode) ||
+                lease.mode<1 || lease.mode>Pro || !uint.TryParse(fields[4],NumberStyles.None,CultureInfo.InvariantCulture,out lease.minimum) ||
+                lease.minimum>Percent(lease.mode) || text!=lease.Record))throw new InvalidDataException("Invalid CPU policy recovery record.");
+            lease.owner=file;return lease;
+        }catch{file.Dispose();throw;}
+    }
+    string Record {get{return existing?"v3|"+original.ToString("N")+"|"+temporary.ToString("N"):String.Format(CultureInfo.InvariantCulture,"v2|{0:N}|{1:N}|{2}|{3:000}",original,temporary,mode,minimum);}}
+    void Save(){
+        var bytes=Encoding.ASCII.GetBytes(Record);
+        owner=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        owner.Write(bytes,0,bytes.Length);owner.Flush(true);
+    }
+    internal void LeaveForRecovery(){if(owner!=null){owner.Dispose();owner=null;}}
+    string Complete(string result){LeaveForRecovery();File.Delete(path);return result;}
+    bool Matches(){
+        return mode==0 || (api.Read(temporary,Min)==minimum && api.Read(temporary,Max)==Percent(mode) && (mode!=Pro || api.Read(temporary,Frequency)==2100));
+    }
+    internal static GamePower Begin(IPowerPlans api,string path,PowerChoice choice){
+        if(choice==null)return null;
+        if(File.Exists(path))throw new InvalidOperationException("Earlier power plan recovery is still pending. Use CPU > Clocks.");
+        var session=new GamePower(api,path,choice.Original,choice.Selected){existing=true};
+        choice.Validate(api,false);
+        bool activating=false;
+        try{
+            session.Save(); // Exclusive journal is durable before any machine change.
+            choice.Validate(api,false);
+            activating=true;api.Activate(choice.Selected);
+            choice.Validate(api,true);
             return session;
         }catch{
-            if(saved)session.Restore();
-            else if(api.Active()!=copy)api.Remove(copy);
+            try{
+                if(activating)session.Restore();
+                else if(session.owner!=null)session.Complete("");
+            }finally{session.LeaveForRecovery();}
             throw;
         }
     }
+    internal bool TrialActive(){return owner!=null && api.OnAc() && api.Active()==temporary;}
     internal string Restore(){
-        if(api.Name(temporary)!=Label)throw new InvalidDataException("The temporary power plan was renamed. Check Power Options before recovery.");
-        if(api.Active()==temporary){
-            api.Activate(original);
-            if(api.Active()==temporary)throw new IOException("Windows did not restore the previous power plan.");
+        if(owner==null)throw new InvalidOperationException("This session no longer owns the temporary plan. Retry recovery from CPU > Clocks.");
+        if(existing){
+            if(api.Active()!=temporary)return Complete("Kept the current Windows plan. No plan settings were edited.");
+            try{
+                if(!api.CanSwitch() || String.IsNullOrWhiteSpace(api.Name(original)))throw new IOException("The previous plan is unavailable or blocked by policy.");
+                if(api.Active()!=temporary)return Complete("Kept your new Windows plan.");
+                api.Activate(original);
+                if(api.Active()!=original)throw new IOException("Windows did not confirm the previous plan.");
+            }catch(Win32Exception ex){throw new IOException("Previous plan missing or unavailable. Select a plan in Power Options before retrying.",ex);}
+            return Complete("Original Windows plan restored and verified. Both plans kept.");
         }
-        if(api.Active()==temporary || api.Name(temporary)!=Label)throw new IOException("The temporary plan changed during cleanup.");
+        // Only older releases created a private scheme. Never send a v3
+        // selection down the path that deletes a verified legacy duplicate.
+        string name;
+        try{name=api.Name(temporary);}
+        catch(Win32Exception ex){
+            // A crash after PowerDeleteScheme but before marker removal.
+            if(ex.NativeErrorCode!=2 || api.Active()==temporary)throw;
+            return Complete("Temporary CPU plan already removed.");
+        }
+        if(name!=Label)throw new InvalidDataException("The temporary power plan was renamed. Check Power Options before recovery.");
+        if(!Matches())return Complete("The temporary plan was edited outside Liverpool. Your changes and plan were kept.");
+        bool restore=api.Active()==temporary;
+        if(restore){
+            try{api.Activate(original);}
+            catch(Win32Exception ex){throw new IOException("Cannot switch back to the previous plan. Select another plan in Power Options, then retry CPU > Clocks > Restore Windows plan.",ex);}
+            if(api.Active()!=original)throw new IOException("Windows did not confirm the previous plan. Check Power Options, then retry CPU > Clocks > Restore Windows plan.");
+        }
+        if(api.Name(temporary)!=Label || !Matches() || api.Active()==temporary)throw new IOException("The temporary plan changed during cleanup. Check Power Options.");
         api.Remove(temporary);
-        File.Delete(path);
-        return "Temporary CPU plan removed.";
+        return Complete(restore?"Original Windows plan restored. Temporary CPU plan removed.":"Kept your current Windows plan. Temporary CPU plan removed.");
     }
     internal static string Recover(IPowerPlans api,string path){
         if(!File.Exists(path))return "";
-        var session=Load(api,path);
-        try{return session.Restore();}
-        catch(Win32Exception ex){
-            // A crash after PowerDeleteScheme but before marker removal.
-            if(ex.NativeErrorCode!=2 || api.Active()==session.temporary)throw;
-            try{api.Name(session.temporary);}catch(Win32Exception missing){if(missing.NativeErrorCode==2){File.Delete(path);return "Temporary CPU plan already removed.";}throw;}
+        GamePower session;
+        try{session=Load(api,path);}
+        catch(IOException ex){
+            if((ex.HResult&0xffff)==32)throw new IOException("Another Liverpool session owns the temporary CPU plan. Close that session first.",ex);
             throw;
         }
+        try{return session.Restore();}
+        finally{session.LeaveForRecovery();}
     }
 }
