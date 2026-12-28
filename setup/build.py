@@ -1,7 +1,9 @@
-"""Rebuild Liverpool Setup from source plus the pinned v0.9.0 native payload."""
+"""Build Liverpool Setup with freshly built miniports and a pinned user-mode engine kit."""
 from argparse import ArgumentParser
 from hashlib import sha256
 import os
+import re
+import runpy
 from pathlib import Path
 import subprocess as sp
 from tempfile import TemporaryDirectory
@@ -12,7 +14,7 @@ BUILD = ROOT / 'build'
 SETUP = ROOT / 'setup'
 KIT = 'Liverpool-v0.9.0-test.1.zip'
 BASE_SHA = 'ba2e833fbc2efcb4b42ca832468c2d1d7329577c0a68a0f4a436a038d4c5f441'
-NAME = 'Liverpool-Setup-v0.9.2-x64'
+NAME = 'Liverpool-Setup-v0.9.3-x64'
 
 
 def digest(path):
@@ -23,29 +25,102 @@ def digest(path):
         return h.hexdigest()
 
 
+VERSIONS = runpy.run_path(str(ROOT/'native/render.py'))
+KERNELS = {
+    'ps4gpu': ('9920', 'ps4gpu', 'family', VERSIONS['BASE_VERSION']),
+    'Gladius/9924': ('9924', 'ps4dod', 'pro', VERSIONS['DOD_VERSION']),
+    'Gladius/9924/Render': ('9924-render', 'ps4gpu', 'pro3d', VERSIONS['PRO_VERSION']),
+}
+
+
+def catalog(data):
+    result = {}
+    for line in data.decode('ascii').splitlines():
+        match = re.fullmatch(r'(992[0234]|9924-render) ([a-zA-Z0-9_][a-zA-Z0-9_.-]*) ([0-9a-f]{64})', line)
+        if not match or (match[1], match[2]) in result:
+            raise ValueError('Malformed or duplicate install entry: ' + line)
+        result[(match[1], match[2])] = match[3]
+    return result
+
+
+def validate_changes(old, current):
+    # All user-mode engine hashes and file names remain pinned to the release.
+    # Only the new INF/SYS pairs may change, including each shared family row.
+    if current.keys() != old.keys():
+        raise ValueError('Driver catalog inventory changed')
+    for key, value in current.items():
+        if (old[key] != value) != key[1].endswith(('.inf','.sys')):
+            raise ValueError('Wrong payload generation for ' + ' '.join(key))
+    if len({current[device, service+'.sys'] for device, service, _, _ in KERNELS.values()}) != 3:
+        raise ValueError('Each miniport requires a separate build')
+
+
+def verify_kernel(device, service, version, inf, image):
+    info = inf.decode('ascii')
+    ids = set(re.findall(r'PCI\\VEN_1002&DEV_([0-9A-F]{4})', info))
+    versions = re.findall(r'^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},([0-9.]+)\s*$', info, re.M)
+    if (ids != ({'9920','9922','9923'} if device=='9920' else {'9924'}) or versions != [version]
+            or not re.search(r'^'+service+r'\.sys\s*=\s*1\s*$', info, re.M)):
+        raise ValueError('Unexpected INF for '+device+' '+service+' '+version)
+    if service=='ps4gpu' and 'Ps4GpuStage, 0x00010001, 0' not in info:
+        raise ValueError('Stage 0 must remain the installation default')
+    validate_machine(image, 0x8664, service, native=True)
+
+
+def validate_machine(image, machine, name, native=False):
+    pos = int.from_bytes(image[60:64], 'little')
+    if (pos < 64 or len(image)<pos+96 or image[:2]!=b'MZ' or image[pos:pos+4]!=b'PE\0\0'
+            or int.from_bytes(image[pos+4:pos+6], 'little') != machine
+            or (native and image[pos+92:pos+94]!=b'\x01\x00')):
+        raise ValueError('Unexpected Windows binary for ' + name)
+
+
+def local_files(old, current):
+    validate_changes(old, current)
+    files = {}
+    for folder, (device, service, obj, version) in KERNELS.items():
+        inf, sys = (folder+'/'+service+ext for ext in ('.inf','.sys'))
+        for name in (inf, sys):
+            data = (ROOT / name).read_bytes()
+            if current[device, Path(name).name] != sha256(data).hexdigest():
+                raise ValueError('Rebuild the installation catalog for '+name)
+            files[name] = data
+        verify_kernel(device, service, version, files[inf], files[sys])
+        if (BUILD / obj / (service+'.sys')).read_bytes() != files[sys]:
+            raise ValueError('Driver differs from the build output for '+folder)
+    stage_script = 'ps4gpu/set-stage.ps1'
+    script = (ROOT / stage_script).read_bytes()
+    if sha256(script).hexdigest().upper() not in (ROOT / 'src/Driver.cs').read_text(encoding='utf-8-sig'):
+        raise ValueError('Update the stage script pin in Driver.cs')
+    files[stage_script] = script
+    return files
+
+
 def stage(kit, out):
-    # Native dependencies are intentionally unchanged in this panel release.
-    # Never package arbitrary working copies, signing material, logs or saves.
+    # Verify the complete pinned archive, then stage a closed set of replacements.
     if digest(kit) != BASE_SHA:
         raise ValueError('Expected the original GitHub release asset ' + KIT)
+    current = catalog((ROOT/'src/payload.sha256').read_bytes())
     with ZipFile(kit) as archive:
         listing = archive.read('SHA256SUMS.txt').decode('ascii').splitlines()
         entries = {name: h for h, name in (line.split('  ', 1) for line in listing)}
-        if len(entries) != len(listing) or set(entries) | {'SHA256SUMS.txt'} != set(archive.namelist()):
+        if (len(entries) != len(listing) or len(entries)+1 != len(archive.namelist())
+                or set(entries) | {'SHA256SUMS.txt'} != set(archive.namelist())):
             raise ValueError('Unexpected archive manifest')
+        replacements = local_files(catalog(archive.read('src/payload.sha256')), current)
         for name, expected in entries.items():
             data = archive.read(name)
             if sha256(data).hexdigest() != expected:
                 raise ValueError(name)
-            if name in ('src/payload.sha256', 'src/Sign.ps1', 'ps4gpu/set-stage.cmd', 'ps4gpu/set-stage.ps1'):
-                if (ROOT / name).read_bytes() != data:
-                    raise ValueError('Source differs from the locked driver kit: ' + name)
+            if name in ('src/Sign.ps1', 'ps4gpu/set-stage.cmd') and (ROOT / name).read_bytes() != data:
+                raise ValueError('Source differs from the locked driver kit: ' + name)
             if name.startswith(('Panel/', 'ps4gpu/', 'Gladius/', 'SoftwareGL/')) and name != 'Panel/Liverpool.exe':
                 target = out / name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(data)
-    for line in (ROOT / 'src/payload.sha256').read_text().splitlines():
-        device, name, expected = line.split()
+                target.write_bytes(replacements.pop(name, data))
+        if replacements:
+            raise ValueError('Missing base entries for ' + ', '.join(replacements))
+    for (device, name), expected in current.items():
         folder = {'9924': 'Gladius/9924', '9924-render': 'Gladius/9924/Render'}.get(device, 'ps4gpu')
         if digest(out / folder / name) != expected:
             raise ValueError(device + ' ' + name)
@@ -126,7 +201,7 @@ if __name__ == '__main__':
     cli = ArgumentParser(description=__doc__)
     cli.add_argument('--kit', type=Path, default=ROOT / KIT)
     cli.add_argument('--iscc', type=Path, default=BUILD / 'inno711/ISCC.exe')
-    cli.add_argument('--out', type=Path, default=BUILD / 'setup92')
+    cli.add_argument('--out', type=Path, default=BUILD / 'setup93')
     cli.add_argument('--smoke', action='store_true', help='also build a private, non-admin test installer')
     cli.add_argument('--smoke-only', action='store_true', help='build only the private installer')
     build(cli.parse_args())

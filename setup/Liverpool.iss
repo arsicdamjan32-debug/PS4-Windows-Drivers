@@ -1,5 +1,6 @@
 ; Build through setup/build.py. Only files from the verified manifest are included.
 #define Product "Liverpool Graphics"
+#define PanelVersion "0.9.3"
 #define Repo "https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers"
 #ifdef Smoke
   #define Location "{src}\PrivateInstall"
@@ -23,12 +24,12 @@ AppId=Liverpool.Graphics.PS4
 PrivilegesRequired=admin
 #endif
 AppName={#Product}
-AppVersion=0.9.2
+AppVersion={#PanelVersion}
 AppPublisher=Liverpool community project
 AppPublisherURL={#Repo}
 AppSupportURL={#Repo}/issues
 AppUpdatesURL={#Repo}/releases
-VersionInfoVersion=0.9.2.0
+VersionInfoVersion={#PanelVersion}.0
 VersionInfoDescription=Liverpool Graphics Setup
 SetupArchitecture=x64
 ArchitecturesAllowed=x64os
@@ -38,7 +39,10 @@ DefaultDirName={#Location}
 UsePreviousAppDir=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-DisableWelcomePage=no
+; Show the console check and shortcuts together on the only options page.
+DisableWelcomePage=yes
+DisableReadyPage=yes
+UsePreviousTasks=yes
 UninstallDisplayIcon={app}\Panel\Liverpool.exe
 UninstallDisplayName=Liverpool Graphics
 AppMutex=Local\Liverpool.Graphics.Panel
@@ -54,7 +58,7 @@ WizardImageFile={#Work}\hero.png
 WizardSmallImageFile={#Work}\small.png
 Compression=lzma2/normal
 SolidCompression=yes
-OutputBaseFilename=Liverpool-Setup-v0.9.2-x64
+OutputBaseFilename=Liverpool-Setup-v{#PanelVersion}-x64
 
 [LangOptions]
 DialogFontName=Segoe UI
@@ -63,20 +67,18 @@ WelcomeFontName=Segoe UI
 WelcomeFontSize=18
 
 [Messages]
-WelcomeLabel1=Liverpool Graphics
-WizardSelectTasks=Shortcuts and startup
-SelectTasksDesc=Choose how to open the panel.
-SelectTasksLabel2=Choose shortcuts for all users. Run Setup again to change these options or repair the installation.
-ReadyLabel1=Install the control panel and local driver packages
+WizardSelectTasks=Liverpool Graphics {#PanelVersion}
+SelectTasksDesc=Windows x64
+SelectTasksLabel2=Setup keeps your game profiles and active driver.
 FinishedHeadingLabel=Liverpool Graphics is ready
-FinishedLabel=Open Liverpool from Start or your desktop. Click its tray icon once to bring the panel back. Driver changes require a separate confirmation in GPU setup.
+FinishedLabel=Open Liverpool from Start or your desktop. Click the tray icon once to bring the panel back.
 SetupAppRunningError=Close %1 before continuing.%n%nRight-click the Liverpool tray icon and choose Exit, or press Alt+F4 in the panel. Close Compact if it is running. Then click OK.
 UninstallAppRunningError=Close %1 before removing it.%n%nRight-click the Liverpool tray icon and choose Exit, or press Alt+F4 in the panel. Then click OK.
 ConfirmUninstall=Remove %1 and its shortcuts?%n%nWindows drivers, local test certificates and game profiles stay in place. See INSTALL.md before removing an active display driver.
 
 [Tasks]
-Name: "desktop"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts"
-Name: "tray"; Description: "Start in the system &tray when users sign in"; GroupDescription: "Startup"; Flags: unchecked; Check: FullPanel
+Name: "desktop"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts for all users"
+Name: "tray"; Description: "Start in the system &tray at sign-in"; GroupDescription: "Shortcuts for all users"; Flags: unchecked; Check: FullPanel
 
 [Files]
 #include Work + "\files.iss"
@@ -96,7 +98,7 @@ Name: "{#StartMenu}\Liverpool Compact"; Filename: "{app}\Panel\Compact.exe"; Wor
 Name: "{#Startup}\Liverpool Graphics"; Filename: "{app}\Panel\Liverpool.exe"; Parameters: "--tray"; WorkingDir: "{app}\Panel"; Tasks: tray; Check: FullPanel
 
 [Run]
-Filename: "{app}\Panel\Liverpool.exe"; Parameters: "--setup"; WorkingDir: "{app}\Panel"; Description: "Open GPU setup for this PS4"; Flags: postinstall runasoriginaluser nowait skipifsilent; Check: ConsoleDetected
+Filename: "{app}\Panel\Liverpool.exe"; Parameters: "--setup"; WorkingDir: "{app}\Panel"; Description: "Open GPU setup to check this PS4"; Flags: postinstall runasoriginaluser nowait skipifsilent; Check: ConsoleDetected
 Filename: "{app}\Panel\Liverpool.exe"; WorkingDir: "{app}\Panel"; Description: "Launch Liverpool Graphics"; Flags: postinstall runasoriginaluser nowait skipifsilent; Check: PanelOnly
 Filename: "{app}\Panel\Compact.exe"; WorkingDir: "{app}\Panel"; Description: "Launch Liverpool Compact"; Flags: postinstall runasoriginaluser nowait skipifsilent; Check: CompactOnly
 
@@ -104,7 +106,7 @@ Filename: "{app}\Panel\Compact.exe"; WorkingDir: "{app}\Panel"; Description: "La
 var
   Compact, Console, Repair, Incomplete: Boolean;
   VerifiedFiles: Integer;
-  Summary, Advice: String;
+  Summary, Action: String;
 
 function FullPanel: Boolean;
 begin Result := not Compact; end;
@@ -174,6 +176,9 @@ begin
   Result := 103;
 #ifdef Smoke
   if ExpandConstant('{param:TestCompact|0}') = '1' then Exit;
+  if ExpandConstant('{param:TestPro|0}') = '1' then begin Result := 79924; Exit; end;
+  if ExpandConstant('{param:TestSlim|0}') = '1' then begin Result := 19923; Exit; end;
+  if ExpandConstant('{param:TestOffline|0}') = '1' then begin Result := 100; Exit; end;
 #endif
   if not RegQueryDWordValue(HKLM64, 'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full',
                             'Release', Release) or (Release < 528040) then Exit;
@@ -187,7 +192,7 @@ end;
 procedure InitializeWizard;
 var
   Code, Id, Flags: Integer;
-  Model, Status: String;
+  Model, Status, Advice, Previous: String;
 begin
   Repair := FileExists(ExpandConstant('{#Location}\unins000.dat'));
   Code := Detect;
@@ -202,38 +207,56 @@ begin
   end;
   Console := (Model <> '') and (Code > 0) and (Flags <= 7);
   Compact := (not Console) and (Code <> 100) and (Code <> 101) and (Code <> 102);
-  if Repair then WizardForm.WelcomeLabel1.Caption := 'Repair Liverpool Graphics';
+  Action := 'Install';
+  if Repair then begin
+    Action := 'Repair';
+    if GetVersionNumbersString(ExpandConstant('{#Location}\Panel\Liverpool.exe'), Previous) then begin
+#ifdef Smoke
+      if ExpandConstant('{param:TestUpgrade|0}') = '1' then Previous := '0.9.2.0';
+#endif
+      if Previous <> '{#PanelVersion}.0' then Action := 'Update';
+    end;
+  end;
   if Compact then begin
     Summary := 'Compact mode   /   Full panel unavailable';
-    Advice := 'Setup will link to the native launcher. Restore .NET Framework 4.8 and Windows graphics components, then run Setup again for GPU setup, profiles and tray controls.';
-    WizardForm.FinishedLabel.Caption := 'The shortcuts open Liverpool Compact. Restore the full Windows runtime and run Setup again to use GPU setup.';
+    Advice := 'Shortcuts will open the limited launcher. Restore .NET Framework 4.8 and Windows graphics components, then rerun Setup for driver controls.';
+    WizardForm.FinishedHeadingLabel.Caption := 'Liverpool Compact is ready';
+    WizardForm.FinishedLabel.Caption := Advice;
   end else if Console then begin
     Summary := Model + '   /   1002:' + IntToStr(Id);
     Status := '';
-    if (Flags and 1) = 0 then Status := Status + '  42EDK II';
-    if (Flags and 4) = 0 then Status := Status + '  PS4F';
-    if (Flags and 2) = 0 then Status := Status + '  Test Mode';
+    if (Flags and 1) = 0 then Status := Status + ', 42EDK II';
+    if (Flags and 4) = 0 then Status := Status + ', PS4F firmware';
+    if (Flags and 2) = 0 then Status := Status + ', Test Mode';
     if not FileExists(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe')) then
-      Status := Status + '  PowerShell';
-    if Status = '' then Advice := 'GPU setup will recheck this console and offer available driver options.'
-    else Advice := 'Check these items before changing drivers.' + Status + '.';
-    Advice := Advice + ' Keep a recovery USB ready. Experimental drivers can interrupt HDMI or freeze Windows.';
+      Status := Status + ', Windows PowerShell';
+    if Status = '' then
+      Advice := 'Use GPU setup after installation to check your driver. Changing it requires separate approval.'
+    else begin
+      Delete(Status, 1, 2);
+      Advice := 'Before changing drivers, check ' + Status + '. You can still open the panel and save a report.';
+    end;
+    WizardForm.FinishedLabel.Caption := Advice + #13#10#13#10 +
+      'Driver changes can interrupt HDMI. Keep a recovery USB ready.';
   end else begin
     case Code of
       100: Summary := 'Panel only   /   No PS4 GPU detected';
       101: Summary := 'Panel only   /   Conflicting display IDs';
       else Summary := 'Panel only   /   Device check unavailable';
     end;
-    Advice := 'You can open the dashboard and use the game launcher. GPU installation requires a matching PS4, PS4 Slim or PS4 Pro running 42EDK II.';
+    Advice := 'The dashboard and launcher are available. Driver setup requires one supported PS4 display adapter running under 42EDK II.';
+    WizardForm.FinishedLabel.Caption := Advice;
   end;
-  WizardForm.WelcomeLabel2.Caption := 'VERSION  0.9.2     /     WINDOWS  x64' + #13#10#13#10 + Summary + #13#10#13#10 + Advice + #13#10#13#10 +
-    'Setup copies the panel and driver files. It leaves your active display driver and boot settings unchanged.';
+  Log('Liverpool wizard ' + Action + ' / ' + Summary + ' / ' + Advice);
+  WizardForm.SelectTasksLabel.Caption := 'Setup copies the app and driver files. Your active driver, game profiles and boot settings stay in place.' + #13#10#13#10 + Advice;
+  WizardForm.IncTopDecHeight(WizardForm.TasksList, WizardForm.AdjustLabelHeight(WizardForm.SelectTasksLabel));
 end;
 
-function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
-  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+procedure CurPageChanged(CurPageID: Integer);
 begin
-  Result := Summary + NewLine + NewLine + WizardDirValue + NewLine + NewLine + MemoTasksInfo +
-            NewLine + NewLine + 'Reinstalling replaces packaged files and keeps game profiles.';
-  if Console then Result := Result + NewLine + 'Open GPU setup after installation to review driver changes.';
+  if CurPageID = wpSelectTasks then begin
+    WizardForm.PageNameLabel.Caption := Action + ' {#Product} {#PanelVersion}';
+    WizardForm.PageDescriptionLabel.Caption := Summary;
+    WizardForm.NextButton.Caption := '&' + Action;
+  end;
 end;

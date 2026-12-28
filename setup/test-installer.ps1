@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup92' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup93' }
 $dir = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $exe = Join-Path $dir 'Smoke-Liverpool.exe'
 $root = Join-Path $dir 'PrivateInstall'
@@ -11,7 +11,7 @@ if (Test-Path -LiteralPath $root) { throw 'Use a clean output directory for the 
 $hashes = Get-Content -LiteralPath $list
 $expected = $hashes.Count + 1
 $shell = New-Object -ComObject WScript.Shell
-function Invoke-LiverpoolSmoke([string]$name, [string]$options, [int]$code=0) {
+function Invoke-LiverpoolSmoke([string]$name, [string]$options, [int]$code=0, [string]$wizard='') {
     $log = Join-Path $dir ($name + '.log')
     $program = if ($name -eq 'remove') { Join-Path $root 'unins000.exe' } else { $exe }
     $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="' + $log + '" ' + $options
@@ -20,6 +20,7 @@ function Invoke-LiverpoolSmoke([string]$name, [string]$options, [int]$code=0) {
     $text = Get-Content -LiteralPath $log -Raw
     if ($text -match 'Exception message:|Internal error:|Verification error for') { throw "Unexpected error in $log" }
     if ($name -eq 'remove') { return }
+    if ($wizard -and $text -notmatch $wizard) { throw "Wrong wizard action or device advice in $log" }
     $count = if ($code -eq 0) { $expected } else { $expected - 1 }
     if (-not $text.Contains("Liverpool verified files $count of $expected")) { throw "Missing verification result in $log" }
     if ($code -eq 0 -and $text.Contains('Verification failed for')) { throw "Hash failure in $log" }
@@ -55,18 +56,18 @@ Test-LiverpoolLink 'Start\Liverpool Compact' 'Compact.exe'
 Test-LiverpoolLink 'Startup\Liverpool Graphics' ''
 # Corrupt one harmless file, then verify repair and both shortcut choices.
 [IO.File]::WriteAllText("$root\INSTALL.md", 'damaged fixture')
-Invoke-LiverpoolSmoke 'repair' '/TASKS="tray"'
+Invoke-LiverpoolSmoke 'repair' '/TASKS="tray" /TestPro=1' -wizard 'Liverpool wizard Repair / PS4 Pro +/ +1002:9924'
 Test-LiverpoolFiles
 Test-LiverpoolLink 'Startup\Liverpool Graphics' 'Liverpool.exe' '--tray'
 Test-LiverpoolLink 'Desktop\Liverpool Graphics' ''
-Invoke-LiverpoolSmoke 'compact' '/TestCompact=1 /TASKS="desktop"'
+Invoke-LiverpoolSmoke 'compact' '/TestCompact=1 /TASKS="desktop"' -wizard 'Liverpool wizard Repair / Compact mode'
 Test-LiverpoolLink 'Desktop\Liverpool Graphics' 'Compact.exe'
 Test-LiverpoolLink 'Start\Liverpool Graphics' 'Compact.exe'
 Test-LiverpoolLink 'Startup\Liverpool Graphics' ''
 Test-LiverpoolLink 'Start\GPU setup' ''
 # Inject a mismatched expected digest. No damaged files are actually executed.
-Invoke-LiverpoolSmoke 'mismatch' '/TestMismatch=1' 12
-Invoke-LiverpoolSmoke 'restore' '/TASKS="desktop"'
+Invoke-LiverpoolSmoke 'mismatch' '/TestMismatch=1 /TestSlim=1' 12 -wizard 'Liverpool wizard Repair / PS4 Slim +/ +1002:9923.*PS4F firmware, Test Mode'
+Invoke-LiverpoolSmoke 'restore' '/TASKS="desktop" /TestOffline=1 /TestUpgrade=1' -wizard 'Liverpool wizard Update / Panel only +/ +No PS4 GPU detected'
 Test-LiverpoolLink 'Desktop\Liverpool Graphics' 'Liverpool.exe'
 Test-LiverpoolLink 'Start\GPU setup' 'Liverpool.exe' '--setup'
 Test-LiverpoolFiles
