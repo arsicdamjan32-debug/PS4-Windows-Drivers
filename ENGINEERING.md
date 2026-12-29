@@ -1,3 +1,6 @@
+# Liverpool 0.9.5 development review
+
+The current update is documented in [VALIDATION-0.9.5.md](docs/VALIDATION-0.9.5.md). It fixes reproduced startup-confirmation and fence-lifetime ordering defects, improves failure guidance and preserves removal errors. Physical PS4 Pro power-off, full graphics acceleration and model-specific performance remain unverified. The following sections record earlier engineering work.
 # Liverpool 0.9.3 engineering review and bring-up
 
 This is an experimental development build for x64 Windows 10 build 19041 or later and Windows 11. No console, WHQL run, real driver installation, actual D3 transition or physical interrupt trace was available. Earlier sections below record previous versions and their limitations.

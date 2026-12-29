@@ -1,5 +1,13 @@
 # PS4 Windows Drivers
 
+## Current development work
+
+The working tree contains **0.9.5-test.1**, a local development build. It corrects startup-confirmation error handling, guard retention through stop, graphics-fence teardown ordering, overlapping Pro 2D requests and recovery launchers. Error details are selectable and scrollable. Runtime details now show known graphics overrides without exposing their values. The read-only collector includes a shutdown and reboot timeline.
+
+The latest reported Pro symptom is complete console power-off during full-WDDM startup. Its cause remains open. The supplied Slim CUH-2215B report describes recovered resets with upstream ps4gpu 1.0.2.0. Local version numbers do not establish a fix or upstream source ancestry. That failure also remains unverified on this build. No physical console acceptance is claimed. See [the development record](docs/VALIDATION-0.9.5.md) and [exact changed-file list](docs/CHANGES-0.9.5.md). The download links below still refer to the published 0.9.4 release.
+
+## Published 0.9.4 release
+
 **Liverpool Graphics 0.9.4 for PS4 Fat, Slim and Pro** | Windows x64 test release
 
 Liverpool is a community Windows graphics project for consoles booting [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects the graphics device, checks driver startup and lets you test each graphics API before launching a game. This project ships no AMD Software Adrenalin application or console firmware.

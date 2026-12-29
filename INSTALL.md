@@ -1,6 +1,8 @@
-# Liverpool Graphics 0.9.4 for Windows x64
+# Liverpool Graphics 0.9.5 for Windows x64
 
-Use **Liverpool-Setup-v0.9.4-x64.exe** for PS4 Fat, Slim and Pro. The ZIP contains the same installer. Extract it first. The source archives on GitHub are for developers.
+This is a local development build. It has no physical PS4 acceptance and has not been published as a release. The reported Pro power-off remains under investigation. See [the development verification record](docs/VALIDATION-0.9.5.md) before testing.
+
+Use **Liverpool-Setup-v0.9.5-x64.exe** for PS4 Fat, Slim and Pro. The ZIP contains the same installer. Extract it first. The source archives on GitHub are for developers.
 
 ## Install the panel
 
@@ -20,9 +22,9 @@ The full panel needs .NET Framework 4.8 and Windows graphics components. When th
 - On a detected console, the final launch option opens **GPU setup**. You can also use **Start > Liverpool Graphics > GPU setup** or **Home > GPU setup**. Review your model, firmware and Test Mode status. This separate action checks the actual adapter again before offering a driver. Confirming a driver installation can create a locally trusted test certificate.
 - For a first installation use the display option first. **Install + Stage 8** is an optional experiment on eligible systems. For an older ps4gpu, follow the **Return to Stage 0** prompt before updating. Follow the restart prompts and allow two minutes for desktop confirmation.
 - **Requested 8** only records a request. If startup is unconfirmed, save a report instead of repeating the request or rebooting in a loop. Verify live WDDM in D0 and run the graphics tests before trying a game.
-- See the [all-model recovery guide](ACCELERATION.md) or [PS4 Pro guide](PS4-PRO.md). This release includes new kernel binaries. Fat and Slim use ps4gpu 1.0.15.0. Pro uses ps4dod 1.0.0.13 for display or ps4gpu 1.1.0.10 for the optional rendering test. Do not mix drivers, stage scripts and panels from different versions.
+- See the [all-model recovery guide](ACCELERATION.md) or [PS4 Pro guide](PS4-PRO.md). This release includes new kernel binaries. Fat and Slim use ps4gpu 1.0.16.0. Pro uses ps4dod 1.0.0.14 for display or ps4gpu 1.1.0.11 for the optional rendering test. Do not mix drivers, stage scripts and panels from different versions.
 
-The reported Pro black-screen freeze, Slim game crashes and Slim D3D12 readback corruption remain unverified on the new build. Use the [current validation record](docs/VALIDATION-0.9.4.md) to distinguish host checks from console evidence.
+The reported Pro power-off, Slim recovered display resets, game crashes and D3D12 readback corruption remain unverified on the new build. Use the [current validation record](docs/VALIDATION-0.9.5.md) to distinguish host checks from console evidence.
 
 ## If the console froze before the panel opened
 
@@ -36,6 +38,8 @@ powershell.exe -NoProfile -File '.\native\collect-startup.ps1' -OutputFile $repo
 The collector preserves existing reports. Choose a different output filename if that file already exists. It reads allowlisted startup receipts and recent system-event metadata. It does not load the graphics driver or change boot policy, registry values, trust or hardware settings. Review the output before sharing it. Missing events or a missing bugcheck do not establish the cause of a hard freeze. A forced-shutdown event alone does not identify a driver fault. Then follow the model's recovery guide and confirm a stable Stage 0 desktop before any further test.
 
 ## Check the game's architecture and graphics API
+
+Open **Gaming > Advisors > Runtime details** to inspect known inherited graphics overrides. The view and saved report show names and set/unset state, with values hidden. Liverpool clears forced GL version variables for its children and preserves the listed Vulkan driver and layer overrides. External launches retain their own environment. A forced OpenGL 4.6 string or a present Vulkan loader file cannot establish API support.
 
 Use **Games > Check game** on the actual executable. Run **Graphics tests > Run x86** for a 32-bit game. A D3D9 game now receives a dedicated D3D9 HAL draw, readback and presentation test before a verified launch. Passing x64 OpenGL, Vulkan or D3D11 does not validate a 32-bit D3D9 game. Save the report with the D3D9 result and **Last launch** details if it exits. A failed D3D12 pixel comparison remains a failure, with additional mismatch information in this version. No runtime installer or local graphics wrapper is installed automatically.
 

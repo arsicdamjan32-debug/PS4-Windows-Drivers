@@ -1,11 +1,17 @@
-# Liverpool Graphics 0.9.3 | PS4 Pro guide
+# Liverpool Graphics 0.9.5 | PS4 Pro guide
+
+This is the local 0.9.5 development build. Console acceptance is pending. The reported Pro power-off and Slim recovered display resets remain unresolved. See [the validation record](docs/VALIDATION-0.9.5.md) for current findings.
 
 **Only for PS4 Pro CUH-7xxx with Gladius GPU 1002:9924 running Windows on 42EDK II.** The same installer covers every model. Fat and Slim owners should use the [all-model guide](ACCELERATION.md).
 
 > [!WARNING]
 > Experimental. Pro 3D has not been verified on a physical console. A driver failure can freeze Windows or leave HDMI blank. Back up Windows and prepare a recovery USB with Safe Mode access before installing. The package includes no AMD Adrenalin or firmware.
 
-## Changes in 0.9.3
+## Changes in 0.9.5
+
+Startup confirmation checks persistent record cleanup and guard rollback. Teardown halts the existing graphics and copy paths before releasing their shared fence. Recovery collection adds a bounded shutdown timeline, and installation errors remain selectable and scrollable. The launchers preserve child failures. Graphics environment details report inherited overrides without exposing their values or changing Windows settings. These changes do not establish that the reported console failures are fixed.
+
+## Features carried forward from 0.9.3
 
 - All three kernel packages changed. The display path checks progress before confirming startup. Move a window occasionally, refresh and check the current boot record. Waiting alone cannot confirm a desktop. A saved Stage 8 request can still lead to display-only mode.
 - WDDM follows new primary updates at the same address and bounds interrupt processing. The copy path protects the destination when a submitted transfer times out. If an unresolved transfer is reported, save a report and stop testing. Keep your recovery media available.
@@ -23,7 +29,7 @@
 
 ## Checking an existing installation
 
-Exit the old launcher from the tray. Extract the installer ZIP if needed. Run **Liverpool-Setup-v0.9.3-x64.exe** and open **Liverpool Graphics**. Leave the active driver in place for this check. The new panel can read Pro ps4gpu 1.1.0.5 through 1.1.0.8 without reinstalling. Open **Home > GPU setup**, check the Windows device status, then open **Graphics Tests > Startup details** and save a report. Prepare a recovery USB and a backup before any driver change or experimental restart.
+Exit the old launcher from the tray. Extract the installer ZIP if needed. Run **Liverpool-Setup-v0.9.5-x64.exe** and open **Liverpool Graphics**. Leave the active driver in place for this check. The new panel can read Pro ps4gpu 1.1.0.5 through 1.1.0.10 without reinstalling. Open **Home > GPU setup**, check the Windows device status, then open **Graphics Tests > Startup details** and save a report. Prepare a recovery USB and a backup before any driver change or experimental restart.
 
 **Requested 8** in the previous panel only tells you which stage was saved. It can stay at 8 across restarts. Do not press Stage 8 again. For an upgrade, follow the Stage 0 instructions below. If keeping the installed driver, use the current startup evidence on Home. Never restart based on the saved number alone.
 
@@ -35,12 +41,12 @@ Exit the old launcher from the tray. Extract the installer ZIP if needed. Run **
 | Live WDDM Stage 8 / D0 | Run **Draw test**, then **Graphics Tests > Run GPU tests**. Review the result for each API separately. |
 | Failed, inconsistent, unconfirmed or still display only with no queue after a restart | Stop restarting. Save a report. Use **Stage 0** and one restart for recovery, or follow the recovery instructions below if Windows is inaccessible. Never clear a crash guard manually. |
 
-For an **update** from an older ps4gpu with Stage 8 saved, use **GPU setup > Return to Stage 0**, restart once, wait two minutes and confirm a stable desktop. Choose **Update driver**. If you already have a confirmed Stage 0 desktop, start with **Update driver**. The new Pro render version is ps4gpu 1.1.0.9. If a matching prior attempt remains guarded, use the recovery update only when the panel offers it. It stays at Stage 0 while the driver confirms the desktop and archives the old attempt. Stop on incomplete records. Leave an active working driver in place if you only need diagnostics.
+For an **update** from an older ps4gpu with Stage 8 saved, use **GPU setup > Return to Stage 0**, restart once, wait two minutes and confirm a stable desktop. Choose **Update driver**. If you already have a confirmed Stage 0 desktop, start with **Update driver**. The new Pro render version is ps4gpu 1.1.0.11. If a matching prior attempt remains guarded, use the recovery update only when the panel offers it. It stays at Stage 0 while the driver confirms the desktop and archives the old attempt. Stop on incomplete records. Leave an active working driver in place if you only need diagnostics.
 
 ## Guided installation and games
 
 - On a Pro with valid Gladius PS4F firmware, Test Mode and a compatible Windows build, **Install + Stage 8** selects the experimental 3D driver and requests Stage 8 in one installation. Eligible starting points include Microsoft Basic Display, a missing package with a verified display hardware ID, or ps4dod 1.0.0.9 or 1.0.0.10. Cancel any pending 2D test first. Choose **Display only** where offered to stay on ps4dod.
-- Windows must select ps4gpu 1.1.0.9 on the same console with no previous driver state for an immediate request. The first load still checks the desktop. Open **GPU setup** after installation. If Stage 8 is saved, follow the table above without requesting it again. The panel never restarts Windows automatically.
+- Windows must select ps4gpu 1.1.0.11 on the same console with no previous driver state for an immediate request. The first load still checks the desktop. Open **GPU setup** after installation. If Stage 8 is saved, follow the table above without requesting it again. The panel never restarts Windows automatically.
 - On an update or when the installer cannot verify a clean start, use **Guided Stage 8** if offered. With the new driver at Stage 0, restart Windows, wait two minutes and reopen Liverpool within 48 hours. The prompt appears after a confirmed desktop and a clear startup guard. If you dismiss it, you can choose **Stage 8** from Home later. Never repeat an outstanding request.
 - **Gaming > Graphics > Require PS4 GPU** is on in the four named presets. For a supported x64 or x86 profiled game, the launcher checks the live adapter and power, then tests the APIs directly imported by the executable. Select an API if it loads libraries dynamically. A local graphics override or failed test stops this launch. For Geometry Dash with an OpenGL import, start with the OpenGL test. Remove a managed CPU comparison with **Check game > Undo CPU OpenGL**. Do not delete game files manually.
 - **Performance > Game 3D** samples Windows GPU engine activity for the launched process on the matching adapter. Keep the panel visible or enable the HUD or CSV. **Last launch** records the peak and sample count. Missing counters, brief runs and launches handed to another process can leave no samples. A probe pass alone cannot establish which renderer the game chose.
@@ -72,13 +78,13 @@ For an **update** from an older ps4gpu with Stage 8 saved, use **GPU setup > Ret
 
 1. Start with working HDMI on 42EDK II, x64 Windows build 19041 or later and Test Mode already enabled. Follow [the installation guide](INSTALL.md) to update the panel. Prepare recovery media before changing the driver.
 2. Open **Liverpool Graphics** normally. Confirm PS4 Pro and PCI ID 1002:9924. Choose **Save report** and keep the report for recovery. Stop if the hardware does not match.
-3. For an existing ps4gpu 1.1.0.0 through 1.1.0.8 installation, choose **Stage 0** and restart before using **Update driver**. Verify a stable Stage 0 desktop on ps4gpu 1.1.0.9 and proceed to step 3 of the optional test. For an older ps4dod driver cancel any pending 2D test first. If you need the Pro display driver, choose **Display only** when offered, **Install driver** or **Update driver**. The installer requests administrator approval and may create a trusted local signing certificate. Trust can persist after driver removal. Restart and check for a stable 1080p desktop on ps4dod 1.0.0.12 for two minutes. Save another report. You can stay here for display only.
+3. For an existing ps4gpu 1.1.0.0 through 1.1.0.10 installation, choose **Stage 0** and restart before using **Update driver**. Verify a stable Stage 0 desktop on ps4gpu 1.1.0.11 and proceed to step 3 of the optional test. For an older ps4dod driver cancel any pending 2D test first. If you need the Pro display driver, choose **Display only** when offered, **Install driver** or **Update driver**. The installer requests administrator approval and may create a trusted local signing certificate. Trust can persist after driver removal. Restart and check for a stable 1080p desktop on ps4dod 1.0.0.14 for two minutes. Save another report. You can stay here for display only.
 
 ## Optional Pro 3D test
 
 The experimental WDDM driver defaults to CPU desktop composition. Test each API and game architecture separately. A working desktop alone cannot confirm 3D acceleration.
 
-1. Check **GPU setup** for a Pro (1002:9924), valid Gladius PS4F headers for all eight images, Test Mode and a working display. Cancel any pending 2D test. If ps4gpu 1.1.0.9 is already installed, continue at step 3.
+1. Check **GPU setup** for a Pro (1002:9924), valid Gladius PS4F headers for all eight images, Test Mode and a working display. Cancel any pending 2D test. If ps4gpu 1.1.0.11 is already installed, continue at step 3.
 2. Choose **Install + Stage 8** when offered and confirm the model. This replaces the active display driver. Reopen **GPU setup** and save a report. Keep the desktop active for two minutes and refresh. A clean installation can queue Stage 8 during this first session. Wait while confirmation is pending.
 3. If the panel still shows a confirmed **Stage 0** with no outstanding request or guard, accept the guided prompt or select **Stage 8** once. Follow the table above. Only restart when the panel explicitly confirms the next step. If the queue is missing after the requested restart, stop and save a report. Do not retry a guarded attempt.
 4. Once **Stage 8 queued** and desktop stability are confirmed, the next restart attempts full WDDM. Wait two minutes and verify **Live WDDM Stage 8 / D0**. Run **Draw test**, then **Run GPU tests**. Save a report and remove private information before sharing. If WDDM is already live, skip further restarts.
