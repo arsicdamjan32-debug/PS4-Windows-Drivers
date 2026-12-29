@@ -1,8 +1,8 @@
-# Liverpool 0.9.5 development verification
+# Liverpool 0.9.5 prerelease verification
 
 ## Scope and release status
 
-This development update was built on December 29, 2026. It contains reproducible software corrections and clearer recovery diagnostics. It has no physical PS4 acceptance and has not been published as a GitHub release.
+This 0.9.5-test.1 prerelease was built on December 29, 2026. It contains reproducible software corrections and clearer recovery diagnostics. It has no physical PS4 acceptance. GitHub release assets include checksums and a verification summary for the packaged files.
 
 The reported PS4 Pro symptom is a complete console power-off during the restart that enables full WDDM. There is no reported blue screen or bugcheck. No new report from that failure or hardware trace was available for this update. Its cause remains open. The earlier reports cannot establish what happened in this build.
 
@@ -52,6 +52,8 @@ The INF changes update version and date only. Stage 0 remains the installation d
 Kernel builds compile 168 translation units plus the CRT for each target, followed by PE checks. New C fixtures extract the actual generated startup-confirmation and teardown functions. Their fault cases fail against the previous behavior and pass with the corrections.
 
 The final local family, Pro display and Pro WDDM builds pass PE checks. The integrated panel passes 1,083 checks with zero failures, and Compact self-test returns success. These graphics checks use the development PC's NVIDIA adapter and explicitly reject it as PS4 hardware. They do not establish console rendering. The installation manifest validates all 102 driver payload entries and the three current native panel helpers.
+
+The private installer smoke test passes first install, repair, desktop and Start shortcuts, tray startup, Compact fallback, corrupted-file rejection with exit 12, restore and complete application removal. Independent SHA-256 checks verify all 103 installed files. The packaged panel passes 1,083 checks and Compact returns success. This smoke test uses a private non-administrative installer with the same payload manifest. It does not install a Windows driver or alter boot or signing policy. The published installer is the ordinary administrator installer.
 
 The complete node-0 fixture runs actual generated GFX and SDMA submission functions for family and Pro WDDM. Each passes six groups and 1,000 deterministic mixed-root submissions, including deferred copies, ring pressure, VMID retirement and sequence wrap. Three temporary ordering mutations fail as expected. Its hardware interpreter remains a simulation and cannot reproduce the supplied Eden failure by itself.
 

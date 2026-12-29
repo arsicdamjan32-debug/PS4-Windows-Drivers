@@ -1,6 +1,6 @@
 # Liverpool Graphics 0.9.5 for Windows x64
 
-This is a local development build. It has no physical PS4 acceptance and has not been published as a release. The reported Pro power-off remains under investigation. See [the development verification record](docs/VALIDATION-0.9.5.md) before testing.
+This is the 0.9.5-test.1 prerelease. It has no physical PS4 acceptance. The reported Pro power-off and supplied Slim recovered resets remain under investigation. See [the verification record](docs/VALIDATION-0.9.5.md) before testing.
 
 Use **Liverpool-Setup-v0.9.5-x64.exe** for PS4 Fat, Slim and Pro. The ZIP contains the same installer. Extract it first. The source archives on GitHub are for developers.
 
@@ -63,4 +63,4 @@ The optional plan choice affects every application until the trial ends. It uses
 
 Exit Liverpool, then rerun the EXE to restore packaged files or change shortcut options. The installer leaves older portable folders alone. To remove the installed app, use **Settings > Apps > Liverpool Graphics > Uninstall**. This preserves game profiles under %LOCALAPPDATA%\Liverpool, any active Windows drivers and local test certificates. Use the recovery guide to roll back a driver separately before removing the panel. Removing the app alone cannot restore a failed display driver.
 
-This unofficial community package uses [Inno Setup](https://jrsoftware.org/isinfo.php). Driver notices and third-party license files are installed with the package. The [0.9.4 release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.4-test.1) contains the corresponding source for the unchanged vkd3d-proton binaries. Use the checksums that match your installer version.
+This unofficial community package uses [Inno Setup](https://jrsoftware.org/isinfo.php). Driver notices and third-party license files are installed with the package. The [0.9.5 prerelease](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.5-test.1) contains the corresponding source for the unchanged vkd3d-proton binaries. Use the checksums that match your installer version.

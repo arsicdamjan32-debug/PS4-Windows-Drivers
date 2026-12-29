@@ -1,6 +1,6 @@
-# Liverpool 0.9.5 development change record
+# Liverpool 0.9.5 prerelease change record
 
-This local update remains unpublished and has no physical PS4 acceptance. The reported Pro power-off and the supplied Slim recovered display resets remain open. See [VALIDATION-0.9.5.md](VALIDATION-0.9.5.md) for the incident context and hardware checklist.
+This 0.9.5-test.1 prerelease has no physical PS4 acceptance. The reported Pro power-off and the supplied Slim recovered display resets remain open. See [VALIDATION-0.9.5.md](VALIDATION-0.9.5.md) for the incident context and hardware checklist.
 
 ## Changes users can inspect
 
