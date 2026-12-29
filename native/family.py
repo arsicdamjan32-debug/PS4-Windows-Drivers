@@ -21,7 +21,7 @@ def generate(root,src,obj,pro):
     blit=runpy.run_path(str(root/'native/blit.py'))
     lifecycle=runpy.run_path(str(root/'native/lifecycle.py'))
     stage=runpy.run_path(str(root/'native/stage.py'))
-    common = ['wddm.c','perf_data.c','liverpool_ih.c']
+    common = ['guard.c','wddm.c','perf_data.c','liverpool_ih.c']
     variants = (['liverpool.c','liverpool_hw.c','display.c','liverpool_ucode.c'] if pro else
                 ['state_kernel.c','liverpool.c','liverpool_hw.c','liverpool_wddm.c','liverpool_caps.c',
                  'liverpool_ucode.c','liverpool_gmc.c','display.c','liverpool_paging.c','gfx.c','liverpool_sdma.c'])
@@ -523,8 +523,9 @@ static void WddmCopyColorRow(''')
         S->LiverpoolThermalLimits = 1;""")
         if name=='liverpool.c': code=runpy.run_path(str(root/'native/handoff.py'))['apply'](code,replace)
         code=blit['apply'](name,code,replace,pro)
-        if not pro:
+        if not pro or name=='guard.c':
             code=stage['harden'](name,code)
+        if not pro:
             code=fences['apply'](name,code,replace)
         code=counters['apply'](name,code,replace,pro)
         code=lifecycle['apply'](name,code,replace,pro)
@@ -559,9 +560,12 @@ def package(root,out,pro):
     for name in re.findall(r'^([\w.]+)\s*=',inf.split('[SourceDisksFiles]')[1].split('[Manufacturer]')[0],re.M):
         if name!='ps4gpu.sys':shutil.copy2(base/name,out/name)
     engines['package_engines'](root,out)
-    # Keep the maintained guarded request script. The upstream helper can re-arm a failed start.
-    script=root/'ps4gpu/set-stage.ps1'
-    if not script.is_file(): raise FileNotFoundError(script)
-    if script.resolve()!=(out/script.name).resolve(): shutil.copy2(script,out/script.name)
-    for f in ['set-stage.cmd','uninstall.cmd','uninstall.ps1','NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)
+    # Preserve the maintained request and removal error handling across rebuilds.
+    for name in ['set-stage.ps1','set-stage.cmd']:
+        script=root/'ps4gpu'/name
+        if not script.is_file(): raise FileNotFoundError(script)
+        if script.resolve()!=(out/script.name).resolve(): shutil.copy2(script,out/script.name)
+    for name in ['uninstall.ps1','uninstall.cmd']:
+        shutil.copy2(root/'native'/name,out/name)
+    for f in ['NOTICE.txt','ps4-liverpool.patch']:shutil.copy2(base/f,out/f)
     shutil.copytree(base/'licenses',out/'licenses',dirs_exist_ok=True)

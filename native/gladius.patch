@@ -1,3 +1,69 @@
+--- a/driver/kmd/guard.c
++++ b/driver/kmd/guard.c
+@@ -15,6 +15,7 @@
+ // 0.7.1 it is safe up to DISPATCH_LEVEL, because the M7 submission and DPC paths log.
+ #include <ntifs.h>
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "bc250kmd_escape.h"
+ #include "wave_snapshot.h"
+ #include "guard_keep_prune.h"
+@@ -1304,16 +1305,49 @@
+ static void GuardStartConfirmed(void);
+ 
+ // Used only after the typed health policy has accepted the live start identity.
++void Ps4RetainStartCount(void)
++{
++    // A prior start may have confirmed this boot. This attempt failed its
++    // own confirmation, so its count must survive an orderly stop as well.
++    // Consume only this attempt's eligibility to return a count.
++    g_StartCounted = FALSE;
++    GuardLog("guard: failed confirmation retains this start count through orderly stop");
++}
++
+ NTSTATUS GuardConfirmStartDurable(void)
+ {
+     HANDLE key;
+-    NTSTATUS status=OpenParameters(&key);
+-    if (!NT_SUCCESS(status)) return status;
+-    status=WriteDword(key,L"UnconfirmedStarts",0);
+-    if (NT_SUCCESS(status)) status=ZwFlushKey(key);
+-    ZwClose(key);
++    ULONG previous = 0, stored = 0;
++    NTSTATUS status = DriverStateRawNumber(L"UnconfirmedStarts", &previous);
++
++    if (!NT_SUCCESS(status)) { Ps4RetainStartCount(); return status; }
++    status = OpenParameters(&key);
++    if (NT_SUCCESS(status)) {
++        status = WriteDword(key,L"UnconfirmedStarts",0);
++        if (NT_SUCCESS(status)) status = ZwFlushKey(key);
++        ZwClose(key);
++    }
++    if (NT_SUCCESS(status)) status = DriverStateRawNumber(L"UnconfirmedStarts", &stored);
++    if (NT_SUCCESS(status) && stored != 0) status = STATUS_DATA_ERROR;
+     GuardLog("guard: healthy start confirmation persistence 0x%08X",status);
+-    if (NT_SUCCESS(status)) GuardStartConfirmed();
++    if (NT_SUCCESS(status)) {
++        GuardStartConfirmed();
++    } else {
++        Ps4RetainStartCount();
++        // A failed write or flush may have already stored zero. The stage
++        // record has been cleared, so restore the count before returning.
++        // A guard-only repeat may have started at zero. A failed repeat
++        // conservatively leaves one unconfirmed start.
++        const ULONG held = previous ? previous : 1;
++        NTSTATUS restore = GuardStoreSetting(L"UnconfirmedStarts", held);
++        if (NT_SUCCESS(restore)) restore = DriverStateRawNumber(L"UnconfirmedStarts", &stored);
++        if (NT_SUCCESS(restore) && stored != held) restore = STATUS_DATA_ERROR;
++        if (NT_SUCCESS(restore))
++            GuardLog("guard: guard count restored to %lu after confirmation failure", held);
++        else
++            GuardLog("guard: confirmation failed 0x%08X, guard restore failed 0x%08X, persistence uncertain",
++                     (ULONG)status, (ULONG)restore);
++    }
+     return status;
+ }
+ 
 --- a/driver/kmd/wddm.c
 +++ b/driver/kmd/wddm.c
 @@ -8,6 +8,9 @@
@@ -958,7 +1024,19 @@
  }
  
  // A start on either table: keep Ps4GpuFullTableArm in step with the request. Returns the level the bring-up levels
-@@ -586,6 +574,7 @@
+@@ -375,8 +363,10 @@
+ {
+     // Linux's hw_fini order, the reverse of the bring-up: SDMA, GFX, IH, GMC.
+     LvpSdmaStop(Hw, Quiet);
+-    if (!Quiet) LvpWddmRelease(Hw);     // the paging node's memory, now that SDMA no longer reads it
+     LvpGfxStop(Hw, Quiet);
++    // Node0Fence also serves GFX waits and completion writes. The bounded
++    // WDDM drain can expire with those packets still pending.
++    if (!Quiet) LvpWddmRelease(Hw);
+     LvpVmStop(Hw, Quiet);       // after the CP is halted: nothing runs in VMID 1 any more
+     LvpIhStop(Hw, Quiet);
+     LvpGartDisable(Hw, Quiet);
+@@ -586,6 +576,7 @@
  void LiverpoolStageQuiesce(_Inout_ BC250_DEVICE* Device)
  {
      LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;

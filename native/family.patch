@@ -1,3 +1,69 @@
+--- a/driver/kmd/guard.c
++++ b/driver/kmd/guard.c
+@@ -15,6 +15,7 @@
+ // 0.7.1 it is safe up to DISPATCH_LEVEL, because the M7 submission and DPC paths log.
+ #include <ntifs.h>
+ #include "bc250kmd.h"
++#include "ps4_model.h"
+ #include "bc250kmd_escape.h"
+ #include "wave_snapshot.h"
+ #include "guard_keep_prune.h"
+@@ -1304,16 +1305,49 @@
+ static void GuardStartConfirmed(void);
+ 
+ // Used only after the typed health policy has accepted the live start identity.
++void Ps4RetainStartCount(void)
++{
++    // A prior start may have confirmed this boot. This attempt failed its
++    // own confirmation, so its count must survive an orderly stop as well.
++    // Consume only this attempt's eligibility to return a count.
++    g_StartCounted = FALSE;
++    GuardLog("guard: failed confirmation retains this start count through orderly stop");
++}
++
+ NTSTATUS GuardConfirmStartDurable(void)
+ {
+     HANDLE key;
+-    NTSTATUS status=OpenParameters(&key);
+-    if (!NT_SUCCESS(status)) return status;
+-    status=WriteDword(key,L"UnconfirmedStarts",0);
+-    if (NT_SUCCESS(status)) status=ZwFlushKey(key);
+-    ZwClose(key);
++    ULONG previous = 0, stored = 0;
++    NTSTATUS status = DriverStateRawNumber(L"UnconfirmedStarts", &previous);
++
++    if (!NT_SUCCESS(status)) { Ps4RetainStartCount(); return status; }
++    status = OpenParameters(&key);
++    if (NT_SUCCESS(status)) {
++        status = WriteDword(key,L"UnconfirmedStarts",0);
++        if (NT_SUCCESS(status)) status = ZwFlushKey(key);
++        ZwClose(key);
++    }
++    if (NT_SUCCESS(status)) status = DriverStateRawNumber(L"UnconfirmedStarts", &stored);
++    if (NT_SUCCESS(status) && stored != 0) status = STATUS_DATA_ERROR;
+     GuardLog("guard: healthy start confirmation persistence 0x%08X",status);
+-    if (NT_SUCCESS(status)) GuardStartConfirmed();
++    if (NT_SUCCESS(status)) {
++        GuardStartConfirmed();
++    } else {
++        Ps4RetainStartCount();
++        // A failed write or flush may have already stored zero. The stage
++        // record has been cleared, so restore the count before returning.
++        // A guard-only repeat may have started at zero. A failed repeat
++        // conservatively leaves one unconfirmed start.
++        const ULONG held = previous ? previous : 1;
++        NTSTATUS restore = GuardStoreSetting(L"UnconfirmedStarts", held);
++        if (NT_SUCCESS(restore)) restore = DriverStateRawNumber(L"UnconfirmedStarts", &stored);
++        if (NT_SUCCESS(restore) && stored != held) restore = STATUS_DATA_ERROR;
++        if (NT_SUCCESS(restore))
++            GuardLog("guard: guard count restored to %lu after confirmation failure", held);
++        else
++            GuardLog("guard: confirmation failed 0x%08X, guard restore failed 0x%08X, persistence uncertain",
++                     (ULONG)status, (ULONG)restore);
++    }
+     return status;
+ }
+ 
 --- a/driver/kmd/wddm.c
 +++ b/driver/kmd/wddm.c
 @@ -8,6 +8,11 @@
@@ -1142,7 +1208,7 @@
      NTSTATUS status;
 --- a/driver/kmd/liverpool.c
 +++ b/driver/kmd/liverpool.c
-@@ -26,8 +26,32 @@
+@@ -26,8 +26,34 @@
  // arriving for LIVERPOOL_CONFIRM_SECONDS (LiverpoolPresented). That covers a crash or a hang in the start and in
  // the first minute of the desktop. It does not cover a driver that runs while the screen stays black.
  #include "bc250kmd.h"
@@ -1155,6 +1221,8 @@
 +#define PS4_START_IMPLEMENTATION
 +#include "ps4_start.h"
 +extern void Ps4ReportQueue(BC250_DEVICE*);
++extern NTSTATUS Ps4ConfirmStageRecord(BC250_DEVICE*);
++extern void Ps4RetainStartCount(void);
 +extern void Ps4CancelQueue(NTSTATUS);
 +extern void Ps4ConfirmQueue(BC250_DEVICE*, NTSTATUS);
 +extern void Ps4FinishQueue(BC250_DEVICE*, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, BOOLEAN);
@@ -1175,7 +1243,7 @@
  
  // ---- the console log -----------------------------------------------------------------------------------------
  
-@@ -154,6 +178,16 @@
+@@ -154,6 +180,16 @@
  }
  
  // What Windows assigned: FALSE when there is no interrupt resource at all.
@@ -1192,7 +1260,7 @@
  static BOOLEAN ProbeInterrupt(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* Message)
  {
      PCM_RESOURCE_LIST list = Device->DeviceInfo.TranslatedResourceList;
-@@ -161,14 +195,19 @@
+@@ -161,14 +197,19 @@
      ULONG i, j;
  
      *Message = FALSE;
@@ -1215,7 +1283,7 @@
          }
      }
      if (!found) GuardLog("liverpool: no interrupt resource");
-@@ -189,8 +228,10 @@
+@@ -189,8 +230,10 @@
                                                  LVP_BAR5_CONFIG_OFFSET, sizeof(bar), &read);
      if (!NT_SUCCESS(status) || read != sizeof(bar)) return NT_SUCCESS(status) ? STATUS_DEVICE_DATA_ERROR : status;
      if ((bar & 1) != 0 || (bar & ~0xFul) == 0) return STATUS_DEVICE_CONFIGURATION_ERROR;
@@ -1227,7 +1295,7 @@
          for (j = 0; j < partial->Count; j++) {
              PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[j];
              if (d->Type == CmResourceTypeMemory && d->u.Memory.Length >= LVP_PROBE_BYTES &&
-@@ -217,6 +258,7 @@
+@@ -217,6 +260,7 @@
      PHYSICAL_ADDRESS bar;
      const UCHAR* mmio;
      ULONG hTotal, vTotal, hBlank, vBlank, crtc, blank, enable, control, low, high, pitch, xEnd, yEnd, viewport;
@@ -1235,7 +1303,7 @@
      ULONG location, offset, ihRing, ihControl, ihRptr, ihWptr;
      ULONGLONG surface, vramMc, vramCpu, expected;
      BOOLEAN message = FALSE, interrupt;
-@@ -227,14 +269,22 @@
+@@ -227,14 +271,22 @@
      RtlZeroMemory(Scanout, sizeof(*Scanout));
      interrupt = ProbeInterrupt(Device, &message);
      *Message = interrupt && message;
@@ -1259,7 +1327,7 @@
          GuardLog("liverpool: probe skipped, BAR5 0x%llX not mapped", (ULONGLONG)bar.QuadPart);
          return STATUS_SUCCESS;
      }
-@@ -254,6 +304,9 @@
+@@ -254,6 +306,9 @@
      viewport = ProbeRead(mmio, LVP_VIEWPORT_SIZE);
      location = ProbeRead(mmio, LVP_MC_VM_FB_LOCATION);
      offset = ProbeRead(mmio, LVP_MC_VM_FB_OFFSET);
@@ -1269,7 +1337,7 @@
      ihRing = ProbeRead(mmio, LVP_IH_RB_CNTL);
      ihControl = ProbeRead(mmio, LVP_IH_CNTL);
      ihRptr = ProbeRead(mmio, LVP_IH_RB_RPTR);
-@@ -278,7 +331,25 @@
+@@ -278,7 +333,25 @@
      GuardLog("liverpool: ih ring 0x%08X control 0x%08X rptr 0x%X wptr 0x%X", ihRing, ihControl, ihRptr, ihWptr);
      // What the hardware scans out, as a POST display: the CRTC runs unblanked, the primary surface is on, 32 bits a
      // pixel (GRPH_DEPTH 2), inside VRAM. Read only; liverpool.c uses it when dxgkrnl hands over no POST display.
@@ -1296,7 +1364,7 @@
          Scanout->Width = xEnd;
          Scanout->Height = yEnd;
          Scanout->Pitch = LvpScanoutPitch(crtc, blank, enable, control, pitch, xEnd, yEnd, expected);
-@@ -303,6 +374,10 @@
+@@ -303,6 +376,10 @@
  #define LIVERPOOL_CONFIRM_PRESENTS 32u
  
  // One adapter owns this image (adapter_owner.c), and dxgkrnl serializes its presents against start and stop.
@@ -1307,7 +1375,7 @@
  static ULONGLONG g_FirstPresent;
  static ULONG g_Presents;
  static BOOLEAN g_Confirmed;
-@@ -316,11 +391,13 @@
+@@ -316,11 +393,13 @@
  static ULONG g_PictureNowSeen;
  #endif
  
@@ -1323,7 +1391,7 @@
      LiverpoolStagePresented(Device);
      // The picture check (wddm.c WddmLiverpoolPictureDump): at the first present 20 s and 90 s into the start, on the
      // full table, when the raw state value Ps4GpuPictureDump is not 0 (hwtest.py sets it).
-@@ -346,18 +423,28 @@
+@@ -346,18 +425,30 @@
      now = KeQueryInterruptTime();
      if (g_Presents == 0) g_FirstPresent = now;
      if (g_Presents < LIVERPOOL_CONFIRM_PRESENTS) g_Presents++;
@@ -1342,11 +1410,13 @@
 -    LiverpoolStageConfirm(Device);
 -    InteropStartConfirmed(Device);
 +    {
-+        NTSTATUS confirmed = GuardConfirmStartDurable();
++        NTSTATUS confirmed = Ps4ConfirmStageRecord(Device);
++        if (!NT_SUCCESS(confirmed)) Ps4RetainStartCount();
++        else confirmed = GuardConfirmStartDurable();
++        if (NT_SUCCESS(confirmed)) LiverpoolStageConfirm(Device);
 +        GuardLog("liverpool: start confirmation 0x%08X", (ULONG)confirmed);
 +        Ps4ConfirmQueue(Device, confirmed);
 +        if (NT_SUCCESS(confirmed)) {
-+            LiverpoolStageConfirm(Device);
 +            InteropStartConfirmed(Device);
 +        }
 +        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);
@@ -1362,7 +1432,7 @@
  }
  
  // ---- the device life cycle ------------------------------------------------------------------------------------
-@@ -393,7 +480,7 @@
+@@ -393,7 +484,7 @@
      // The full table must name the real timing of the mode it keeps (dxgkrnl refuses unspecified frequencies there:
      // EnumVidPnCofuncModality failed with STATUS_GRAPHICS_INVALID_FREQUENCY on the console). The firmware (Ps4Pkg's
      // GOP) sets CEA-861 VIC 16, 1920x1080 in 2200x1125 at 148.5 MHz; the CRTC totals read above confirm it.
@@ -1371,7 +1441,7 @@
          D3DKMDT_VIDEO_SIGNAL_INFO* signal = &Device->InheritedSignal;
          RtlZeroMemory(signal, sizeof(*signal));
          signal->VideoStandard = D3DKMDT_VSS_OTHER;
-@@ -438,6 +525,9 @@
+@@ -438,6 +529,9 @@
          GuardLog("liverpool: start refused, state activation 0x%08X", (ULONG)status);
          return status;
      }
@@ -1381,7 +1451,7 @@
      GuardStage(StageStartEnter);
      GuardLogKeepEpisode(L"start");
      GuardRecordStartAttempt();
-@@ -452,6 +542,7 @@
+@@ -452,6 +546,7 @@
          // starts over, and the start goes on as stage 0. On the full table (which DriverEntry only takes with a
          // count of 0) there is no stage 0; it starts as it is, once, and the record keeps the next load off it.
          LiverpoolStageStop(Device);
@@ -1389,7 +1459,7 @@
          GuardStage(StageRefusedByGuard);
          GuardLog("liverpool: guard refused the start (0x%08X): count reset, this start runs as stage 0", (ULONG)status);
          GuardResetUnconfirmedStarts();
-@@ -514,12 +605,18 @@
+@@ -514,12 +609,18 @@
                                                  &bytes);
      Device->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
      GuardLog("liverpool: PCI %04lX:%04lX, read 0x%08X", Device->PciId & 0xFFFFu, Device->PciId >> 16, (ULONG)status);
@@ -1410,7 +1480,7 @@
      GuardStartStep(L"AcquirePostDisplayOwnership");
      status = Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle, &Device->Post);
      GuardStartStep(L"PostDisplayGeometry");
-@@ -530,9 +627,11 @@
+@@ -530,9 +631,11 @@
      // display to hand over (after a full-table run, or any owner that did not hand it back).
      GuardStartStep(L"LiverpoolProbe");
      probeStatus = LiverpoolProbe(Device, &bar, &barBytes, &message, &scanout);
@@ -1424,7 +1494,7 @@
              status = STATUS_SUCCESS;
              GuardLog("liverpool: no POST display from dxgkrnl; the hardware scans out %lux%lu pitch %lu at 0x%llX: "
                       "inherited from the display engine", scanout.Width, scanout.Height, scanout.Pitch,
-@@ -552,11 +651,15 @@
+@@ -552,11 +655,15 @@
      GuardStage(StageStartPostDisplayAcquired);
  
      GuardStartStep(L"DisplayMapFramebuffer");
@@ -1440,7 +1510,7 @@
      GuardStage(StageStartFramebufferMapped);
  
      status = probeStatus;
-@@ -571,19 +674,51 @@
+@@ -571,19 +678,51 @@
      // Stage 1, when asked for: the engines behind the display. It cannot fail the start; whatever it could not
      // bring up is taken down again and the device starts as it does at stage 0 (liverpool_hw.c).
      GuardStartStep(L"LiverpoolStage");
@@ -1493,7 +1563,7 @@
      if (Device->FullWddm) {
          GuardLog("liverpool: started, FULL WDDM TABLE, paging node on SDMA0, presents by page flip (copies on SDMA1)");
          // What Windows shows as the adapter's memory (HardwareInformation.*): the carve-out. Without it the adapter
-@@ -602,15 +737,19 @@
+@@ -602,15 +741,19 @@
      StartHealthClose(Device);
      GuardStage(StageStartFailed);
      GuardRecordStartFailed(status);
@@ -1514,7 +1584,7 @@
      GuardRecordStopBegin(Device);
      GuardStage(StageStopEnter);
      GuardLogKeepEpisode(L"stop");
-@@ -633,6 +772,9 @@
+@@ -633,6 +776,9 @@
      Device->SourceVisible = FALSE;
      Device->CommitSeen = FALSE;
      Device->PresentSeen = FALSE;
@@ -1524,7 +1594,7 @@
      DisplayUnmapFramebuffer(Device);
      Device->StopDone = TRUE;
      if (wasStarted) GuardReleaseStart();
-@@ -642,6 +784,11 @@
+@@ -642,6 +788,11 @@
      return STATUS_SUCCESS;
  }
  
@@ -1536,7 +1606,7 @@
  // The screen is kept: the next owner (Basic Display after an uninstall, this driver after a restart of the
  // device) continues on the framebuffer the firmware set up, which is still what the CRTC scans out.
  NTSTATUS LiverpoolStopAndRelease(_Inout_ BC250_DEVICE* Device, _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
-@@ -653,10 +800,8 @@
+@@ -653,10 +804,8 @@
  
      RtlZeroMemory(DisplayInfo, sizeof(*DisplayInfo));
      GuardLog("liverpool: post-display release, started %u", (UINT)Device->Started);
@@ -1549,7 +1619,7 @@
      if (!inherited) return STATUS_NOT_SUPPORTED;
      *DisplayInfo = Device->Post;
      DisplayInfo->TargetId = BC250_CHILD_UID;
-@@ -678,6 +823,11 @@
+@@ -678,6 +827,11 @@
  // end for them: halted, GART as found, crash record cleared. They come back with the next device start.
  NTSTATUS LiverpoolSetPowerState(_Inout_ BC250_DEVICE* Device, ULONG DeviceUid, DEVICE_POWER_STATE State)
  {
@@ -1593,7 +1663,42 @@
  }
  
  static NTSTATUS RecordWrite(ULONG Level, ULONG Arm)
-@@ -308,6 +314,26 @@
+@@ -251,16 +257,29 @@
+     return status;
+ }
+ 
+-static void RecordClear(void)
++static NTSTATUS RecordClear(void)
+ {
+     HANDLE key;
++    UNICODE_STRING name;
++    ULONG unused;
+     NTSTATUS status = DriverStateOpenData(&key);
+ 
+-    if (!NT_SUCCESS(status)) return;
+-    DeleteValue(key, LVP_VALUE_TRYING);
+-    DeleteValue(key, LVP_VALUE_TRYING_ARM);
+-    (void)ZwFlushKey(key);
++    if (!NT_SUCCESS(status)) return status;
++    RtlInitUnicodeString(&name, LVP_VALUE_TRYING);
++    status = ZwDeleteValueKey(key, &name);
++    if (NT_SUCCESS(status)) {
++        RtlInitUnicodeString(&name, LVP_VALUE_TRYING_ARM);
++        status = ZwDeleteValueKey(key, &name);
++    }
++    if (NT_SUCCESS(status)) status = ZwFlushKey(key);
++    if (NT_SUCCESS(status)) {
++        const NTSTATUS level = ReadValue(key, LVP_VALUE_TRYING, &unused);
++        const NTSTATUS token = ReadValue(key, LVP_VALUE_TRYING_ARM, &unused);
++        if (level != STATUS_OBJECT_NAME_NOT_FOUND) status = NT_SUCCESS(level) ? STATUS_DATA_ERROR : level;
++        else if (token != STATUS_OBJECT_NAME_NOT_FOUND) status = NT_SUCCESS(token) ? STATUS_DATA_ERROR : token;
++    }
+     ZwClose(key);
++    return status;
+ }
+ 
+ // Numbers of the PS4 port in the state's data key, outside the catalog (interop.c: InteropProven and its strikes).
+@@ -308,6 +327,26 @@
  // of the levels: a full-table start writes it before it touches anything, and a DriverEntry that finds it under the
  // armed arm value stays on the display-only table, at every load, until set-stage.cmd arms a new attempt.
  static BOOLEAN g_EntryFullTable;
@@ -1620,7 +1725,7 @@
  
  // A full-table start that failed: the next driver load takes the display-only table, whatever is armed.
  void LiverpoolFullTableDisarm(void)
-@@ -329,18 +355,30 @@
+@@ -329,18 +368,30 @@
  {
      ULONG arm = 0, recordLevel = 0, recordArm = 0;
      const NTSTATUS armStatus = DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm);
@@ -1658,7 +1763,7 @@
               NT_SUCCESS(armStatus) ? "the armed attempt died: display-only table" : "display-only table");
      return g_EntryFullTable;
  }
-@@ -353,12 +391,42 @@
+@@ -353,12 +404,42 @@
      ULONG armed = 0;
      NTSTATUS status;
  
@@ -1705,12 +1810,10 @@
                   (ULONG)status);
      } else if (Requested != LVP_STAGE_FULL_TABLE && NT_SUCCESS(status)) {
          DeleteValue(key, LVP_VALUE_FULL_ARM);
-@@ -367,6 +435,128 @@
-     }
-     ZwClose(key);
+@@ -369,14 +450,138 @@
      return Requested >= LVP_STAGE_FULL_TABLE ? 0 : Requested;
-+}
-+
+ }
+ 
 +// Only a newly activated, untouched factory generation can start without
 +// a prior desktop. This can *only* permit the display-only preflight. It
 +// never changes the DDI table or writes the request on behalf of a user.
@@ -1831,19 +1934,32 @@
 +        }
 +    }
 +    Ps4ReportQueue(Device);
- }
- 
++}
++
  // ---- the level sequence ------------------------------------------------------------------------------------------
-@@ -393,7 +583,7 @@
+ 
+ static void Teardown(_Inout_ LVP_HW* Hw, BOOLEAN Quiet)
+ {
+     // Linux's hw_fini order, the reverse of the bring-up: SDMA, GFX, IH, GMC.
+     LvpSdmaStop(Hw, Quiet);
+-    if (!Quiet) LvpWddmRelease(Hw);     // the paging node's memory, now that SDMA no longer reads it
+     LvpGfxStop(Hw, Quiet);
++    // Node0Fence also serves GFX waits and completion writes. The bounded
++    // WDDM drain can expire with those packets still pending.
++    if (!Quiet) LvpWddmRelease(Hw);
+     LvpVmStop(Hw, Quiet);       // after the CP is halted: nothing runs in VMID 1 any more
+     LvpIhStop(Hw, Quiet);
+     LvpGartDisable(Hw, Quiet);
+@@ -393,7 +598,7 @@
  // restart soon after is not taken for the aftermath of a hang.
  static void Abandon(_Inout_ LVP_HW* Hw)
  {
 -    if (Hw->Recorded && !Hw->Confirmed) RecordClear();
-+    if (!g_HoldRecord && Hw->Recorded && !Hw->Confirmed) RecordClear();
++    if (!g_HoldRecord && Hw->Recorded && !Hw->Confirmed) (void)RecordClear();
      Hw->Recorded = FALSE;
      Hw->Level = 0;
  }
-@@ -408,17 +598,35 @@
+@@ -408,17 +613,35 @@
      NTSTATUS status;
  
      if (hw != NULL) hw->Level = 0;
@@ -1890,7 +2006,7 @@
      status = DriverStateOpenData(&key);
      if (NT_SUCCESS(status)) {
          present = NT_SUCCESS(ReadValue(key, LVP_VALUE_TRYING, &recordLevel)) &&
-@@ -535,7 +743,9 @@
+@@ -535,7 +758,9 @@
      hw->InterruptIsMessage = InterruptIsMessage;
      hw->MmioPhysical = Bar;
      hw->MmioBytes = BarBytes;
@@ -1900,7 +2016,7 @@
          GuardLog("liverpool: stage: FAIL BAR5 0x%llX is %lu bytes, %lu needed", (ULONGLONG)Bar.QuadPart, BarBytes,
                   LVP_MMIO_MIN_BYTES);
          Abandon(hw);
-@@ -543,6 +753,7 @@
+@@ -543,6 +768,7 @@
      }
      hw->Mmio = (volatile UCHAR*)MmMapIoSpaceEx(Bar, BarBytes, PAGE_READWRITE | PAGE_NOCACHE);
      if (hw->Mmio == NULL) {
@@ -1908,7 +2024,7 @@
          GuardLog("liverpool: stage: FAIL BAR5 not mapped");
          Abandon(hw);
          return;
-@@ -552,11 +763,13 @@
+@@ -552,11 +778,13 @@
      LvpUvdProbe(hw);
      for (i = 0; i < RTL_NUMBER_OF(steps) && steps[i].Level <= hw->Level; i++) {
          GuardStartSubStep(NULL);
@@ -1922,16 +2038,43 @@
          if (!NT_SUCCESS(status)) break;
          hw->Reached = steps[i].Level;
      }
-@@ -593,7 +806,7 @@
+@@ -589,12 +817,32 @@
+     if (hw != NULL && hw->Mmio != NULL) Teardown(hw, TRUE);
+ }
+ 
++NTSTATUS Ps4ConfirmStageRecord(_Inout_ BC250_DEVICE* Device)
++{
++    LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
++    ULONG unconfirmed = 0;
++    NTSTATUS status;
++
++    if (g_HoldRecord) return STATUS_INVALID_DEVICE_STATE;
++    if (hw == NULL || !hw->Recorded || hw->Confirmed) return STATUS_SUCCESS;
++    // Keep the independently stored guard until every record operation has
++    // succeeded. Missing or unreadable count state cannot authorize a clear.
++    status = DriverStateRawNumber(LVP_PS4_UNCONFIRMED, &unconfirmed);
++    if (NT_SUCCESS(status) && unconfirmed == 0) status = STATUS_INVALID_DEVICE_STATE;
++    if (NT_SUCCESS(status)) status = RecordClear();
++    if (!NT_SUCCESS(status)) {
++        g_HoldRecord = TRUE;
++        GuardLog("liverpool: stage: crash record clear failed 0x%08X", (ULONG)status);
++        return status;
++    }
++    return STATUS_SUCCESS;
++}
++
+ void LiverpoolStageConfirm(_Inout_ BC250_DEVICE* Device)
  {
      LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
- 
+-
 -    if (hw == NULL || !hw->Recorded || hw->Confirmed) return;
+-    RecordClear();
++    // The only caller has completed both the record clear and durable guard.
 +    if (g_HoldRecord || hw == NULL || !hw->Recorded || hw->Confirmed) return;
-     RecordClear();
      hw->Confirmed = TRUE;
      GuardLog("liverpool: stage: level %lu confirmed healthy, crash record cleared", hw->Reached);
-@@ -619,6 +832,7 @@
+ }
+@@ -619,6 +867,7 @@
          storm = (n <= 1 || now - last > 60ull * 10000000ull) ? 1 : storm + 1;
          last = now;
          if (storm != 3) return;
@@ -1939,7 +2082,7 @@
      }
      if (!Device->FullWddm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
      if (!NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm))) return;
-@@ -641,6 +855,7 @@
+@@ -641,6 +890,7 @@
      if (!Device->FullWddm || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
      if (!NT_SUCCESS(DriverStateRawNumber(LVP_VALUE_FULL_ARM, &arm))) return;
      status = RecordWrite(LVP_STAGE_FULL_TABLE, arm);
@@ -1947,7 +2090,7 @@
      GuardLog("liverpool: the adapter reset failed: crash record written under arm 0x%08X (0x%08X), the next driver "
               "loads are display-only", arm, (ULONG)status);
  }
-@@ -675,13 +890,17 @@
+@@ -675,13 +925,17 @@
      return TRUE;
  }
  
@@ -1965,7 +2108,7 @@
      // Stage 2: the paging node's fence is memory; read it on every interrupt (its own trap, and the display's
      // vertical interrupts the firmware left on, ~60 a second, as a backstop). Reads Device->Wddm itself.
      if (Device->FullWddm) {
-@@ -692,7 +911,11 @@
+@@ -692,7 +946,11 @@
          WddmLiverpoolFlipReport(Device);
          // The display's own vertical blank (V_UPDATE entries the drain counted): the VSync tick runs on it, and the
          // 16 ms timer only when it stays away. Before WddmDpc, so that the report is paired in this pass.

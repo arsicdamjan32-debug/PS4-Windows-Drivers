@@ -291,6 +291,12 @@ def teardown(code, replace, display_only):
 
 
 def apply(name, code, replace, display_only):
+    if name == 'liverpool_hw.c':
+        return replace(code, '''    if (!Quiet) LvpWddmRelease(Hw);     // the paging node's memory, now that SDMA no longer reads it
+    LvpGfxStop(Hw, Quiet);''', '''    LvpGfxStop(Hw, Quiet);
+    // Node0Fence also serves GFX waits and completion writes. The bounded
+    // WDDM drain can expire with those packets still pending.
+    if (!Quiet) LvpWddmRelease(Hw);''')
     if name == 'liverpool_wddm.c': return flip_evidence(code, replace)
     if name == 'liverpool_ih.c': return interrupts(code, replace)
     if name == 'wddm.c':

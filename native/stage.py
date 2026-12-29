@@ -9,6 +9,64 @@ def harden(name,code):
             if code.count(a)!=1: raise ValueError((unit,a))
             code=code.replace(a,b)
 
+    edit('guard.c',
+         ('''NTSTATUS GuardConfirmStartDurable(void)
+{
+    HANDLE key;
+    NTSTATUS status=OpenParameters(&key);
+    if (!NT_SUCCESS(status)) return status;
+    status=WriteDword(key,L"UnconfirmedStarts",0);
+    if (NT_SUCCESS(status)) status=ZwFlushKey(key);
+    ZwClose(key);
+    GuardLog("guard: healthy start confirmation persistence 0x%08X",status);
+    if (NT_SUCCESS(status)) GuardStartConfirmed();
+    return status;
+}''', '''void Ps4RetainStartCount(void)
+{
+    // A prior start may have confirmed this boot. This attempt failed its
+    // own confirmation, so its count must survive an orderly stop as well.
+    // Consume only this attempt's eligibility to return a count.
+    g_StartCounted = FALSE;
+    GuardLog("guard: failed confirmation retains this start count through orderly stop");
+}
+
+NTSTATUS GuardConfirmStartDurable(void)
+{
+    HANDLE key;
+    ULONG previous = 0, stored = 0;
+    NTSTATUS status = DriverStateRawNumber(L"UnconfirmedStarts", &previous);
+
+    if (!NT_SUCCESS(status)) { Ps4RetainStartCount(); return status; }
+    status = OpenParameters(&key);
+    if (NT_SUCCESS(status)) {
+        status = WriteDword(key,L"UnconfirmedStarts",0);
+        if (NT_SUCCESS(status)) status = ZwFlushKey(key);
+        ZwClose(key);
+    }
+    if (NT_SUCCESS(status)) status = DriverStateRawNumber(L"UnconfirmedStarts", &stored);
+    if (NT_SUCCESS(status) && stored != 0) status = STATUS_DATA_ERROR;
+    GuardLog("guard: healthy start confirmation persistence 0x%08X",status);
+    if (NT_SUCCESS(status)) {
+        GuardStartConfirmed();
+    } else {
+        Ps4RetainStartCount();
+        // A failed write or flush may have already stored zero. The stage
+        // record has been cleared, so restore the count before returning.
+        // A guard-only repeat may have started at zero. A failed repeat
+        // conservatively leaves one unconfirmed start.
+        const ULONG held = previous ? previous : 1;
+        NTSTATUS restore = GuardStoreSetting(L"UnconfirmedStarts", held);
+        if (NT_SUCCESS(restore)) restore = DriverStateRawNumber(L"UnconfirmedStarts", &stored);
+        if (NT_SUCCESS(restore) && stored != held) restore = STATUS_DATA_ERROR;
+        if (NT_SUCCESS(restore))
+            GuardLog("guard: guard count restored to %lu after confirmation failure", held);
+        else
+            GuardLog("guard: confirmation failed 0x%08X, guard restore failed 0x%08X, persistence uncertain",
+                     (ULONG)status, (ULONG)restore);
+    }
+    return status;
+}'''))
+
     # A display-only start must never
     # turn a missing token or failed durable write into an apparent Stage 8 queue.
     # At first DriverEntry there may be no Data key until StartDevice publishes
@@ -276,21 +334,96 @@ void Ps4ConfirmQueue(BC250_DEVICE* Device, NTSTATUS Confirmation)
         return;
     }'''))
     edit('liverpool_hw.c',
+         ('''static void RecordClear(void)
+{
+    HANDLE key;
+    NTSTATUS status = DriverStateOpenData(&key);
+
+    if (!NT_SUCCESS(status)) return;
+    DeleteValue(key, LVP_VALUE_TRYING);
+    DeleteValue(key, LVP_VALUE_TRYING_ARM);
+    (void)ZwFlushKey(key);
+    ZwClose(key);
+}''', '''static NTSTATUS RecordClear(void)
+{
+    HANDLE key;
+    UNICODE_STRING name;
+    ULONG unused;
+    NTSTATUS status = DriverStateOpenData(&key);
+
+    if (!NT_SUCCESS(status)) return status;
+    RtlInitUnicodeString(&name, LVP_VALUE_TRYING);
+    status = ZwDeleteValueKey(key, &name);
+    if (NT_SUCCESS(status)) {
+        RtlInitUnicodeString(&name, LVP_VALUE_TRYING_ARM);
+        status = ZwDeleteValueKey(key, &name);
+    }
+    if (NT_SUCCESS(status)) status = ZwFlushKey(key);
+    if (NT_SUCCESS(status)) {
+        const NTSTATUS level = ReadValue(key, LVP_VALUE_TRYING, &unused);
+        const NTSTATUS token = ReadValue(key, LVP_VALUE_TRYING_ARM, &unused);
+        if (level != STATUS_OBJECT_NAME_NOT_FOUND) status = NT_SUCCESS(level) ? STATUS_DATA_ERROR : level;
+        else if (token != STATUS_OBJECT_NAME_NOT_FOUND) status = NT_SUCCESS(token) ? STATUS_DATA_ERROR : token;
+    }
+    ZwClose(key);
+    return status;
+}'''),
          ('if (Hw->Recorded && !Hw->Confirmed) RecordClear();',
-          'if (!g_HoldRecord && Hw->Recorded && !Hw->Confirmed) RecordClear();'),
-         ('if (hw == NULL || !hw->Recorded || hw->Confirmed) return;',
-          'if (g_HoldRecord || hw == NULL || !hw->Recorded || hw->Confirmed) return;'),
+          'if (!g_HoldRecord && Hw->Recorded && !Hw->Confirmed) (void)RecordClear();'),
+         ('''void LiverpoolStageConfirm(_Inout_ BC250_DEVICE* Device)
+{
+    LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
+
+    if (hw == NULL || !hw->Recorded || hw->Confirmed) return;
+    RecordClear();
+    hw->Confirmed = TRUE;
+    GuardLog("liverpool: stage: level %lu confirmed healthy, crash record cleared", hw->Reached);
+}''', '''NTSTATUS Ps4ConfirmStageRecord(_Inout_ BC250_DEVICE* Device)
+{
+    LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
+    ULONG unconfirmed = 0;
+    NTSTATUS status;
+
+    if (g_HoldRecord) return STATUS_INVALID_DEVICE_STATE;
+    if (hw == NULL || !hw->Recorded || hw->Confirmed) return STATUS_SUCCESS;
+    // Keep the independently stored guard until every record operation has
+    // succeeded. Missing or unreadable count state cannot authorize a clear.
+    status = DriverStateRawNumber(LVP_PS4_UNCONFIRMED, &unconfirmed);
+    if (NT_SUCCESS(status) && unconfirmed == 0) status = STATUS_INVALID_DEVICE_STATE;
+    if (NT_SUCCESS(status)) status = RecordClear();
+    if (!NT_SUCCESS(status)) {
+        g_HoldRecord = TRUE;
+        GuardLog("liverpool: stage: crash record clear failed 0x%08X", (ULONG)status);
+        return status;
+    }
+    return STATUS_SUCCESS;
+}
+
+void LiverpoolStageConfirm(_Inout_ BC250_DEVICE* Device)
+{
+    LVP_HW* hw = (LVP_HW*)Device->LiverpoolHw;
+    // The only caller has completed both the record clear and durable guard.
+    if (g_HoldRecord || hw == NULL || !hw->Recorded || hw->Confirmed) return;
+    hw->Confirmed = TRUE;
+    GuardLog("liverpool: stage: level %lu confirmed healthy, crash record cleared", hw->Reached);
+}'''),
          ('if (storm != 3) return;', 'if (storm != 3) return;\n        g_HoldRecord = TRUE;'),
          ('GuardLog("liverpool: the adapter reset failed:', 'g_HoldRecord = TRUE;\n    GuardLog("liverpool: the adapter reset failed:'))
     edit('liverpool.c',
          ('extern void Ps4ReportQueue(BC250_DEVICE*);','''extern void Ps4ReportQueue(BC250_DEVICE*);
+extern NTSTATUS Ps4ConfirmStageRecord(BC250_DEVICE*);
+extern void Ps4RetainStartCount(void);
 extern void Ps4CancelQueue(NTSTATUS);
 extern void Ps4ConfirmQueue(BC250_DEVICE*, NTSTATUS);
 extern void Ps4FinishQueue(BC250_DEVICE*, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, BOOLEAN);'''),
+         ('        NTSTATUS confirmed = GuardConfirmStartDurable();',
+          '''        NTSTATUS confirmed = Ps4ConfirmStageRecord(Device);
+        if (!NT_SUCCESS(confirmed)) Ps4RetainStartCount();
+        else confirmed = GuardConfirmStartDurable();
+        if (NT_SUCCESS(confirmed)) LiverpoolStageConfirm(Device);'''),
          ('        Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);',
           '''        Ps4ConfirmQueue(Device, confirmed);
         if (NT_SUCCESS(confirmed)) {
-            LiverpoolStageConfirm(Device);
             InteropStartConfirmed(Device);
         }
         Ps4RecordStart(Device, NT_SUCCESS(confirmed) ? Ps4Presented : Ps4GuardFailed, confirmed);'''),
