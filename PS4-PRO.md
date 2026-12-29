@@ -87,6 +87,30 @@ The experimental WDDM driver defaults to CPU desktop composition. Test each API 
 
 To disable acceleration, choose **Stage 0** and restart once. This keeps ps4gpu in display mode. To restore the previous driver, boot into Windows Recovery, then Troubleshoot, Advanced options, Startup Settings and Safe Mode. In Device Manager open the display adapter, select Driver and use Roll Back Driver if available. Otherwise uninstall the affected display device and remove only its matching driver package. Check the saved report and driver version first. The original file is ps4gpu.inf for the Pro 3D test and ps4dod.inf for Pro display. Restart and verify Basic Display or the previous working driver.
 
+## Capturing a black-screen freeze
+
+A complete freeze can leave no bugcheck event or memory dump. A later Kernel-Power event 41 records an unclean shutdown. Its presence alone cannot identify which driver or hardware operation failed. See Microsoft's [event 41 troubleshooting guidance](https://learn.microsoft.com/troubleshoot/windows-client/performance/event-id-41-restart).
+
+Boot Safe Mode and preserve the startup evidence before removing or rolling back the display driver. From a reviewed source checkout, open Windows PowerShell and run the following command. The execution-policy option applies to this PowerShell process.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\collect-startup.ps1
+~~~
+
+The collector creates a new timestamped Liverpool-startup text file in the current directory. It reads retained PS4 display class entries, the shared startup guard and up to 16 event timestamps per selected system event provider from the last seven days. It can find historical class entries even when Basic Display is now active. If access is denied, an elevated Windows PowerShell session may expose more evidence. Event Log availability depends on the Safe Mode session and Windows image.
+
+Collection leaves registry, boot, trust and GPU settings unchanged. The file contains allowlisted driver versions, INF names, decoded startup receipts and event metadata. It excludes raw registry exports, event messages, command lines, dumps, serial numbers and user names. Review the file before sharing it. A previous report is never overwritten.
+
+If the drivers have already been rolled back, run the collector once on the recovered system. Retained entries may still identify an incomplete engine step and archived attempts. Startup snapshots use best-effort writes and can predate the freeze. Removed registry data cannot be recovered by this tool. Every entry is labeled historical because it cannot establish the current adapter state. Keep any earlier Liverpool report ZIP as well.
+
+For a freeze report, include the collector output, the console CUH model, 42EDK II version, driver version, Windows build, the last working stage and the approximate freeze time. Describe whether the display went black during a requested restart, Stage 8 startup or a game launch. Record whether Caps Lock still responded. Stay with the recovered display configuration while the failed attempt is being investigated. A kernel debugger capture can follow once a working debugger transport has been verified for that console.
+
+The host fixture checks run without registry, event log or driver access.
+
+~~~powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\native\test-collect-startup.ps1
+~~~
+
 ## Source and notices
 
 See the matching multi-model kit for the panel, kernel and renderer build sources. Pro RADV uses the revision and patches in native/SOURCES.md. The original component list in ps4gpu/licenses describes the upstream distribution. The matching vkd3d-proton source archive accompanies the release. Required notices and license terms accompany the drivers in ps4gpu. This is an unofficial noncommercial community build.

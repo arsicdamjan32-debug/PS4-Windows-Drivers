@@ -1,6 +1,6 @@
 # PS4 Windows Drivers
 
-**Liverpool Graphics 0.9.3 for PS4 Fat, Slim and Pro** | Windows x64 test release
+**Liverpool Graphics 0.9.4 for PS4 Fat, Slim and Pro** | Windows x64 test release
 
 Liverpool is a community Windows graphics project for consoles booting [42EDK II](https://github.com/NarYuki/PS4-EDK2). The panel detects the graphics device, checks driver startup and lets you test each graphics API before launching a game. This project ships no AMD Software Adrenalin application or console firmware.
 
@@ -9,7 +9,7 @@ Liverpool is a community Windows graphics project for consoles booting [42EDK II
 > [!WARNING]
 > **This build has not been validated on a physical PS4.** Experimental drivers can freeze Windows or leave HDMI blank. Back up Windows and prepare a recovery USB with Safe Mode access. Review the [Pro guide](PS4-PRO.md) or [all-model guide](ACCELERATION.md) before changing an installed driver. Driver installation requires Test Mode and can leave a trusted local certificate after removal.
 
-**[Download the Windows installer](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.9.3-test.1/Liverpool-Setup-v0.9.3-x64.exe)** · [ZIP containing the same EXE](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.9.3-test.1/Liverpool-Setup-v0.9.3-x64.zip) · [Release notes and SHA-256](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.3-test.1)
+**[Download the Windows installer](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.9.4-test.1/Liverpool-Setup-v0.9.4-x64.exe)** · [ZIP containing the same EXE](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.9.4-test.1/Liverpool-Setup-v0.9.4-x64.zip) · [Release notes and SHA-256](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.4-test.1)
 
 One installer covers all three models. Exit any running copy of Liverpool, run the EXE, keep the desktop shortcut selected and click **Install**. On a detected console, **Finish** opens **GPU setup** for a separate driver confirmation. The panel also works in offline mode on a PC. The installer is unsigned.
 
@@ -23,7 +23,7 @@ Update the panel first. Leave your current driver installed. Open **Home > GPU s
 
 - **Left-click the tray icon once** to reopen the panel. The desktop shortcut restores the same window. Right-click for profiles, GPU setup or Exit. Starting in the tray at sign-in is optional.
 - Rerun Setup to repair packaged files or change shortcuts. **Settings > Apps** removes the app and its shortcuts. Game profiles, any installed drivers and local test certificates stay in place.
-- Version 0.9.3 includes three rebuilt kernel drivers. It checks which boot and device own a Stage 8 request, tracks new frames at reused addresses and protects the display from an unfinished DMA copy.
+- Version 0.9.4 includes three rebuilt kernel drivers and current native panel helpers. It adds a dedicated D3D9 test and read-only startup collection for recovery. The reported Pro freeze, Slim game crashes and D3D12 readback failure still require console testing.
 
 Read the [installation guide](INSTALL.md) for Compact mode, updates and removal. Previous portable bundles remain available for [all consoles](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.0-test.1) and [Pro only](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.0-pro.1). GitHub's automatic source archives omit the compiled drivers.
 
@@ -39,11 +39,23 @@ A saved Stage 8 request alone cannot confirm GPU acceleration. Open **Home > GPU
 
 | Console | PCI ID | Package | Intended use |
 |---|---|---|---|
-| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.14.0 | Display and optional WDDM test |
-| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.14.0 | Display and optional WDDM test |
-| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.14.0 | Display and optional WDDM test |
-| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.12 | Display only, optional one-start SDMA copy test |
-| Pro CUH-7xxx | 1002:9924 | ps4gpu 1.1.0.9 | Experimental WDDM test |
+| Fat CUH-10xx or 11xx | 1002:9920 | ps4gpu 1.0.15.0 | Display and optional WDDM test |
+| Fat CUH-12xx | 1002:9922 | ps4gpu 1.0.15.0 | Display and optional WDDM test |
+| Slim CUH-2xxx | 1002:9923 | ps4gpu 1.0.15.0 | Display and optional WDDM test |
+| Pro CUH-7xxx | 1002:9924 | ps4dod 1.0.0.13 | Display only, optional one-start SDMA copy test |
+| Pro CUH-7xxx | 1002:9924 | ps4gpu 1.1.0.10 | Experimental WDDM test |
+
+## What changed in 0.9.4
+
+- **Display safety** gates scanout copies and flips on visibility, active mode and power state. Hidden surfaces can still receive rendering. Blanking waits for copy exclusion and rejects unresolved DMA. These are regression-tested changes with no measured console performance gain.
+- **Direct3D 9** has its own x64 and x86 HAL draw, pixel readback and presentation test. A game importing d3d9.dll uses that test before a verified launch. A D3D11 or WARP result cannot establish D3D9 support. The test uses the installed Windows route and reports an unsupported route as a failure.
+- **D3D12 diagnostics** retain exact pixel checks and report expected and actual RGBA values, mismatch counts and affected rows. Corrupt or stale readback still fails. This update does not establish that the reported Slim D3D12 corruption is fixed.
+- **Installer builds** rebuild both native panel DLLs and the x86 probe. Packaging rejects old helpers missing the current API. Mesa, DXVK and vkd3d-proton engine binaries remain pinned to the original 0.9.0 kit.
+- **Black-screen recovery evidence** can be collected from Safe Mode with the bundled [read-only script](native/collect-startup.ps1). It summarizes startup receipts and event metadata without changing a driver, registry value or boot setting.
+
+### Reports still requiring console verification
+
+[Issue 1](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/issues/1) reports a launch-model Pro freezing on a black screen. [Issue 2](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/issues/2) reports Slim games stopping after launch and a D3D12 pixel mismatch. Its selected game, pes2014.exe, is a 32-bit D3D9 program. The reported x64 OpenGL, Vulkan and D3D11 passes do not verify that game. Neither issue is considered resolved by host tests. See the [0.9.4 verification record](docs/VALIDATION-0.9.4.md) and [recovery instructions](INSTALL.md).
 
 ## What changed in 0.9.3
 
@@ -54,11 +66,11 @@ A saved Stage 8 request alone cannot confirm GPU acceleration. Open **Home > GPU
 
 ![Frame analysis on simulated input](docs/previews/frame-v0.9.3.png)
 
-[Core history](docs/previews/cores-v0.9.3.png) and [HUD options](docs/previews/hud-v0.9.3.png) are also shown with test data. See [verification results and open tests](docs/VALIDATION-0.9.3.md) before using the drivers.
+[Core history](docs/previews/cores-v0.9.3.png) and [HUD options](docs/previews/hud-v0.9.3.png) show the earlier panel with test data. The [0.9.3 verification record](docs/VALIDATION-0.9.3.md) is retained as history.
 
 ## Graphics routes and controls
 
-- The WDDM packages include **OpenGL and Vulkan for x64 and x86**, Direct3D 9/11 via DXVK, and **x64 Direct3D 12** via vkd3d-proton. The graphics probes check drawing, readback and presentation. There is no x86 D3D12 package.
+- The WDDM packages include **OpenGL and Vulkan for x64 and x86**, Direct3D translation engines and **x64 Direct3D 12** via vkd3d-proton. Run the matching architecture's API probe to check the actual installed route. D3D9 now has a dedicated test. A listed component or registration cannot establish game compatibility. There is no x86 D3D12 package.
 - The drivers check the firmware handoff, batch partial display updates, bound copy waits and track startup, interrupt and presentation counters. Desktop diagnostics distinguish nominal modes, compositor activity and display events. The Pro desktop uses CPU composition by default. A GPU preference is available after a successful startup and checks.
 - Game profiles include individual OpenGL and Vulkan presentation settings. **CPU > Clocks** offers frequency estimates and a temporary choice of an existing Windows plan on AC. That choice affects the whole system. Actual clocks stay under Windows and firmware control. **Cooling** can read a saved ps4setup.nv copy. Fan changes still require firmware setup.
 - Use **Ctrl+Shift+O** for the HUD, **Ctrl+Shift+M** for layout and budget, and **Ctrl+Shift+L** for CSV logging. The panel can collect WGL and Vulkan presents directly, with ETW as a fallback. P95 and P99 frame times help identify stutter.
@@ -69,12 +81,12 @@ The package includes an optional CPU OpenGL test. A [standalone x64 comparison](
 
 Use a working 42EDK II installation of x64 Windows 10 build 19041 or later or Windows 11. The full panel requires .NET Framework 4.8, and driver installation needs Windows PowerShell and signing components. **Panel/Compact.exe** is a native, limited launcher for minimal images. It cannot install drivers.
 
-See the [installation and recovery instructions](ACCELERATION.md), [build and signing instructions](native/SOURCES.md), [engineering review and hardware checklist](ENGINEERING.md), [changes since 0.9.2](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/compare/v0.9.2-test.1...v0.9.3-test.1) and [previous releases](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases). Host tests and simulated devices cannot verify PS4 HDMI timing, acceleration, frame rates or game launches.
+See the [installation and recovery instructions](ACCELERATION.md), [build and signing instructions](native/SOURCES.md), [engineering review and hardware checklist](ENGINEERING.md), [changes since 0.9.3](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/compare/v0.9.3-test.1...v0.9.4-test.1) and [previous releases](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases). Host tests and simulated devices cannot verify PS4 HDMI timing, acceleration, frame rates or game launches.
 
 ## Source and credits
 
 - [Control panel](src) and [installer build instructions](setup) cover the Windows application, device detection and native setup wizard.
 - [Kernel changes and tests](native) contain build scripts and patches on top of [NarYuki's PS4-EDK2](https://github.com/NarYuki/PS4-EDK2) and [D-Ogi's amdgpu-wddm](https://github.com/D-Ogi/amdgpu-wddm).
-- [Graphics library revisions](ps4gpu/licenses/SOURCES.txt) identify the upstream libraries. See [build inputs](native/SOURCES.md) for the rebuilt Mesa components. The [multi-model release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.3-test.1) includes the corresponding vkd3d-proton source archive.
+- [Graphics library revisions](ps4gpu/licenses/SOURCES.txt) identify the upstream libraries. See [build inputs](native/SOURCES.md) for the rebuilt Mesa components. The [multi-model release](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/tag/v0.9.4-test.1) includes the corresponding vkd3d-proton source archive.
 
 The modified driver follows the [PolyForm Noncommercial 1.0.0 license](ps4gpu/LICENSE.md). See the [required notices](ps4gpu/NOTICE), [third-party credits](THIRD-PARTY.md) and [component licenses](ps4gpu/licenses). This is an unofficial community build.

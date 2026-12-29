@@ -1,12 +1,12 @@
-# Building Liverpool Graphics Setup 0.9.3
+# Building Liverpool Graphics Setup 0.9.4
 
-Setup builds the WinForms panel and icons. It includes fresh x64 miniports, matching INF files and the current stage script. The user-mode renderer and native helper binaries come from the [0.9.0 all-model kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.9.0-test.1/Liverpool-v0.9.0-test.1.zip). The Windows installer and ZIP contain the same universal EXE. For usage, see [INSTALL.md](../INSTALL.md).
+Setup builds the WinForms panel, icons, x64 and x86 native panel DLLs and x86 probe from current source. It includes fresh x64 miniports, matching INF files and the current stage script. Mesa, DXVK, vkd3d-proton and private runtime inputs remain pinned to the [0.9.0 all-model kit](https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers/releases/download/v0.9.0-test.1/Liverpool-v0.9.0-test.1.zip). The Windows installer and ZIP contain the same universal EXE. For usage, see [INSTALL.md](../INSTALL.md).
 
 ## Inputs
 
-- Windows x64 with .NET Framework 4.8, its Framework64 C# compiler and Windows PowerShell 5.1. The release build used Python 3.12.10 with only the standard library.
+- Windows x64 with .NET Framework 4.8, its Framework64 C# compiler and Windows PowerShell 5.1. The release build uses Python 3.12.10 with only the standard library. MSVC Build Tools 2022 with both x86 and x64 tools, Windows SDK headers, the pinned native source inputs and LLVM inspection tools are required to rebuild the panel helpers.
 - [Inno Setup 7.1.1 x64](https://github.com/jrsoftware/issrc/releases/tag/is-7_1_1). The compiler distribution innosetup-7.1.1-x64.exe used here has SHA-256 8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0. Point --iscc at ISCC.exe in the installed or portable compiler directory.
-- Original Liverpool-v0.9.0-test.1.zip with SHA-256 ba2e833fbc2efcb4b42ca832468c2d1d7329577c0a68a0f4a436a038d4c5f441. Keep the downloaded archive separate from any local driver build output. The installer checks the archive, every manifest entry, the driver catalog, the signing script and the stage scripts before compiling. Rebuilding the native dependencies from source is a separate [driver workflow](../native/SOURCES.md).
+- Original Liverpool-v0.9.0-test.1.zip with SHA-256 ba2e833fbc2efcb4b42ca832468c2d1d7329577c0a68a0f4a436a038d4c5f441. Keep the downloaded archive separate from any local driver build output. The build checks the archive, every manifest entry, the driver catalog, the signing script and the stage scripts. Prepare the [native dependencies and private runtime staging](../native/SOURCES.md) before running Setup's build. The pinned archive supplies renderer binaries but cannot replace the current panel DLLs or probe.
 
 ## Build and verify
 
@@ -19,31 +19,38 @@ $python = '.\build\python\python.exe'
 & $python native/build.py --gladius
 & $python native/build.py --pro3d
 & $python native/catalog.py
+.\Build.cmd
+& $python native/test-source-patch.py
 & $python native/test-models.py
 & $python native/test-render.py
 & $python native/test-sdma.py
 & $python native/test-lifecycle.py
+& $python native/test-visibility.py
 .\native\test.cmd
 .\native\test-umd.cmd 64
 .\native\test-umd.cmd 32
 powershell.exe -NoProfile -NonInteractive -File native/test-stage-plan.ps1
 powershell.exe -NoProfile -NonInteractive -File native/test-signing-plan.ps1
+powershell.exe -NoProfile -NonInteractive -File native/test-game-launch.ps1
+powershell.exe -NoProfile -NonInteractive -File native/test-collect-startup.ps1
 powershell.exe -NoProfile -NonInteractive -File native/verify.ps1
 & $python setup/test-request.py
 & $python setup/test-payload.py $kit
-& $python setup/build.py --kit $kit --iscc build/inno711/ISCC.exe --out build/setup93 --smoke
-powershell.exe -NoProfile -NonInteractive -File setup/test-installer.ps1 -OutputDirectory build/setup93 -PanelChecks
+& $python setup/build.py --kit $kit --iscc build/inno711/ISCC.exe --out build/setup94 --smoke
+powershell.exe -NoProfile -NonInteractive -File setup/test-installer.ps1 -OutputDirectory build/setup94 -PanelChecks
 powershell.exe -NoProfile -NonInteractive -File setup/test-activation.ps1 -PanelDir Panel
 ~~~
 
-Check each exit code before continuing. Review the regenerated src/payload.sha256 against the release baseline. Setup rejects unexpected file additions, deletions or user-mode changes. The request test exercises four PCI IDs using in-memory substitutes for the registry and device scans. It covers delayed startup, changed bindings, missing receipts, held attempts, access failures and rollback.
+Check each exit code before continuing. Review the regenerated src/payload.sha256 against the release baseline. Setup rejects unexpected driver-payload additions, deletions or renderer changes. Before staging, setup/build.py runs Build.cmd again so a failed rebuild cannot silently reuse an old native helper. The closed replacement set contains the three kernel INF/SYS pairs, current stage script, Panel/LiverpoolGpu.dll, Panel/Win32/LiverpoolGpu.dll and Panel/Win32/Probe.exe. PE machine checks, required exports and x86 dispatch checks reject the old 0.9.0 helpers. The packaged x86 component hashes are regenerated from these exact files. The collector is also copied from current source.
 
-For the activation test, use the Panel folder extracted from the verified 0.9.0 ZIP or generated by Build.cmd. The test links current sources into an isolated test harness. It simulates tray events and an offline display on a private desktop. The stage and signing tests use in-memory substitutes for driver changes and signing.
+The request test exercises four PCI IDs using in-memory substitutes for the registry and device scans. It covers delayed startup, changed bindings, missing receipts, held attempts, access failures and rollback. The D3D9 route checks reject a WARP result as hardware evidence. Pixel comparison fixtures retain strict failures for corrupt data. Collector fixtures exercise redaction and historical records without opening a GPU.
 
-Outputs go to build/setup93 by default. Only distribute Liverpool-Setup-v0.9.3-x64.exe, the matching ZIP, SHA256SUMS.txt and the corresponding vkd3d-proton source archive from the earlier release. Include that source archive in the public checksum list. Timestamps and compiler-generated metadata can vary across builds.
+For the activation test, use the Panel folder generated by the current Build.cmd or extracted from the verified 0.9.4 installer. The test links current sources into an isolated test harness. It simulates tray events and an offline display on a private desktop. The stage and signing tests use in-memory substitutes for driver changes and signing.
+
+Outputs go to build/setup94 by default. Only distribute Liverpool-Setup-v0.9.4-x64.exe, the matching ZIP, SHA256SUMS.txt and the corresponding vkd3d-proton source archive from the earlier release. Include that source archive in the public checksum list. Timestamps and compiler-generated metadata can vary across builds.
 
 The optional --smoke build uses the same staged payload with a separate app ID, no elevation request, no uninstall registration and private shortcut paths. Never distribute Smoke-Liverpool.exe. With -PanelChecks the test runs the self-tests of the packaged Liverpool.exe and Compact.exe and verifies that the release and private payload manifests agree. The test installs into an empty PrivateInstall directory, checks file hashes and links, repairs a damaged file, simulates a missing runtime, injects a digest mismatch, restores the panel and verifies clean removal. No automatic panel launch occurs in silent mode. A post-copy verification failure suppresses the launch option and returns exit code 12. The launcher verifies the chosen driver again before requesting elevation.
 
 ## Console acceptance
 
-On each model, verify the model and firmware indicators, the UAC transition, desktop and Start links, optional sign-in, tray restoration, and Windows Apps removal in a disposable installation with recovery media. Check display and WDDM installation separately. Compare the detected PCI instance, bound service, driver version and boot record with the report. See the [hardware checklist](../ENGINEERING.md) before attempting Stage 8. The INF changes are version and date only. No IOCTL or firmware interface changed. See the [verification record](../docs/VALIDATION-0.9.3.md).
+On each model, verify the model and firmware indicators, the UAC transition, desktop and Start links, optional sign-in, tray restoration, and Windows Apps removal in a disposable installation with recovery media. Check display and WDDM installation separately. Compare the detected PCI instance, bound service, driver version and boot record with the report. Check D3D9 in the game's process architecture. Preserve a failed D3D12 pixel result. For a freeze before the panel opens, collect startup evidence from Safe Mode before removing the failed driver. The reported Pro freeze and Slim game crashes remain open until console results establish otherwise. See the [hardware checklist](../ENGINEERING.md) and [0.9.4 verification record](../docs/VALIDATION-0.9.4.md). The INF changes are version and date only. No IOCTL or firmware interface changed.

@@ -1,8 +1,8 @@
 # Local Windows build inputs
 
-For the **0.9.3 Windows installer**, use the [setup build and tests](../setup/README.md). Rebuild the three kernel targets and regenerate the manifest first. Setup compiles the current panel and reuses verified 0.9.0 user-mode binaries. The steps below describe the native dependencies and earlier portable kits. Keep the official input ZIP in a separate directory when rebuilding those kits.
+For the **0.9.4 Windows installer**, use the [setup build and tests](../setup/README.md). Rebuild the three kernel targets and regenerate the manifest first. Fat and Slim use ps4gpu 1.0.15.0, Pro display-only uses ps4dod 1.0.0.13, and Pro WDDM uses ps4gpu 1.1.0.10. Setup runs Build.cmd to rebuild the current managed panel, x64 and x86 native panel DLLs and x86 probe. It reuses the verified 0.9.0 Mesa, DXVK, vkd3d-proton and private runtime inputs. Old native panel helpers cannot satisfy the current export and probe checks. The steps below describe the native dependencies and portable kits. Keep the official input ZIP in a separate directory when rebuilding those kits.
 
-## Optional PS4 Pro developer archive v0.9.3-pro.1
+## Optional PS4 Pro developer archive v0.9.4-pro.1
 
 Build the multi-model kit first. To create the optional separate PS4 Pro ZIP with the same drivers, run build/python/python.exe native/pro-kit.py. It validates the local installation manifest and panel components and builds the Pro-only panel using .NET Framework 4.8. Extract the result and run native/test-stage-plan.ps1 -ProKit with the extracted folder path for simulated checks.
 
@@ -28,9 +28,11 @@ Create a build directory under Liverpool. These are the external inputs and SHA-
 For a fresh build, extract the source archive under build\base with its first directory stripped. Use the driver, third_party and tools/gpu subtrees and the license and notice files. Extract LLVM under build using its original top-level directory, MinGit under build\git, Python under build\python, and both NuGet archives under build in their lowercase package name directories. Copy the four files from the PS4-EDK2 build directory under build using the names above. From the Liverpool directory, apply these patches to the fresh source in order. Skip this step for the existing patched tree.
 
 ~~~bat
-build\git\cmd\git.exe -C build\base apply ../../../PS4-Windows-Drivers/ps4gpu/ps4-liverpool.patch
-build\git\cmd\git.exe -C build\base apply ../../native/telemetry.patch ../../native/adl.patch
+build\git\cmd\git.exe apply --directory=build/base ps4gpu/ps4-liverpool.patch
+build\git\cmd\git.exe apply --directory=build/base native/telemetry.patch native/adl.patch
 ~~~
+
+Run patch commands from the repository root. Git can silently skip a patch when `-C` enters an ignored source directory inside the parent checkout. The explicit `--directory` prefix applies the paths under the intended source tree. The checked-in ps4gpu/ps4-liverpool.patch matches the patch in the immutable v1.0.4 Windows driver archive. Its SHA-256 is 8AC70A8CCC3330FA17512D25A48E08451540266EF0180E96000E97817A880177. Run build/python/python.exe native/test-source-patch.py to exercise the nested-checkout case without changing the build sources.
 
 The native build script derives the file list and kernel flags from the pinned build.sh. The architecture is x64 Windows MSVC. The kernel uses the retail firmware path. No raw debug escapes or development kit firmware are enabled. The production ADL builds do not contain the test hooks. All models use rebuilt RADV and RadeonSI binaries for x64 and WOW64. The router, DXVK and x64 vkd3d-proton inputs come from the pinned sibling kit. See ps4gpu/licenses/SOURCES.txt for the component revisions.
 
@@ -39,8 +41,8 @@ The native build script derives the file list and kernel flags from the pinned b
 Extract [Mesa](https://codeload.github.com/NarYuki/mesa-amdgpu-wddm/tar.gz/d965c98c4d81e6a31d9b2aa25e5322b278637e85) into build/mesa-pro/mesa with its first directory stripped. The archive SHA-256 is 220F7D7D328B31A49AE1A63A8C0E489E5335F60FFD4F1E6454942AC9F8BA3630. Save the [retail microcode patch](https://raw.githubusercontent.com/NarYuki/PS4-EDK2/v1.0.4/windows/ps4gpu/umd/patches-radv5/0001-Liverpool-retail-CP-microcode.patch) to build/mesa-pro/retail.patch. Its SHA-256 is 6C0A609C93EA4875B4402C6F26FF3F3D1A6DF6E89B5373F33A4CF9034DDCAFAA.
 
 ~~~bat
-build/git/cmd/git.exe -C build/mesa-pro/mesa apply ../retail.patch
-build/git/cmd/git.exe -C build/mesa-pro/mesa apply ../../../native/gladius-radv.patch
+build/git/cmd/git.exe apply --directory=build/mesa-pro/mesa build/mesa-pro/retail.patch
+build/git/cmd/git.exe apply --directory=build/mesa-pro/mesa native/gladius-radv.patch
 ~~~
 
 - Place the tools directory of the NuGet x64 Python 3.12.10 package at build/mesa-pro/tools. Install meson==1.13.1, ninja==1.13.2, Mako, MarkupSafe, PyYAML, packaging and ply there using pip. Place glslangValidator.exe from the Windows x64 glslang 16.7.0 distribution under tools/Scripts.
@@ -57,7 +59,7 @@ Use a separate tree for the WGL and D3D10 targets. The RADV checkout lacks this 
 4. Run the following once from the root. The patch uses the same Pro shader-engine checks as the RADV build. See the upstream [build-gl.sh](https://github.com/NarYuki/PS4-EDK2/blob/v1.0.4/windows/ps4gpu/umd/build-gl.sh) and [Mesa sources](https://github.com/NarYuki/mesa-amdgpu-wddm/tree/111d2238eb769932759cdaa30bd2829f10f076d5/src/gallium/targets/wgl).
 
 ~~~bat
-build/git/cmd/git.exe -C build/gl7/mesa apply ../../../native/gladius-gl.patch
+build/git/cmd/git.exe apply --directory=build/gl7/mesa native/gladius-gl.patch
 native\gl.cmd
 ~~~
 
@@ -120,6 +122,10 @@ native\test.cmd
 build\python\python.exe native\kit.py
 ~~~
 
-Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The optional portable output is Liverpool-v0.9.3-test.1.zip. The public installer ZIP has a different layout and is built with setup/build.py. The Pro-only ZIP filters the embedded manifest to the two 9924 drivers. Run native/test-stage-plan.ps1 -ProKit with its extracted path. Check both panels and the isolated CPU renderer from their extracted folders.
+Run native/test-models.py before the panel tests and write the panel log inside build to include the native startup record compatibility test. The optional portable output is Liverpool-v0.9.4-test.1.zip. The public installer ZIP has a different layout and is built with setup/build.py. The Pro-only ZIP filters the embedded manifest to the two 9924 drivers. Run native/test-stage-plan.ps1 -ProKit with its extracted path. Check both panels and the isolated CPU renderer from their extracted folders.
+
+For the 0.9.4 regressions, run native/test-source-patch.py, native/test-sdma.py, native/test-lifecycle.py and native/test-visibility.py after preparing their generated inputs. Run native/test-game-launch.ps1 and native/test-collect-startup.ps1 in Windows PowerShell 5.1. native/test.cmd builds the strict D3D12 pattern checker and D3D9 pixel checker fixtures. Build.cmd compiles the x86 and x64 native helpers with the current Dx9Test export. The panel self-test runs D3D9 host draws in both architectures and rejects a development GPU in console mode. None of these tests installs a display driver.
+
+The read-only collector native/collect-startup.ps1 is included with the installer and portable source kit. In ordinary Windows or Safe Mode, run it before removing a failed console driver. It can preserve startup receipts and recent event metadata when the GUI is unavailable. Missing evidence stays unavailable. Historical receipts cannot prove a successful current boot. See [INSTALL.md](../INSTALL.md) and the [0.9.4 validation record](../docs/VALIDATION-0.9.4.md). Physical Pro freeze, Slim game crash and D3D12 readback validation remain required.
 
 The panel's --self-test option takes a log path and exercises simulated console selection and host D3D11. Use it only on a development PC without a PS4 GPU. The PowerShell signing and stage tests are mocks. The test-models.py script also builds test-engine.c with the generated startup code and simulated device calls. It checks the shared engine sequence and the Pro preflight for missing or malformed counters, changed requests, missing interrupts and incompatible scanout. It exercises arm write and flush errors, mapping failures, every engine step and teardown. The same script builds test-gladius.c. It simulates register access, video memory, overlapping moves, fills, failed readback and timeouts. Simulations cannot verify engine behavior or performance on a PS4 Pro. The Pro display-only INF passed the WDK isolation check. Verification of each WDDM INF reported two legacy AddReg warnings for the shared graphics router.
