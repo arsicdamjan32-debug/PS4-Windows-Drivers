@@ -4,7 +4,7 @@ Class       = Display
 ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %Provider%
 CatalogFile = ps4dod.cat
-DriverVer   = 12/28/2026,1.0.0.12
+DriverVer   = 12/29/2026,1.0.0.13
 PnpLockdown = 1
 
 [DestinationDirs]

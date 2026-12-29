@@ -44,7 +44,7 @@ def timers(code, replace):
     if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return FALSE;
     wddm = (BC250_WDDM*)device->Wddm;
     last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
-    if (!wddm || !wddm->VSyncArmed || WddmStopping(wddm) ||
+    if (!wddm || !wddm->VSyncArmed || WddmStopping(wddm) || Ps4Power != PowerDeviceD0 ||
         (last && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS)) {
         InterlockedExchange(&g_LvpTickBusy, 0);
         return FALSE;
@@ -57,6 +57,11 @@ static void WddmVSyncDpcRoutine(''')
         if (last != 0 && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS) return;
         if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return;''',
                    '        if (!Ps4TryTimerTick(device)) return;')
+    code = replace(code,
+                   '    if (wddm == NULL || !Device->FullWddm || !wddm->VSyncArmed) return;     // as the timer: only while a source is visible',
+                   '''    // A hidden D0 source still owes requested VSync. Reject other power
+    // states before claiming tick ownership or entering the reporting path.
+    if (wddm == NULL || !Device->FullWddm || !wddm->VSyncArmed || Ps4Power != PowerDeviceD0) return;''')
     code = replace(code, '    KTIMER VSyncTimer;', '''    PEX_TIMER Ps4VsyncTimer;          // Optional adapter-owned high-resolution fallback.
     KTIMER VSyncTimer;''')
     code = replace(code, '    InterlockedExchangePointer(&Device->Wddm,wddm);', '''    // All fallible initialization is complete. Allocate before publication.
@@ -174,6 +179,90 @@ static EX_RUNDOWN_REF g_LvpFlipReferences;''')
     return code[:first]+work.replace('LiverpoolPresented(device);','Ps4PresentedPrimary(device, wddm, sequence, card);')+code[last:]
 
 
+def visibility(code, replace):
+    # Keep requested D0 VSync while hidden. Admission of scanout work is a
+    # separate decision, including work that waited behind another blit.
+    active = "Device->Started && Device->ModeActive && Device->SourceVisible && Ps4Power == PowerDeviceD0"
+    code = replace(code, "    if (!Device->Liverpool || !Device->FullWddm) return;",
+                   "    if (!Device->Liverpool || !Device->FullWddm || !("+active+")) return;")
+    start = code.index("static VOID WddmLiverpoolFlipCopyWork(")
+    end = code.index("// From WddmFlipPublish", start)
+    part = code[start:end]
+    part = replace(part, "    if (wddm == NULL || WddmStopping(wddm) || framebuffer == NULL",
+                   "    if (!device->Started || !device->ModeActive || !device->SourceVisible || Ps4Power != PowerDeviceD0 ||\n"
+                   "        wddm == NULL || WddmStopping(wddm) || framebuffer == NULL")
+    part = replace(part, "    const BOOLEAN copied = !WddmStopping(wddm) && path == Ps4ScanCopy",
+                   "    const BOOLEAN copied = device->Started && device->ModeActive && device->SourceVisible &&\n"
+                   "        Ps4Power == PowerDeviceD0 && !WddmStopping(wddm) && path == Ps4ScanCopy")
+    code = code[:start]+part+code[end:]
+    start = code.index("static void WddmLiverpoolFlipProgram(_Inout_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm)\n{")
+    end = code.index("// From the software VSync DPC", start)
+    part = code[start:end]
+    part = replace(part, "    if (card != 0 && post->Width != 0",
+                   "    if (!("+active+")) return;\n\n    if (card != 0 && post->Width != 0")
+    code = code[:start]+part+code[end:]
+    # Hidden redirected allocations must still receive their contents. Only
+    # the extra scanout mirror and the implicit GOP destination are suppressed.
+    code = replace(code, "    BOOLEAN deferred = device->Liverpool &&",
+                   "    const BOOLEAN sourceVisible = device->Started && device->ModeActive && device->SourceVisible &&\n"
+                   "                                  Ps4Power == PowerDeviceD0;\n"
+                   "    if (!sourceVisible && raw[8] == 0) return FALSE;\n"
+                   "    BOOLEAN deferred = device->Liverpool &&")
+    code = replace(code, "const BOOLEAN mirror = primary && LiverpoolFlipScanned() == 0;",
+                   "const BOOLEAN mirror = sourceVisible && primary && LiverpoolFlipScanned() == 0;")
+    code = replace(code, "if (ok && destinationPrimary && LiverpoolFlipScanned() != 0)",
+                   "if (ok && destinationPrimary && (!sourceVisible || LiverpoolFlipScanned() != 0))")
+    code = replace(code, "const BOOLEAN mirrorPost = destinationPrimary &&",
+                   "const BOOLEAN mirrorPost = sourceVisible && destinationPrimary &&")
+    # Direct flips already run under WddmSection. Publish hidden state and
+    # restore the firmware address under that same interrupt synchronization.
+    return replace(code, "// E5 (section 7.2, E5 steps 1 to 3)", '''static BOOLEAN Ps4HideLegacyLocked(_In_ PVOID Context)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)Context;
+    device->SourceVisible = FALSE;
+    if (device->Liverpool) LiverpoolFlipToFirmware(device);
+    return TRUE;
+}
+
+NTSTATUS Ps4HideLegacy(_Inout_ BC250_DEVICE* Device)
+{
+    if (Device->FullWddm) return WddmSection(Device, Ps4HideLegacyLocked, Device);
+    (void)Ps4HideLegacyLocked(Device);
+    return STATUS_SUCCESS;
+}
+
+// E5 (section 7.2, E5 steps 1 to 3)''')
+
+
+def blanking(code, replace):
+    code = replace(code, 'static NTSTATUS SetVisibilityCore(', '''extern BOOLEAN Ps4FrameCopyUnsafe(void);
+extern NTSTATUS Ps4HideLegacy(BC250_DEVICE* Device);
+
+// StartHealth is already held by the visibility DDI. Follow the existing
+// StartHealth -> scanout mutex -> interrupt section order, with no waits or
+// memory clearing inside the synchronized callback. A lost SDMA fence keeps
+// ownership of the framebuffer until recovery.
+static NTSTATUS Ps4BlankLegacy(_Inout_ BC250_DEVICE* device)
+{
+    NTSTATUS status;
+    DcnScanoutLock(device);
+    if (device->Liverpool && Ps4FrameCopyUnsafe()) status=STATUS_IO_TIMEOUT;
+    else if (device->FullWddm && Ps4Power != PowerDeviceD0) status=STATUS_DEVICE_NOT_READY;
+    else {
+        status=Ps4HideLegacy(device);
+        if (NT_SUCCESS(status)) RtlZeroMemory(device->Framebuffer, device->FramebufferLength);
+    }
+    DcnScanoutUnlock(device);
+    return status;
+}
+
+static NTSTATUS SetVisibilityCore(''')
+    return replace(code, '''        // Liverpool with a page flip in effect: the black picture is the firmware's surface, so the CRTC goes back to it.
+        if (device->Liverpool) LiverpoolFlipToFirmware(device);
+        RtlZeroMemory(device->Framebuffer, device->FramebufferLength); // legacy no-MMIO display-only fallback''',
+                   '        status=Ps4BlankLegacy(device);')
+
+
 def teardown(code, replace, display_only):
     # Preserve the firmware surface on a plain stop. On release, clear it
     # only after WDDM work has drained and before unmapping the display.
@@ -206,7 +295,8 @@ def apply(name, code, replace, display_only):
     if name == 'liverpool_ih.c': return interrupts(code, replace)
     if name == 'wddm.c':
         code = timers(code, replace)
-        return code if display_only else primary(code, replace)
+        return code if display_only else visibility(primary(code, replace), replace)
+    if name == 'display.c' and not display_only: return blanking(code, replace)
     if name == 'liverpool.c':
         code = teardown(code, replace, display_only)
         if display_only:

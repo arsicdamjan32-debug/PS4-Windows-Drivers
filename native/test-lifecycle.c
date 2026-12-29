@@ -40,9 +40,12 @@ static LONG compare(volatile LONG* p,LONG n,LONG c){LONG old=*p;if(old==c)*p=n;r
 typedef int BOOLEAN;
 typedef long long LONG64;
 typedef struct { void* Ps4VsyncTimer; int VSyncTimer, VSyncDpc, VSyncArmed, Stopping; LONG PrimarySequence; LARGE_INTEGER PrimaryAddress; } BC250_WDDM;
-typedef struct { BC250_WDDM *Wddm; int Liverpool, FullWddm; } BC250_DEVICE;
+typedef struct { BC250_WDDM *Wddm; int Liverpool, FullWddm, Started, ModeActive, SourceVisible; } BC250_DEVICE;
+enum { PowerDeviceD0, PowerDeviceD1, PowerDeviceD2, PowerDeviceD3 };
+static volatile LONG Ps4Power=PowerDeviceD0;
 static LONG g_LvpTickBusy;
 static LONG64 g_LvpVBlankLast;
+static LONG g_LvpVBlankTicks;
 #define LVP_VBLANK_STALE_100NS 1000000ll
 static ULONGLONG clock100ns=10000000ull;
 #define KeQueryInterruptTime() clock100ns
@@ -68,6 +71,12 @@ static void KeSetTimerEx(int* timer,LARGE_INTEGER due,int period,int* dpc){
     assert(timer && dpc && due.QuadPart==-160000 && period==16);active=1;
 }
 static void KeCancelTimer(int* timer){assert(timer);active=0;}
+static int hardwareTicks, powerDuringHardwareTick=-1;
+static void WddmVSyncDpcTick(void* dpc,void* context,void* arg1,void* arg2){
+    assert(!dpc && context && !arg1 && !arg2 && g_LvpTickBusy);
+    ++hardwareTicks;
+    if(powerDuringHardwareTick>=0)Ps4Power=powerDuringHardwareTick;
+}
 #include "lifecycle.inc"
 int main(void){
     ULONG wptr=0;assert(!confirmed);
@@ -92,7 +101,7 @@ int main(void){
             Ps4CancelVsyncTimer(&w);Ps4CancelVsyncTimer(&w);assert(!active);
         }
     }
-    BC250_DEVICE d={&w,1,1};
+    BC250_DEVICE d={&w,1,1,1,1,1};
     assert(!queued && !g_LvpFlipCopyStamp && !g_LvpFlipCopyLast && !g_LvpFlipCopyBusy);
     assert(!Ps4TryTimerTick(&d) && !g_LvpTickBusy);
     w.VSyncArmed=1;w.Stopping=1;
@@ -103,8 +112,51 @@ int main(void){
     assert(Ps4TryTimerTick(&d) && g_LvpTickBusy);
     assert(!Ps4TryTimerTick(&d) && g_LvpTickBusy);
     g_LvpTickBusy=0;d.Wddm=NULL;assert(!Ps4TryTimerTick(&d) && !g_LvpTickBusy);d.Wddm=&w;
+    // Exercise the actual hardware callback independently of the timer gate.
+    // A powered-down source cannot notify or inspect flip hardware.
+    for(int power=PowerDeviceD3;power>=PowerDeviceD1;--power){
+        Ps4Power=power;
+        WddmLiverpoolVBlank(&d);
+        assert(!hardwareTicks && !g_LvpVBlankTicks && !g_LvpTickBusy &&
+               "Hardware VBlank must stop outside D0");
+        g_LvpTickBusy=1;
+        WddmLiverpoolVBlank(&d);
+        assert(!hardwareTicks && g_LvpTickBusy && "Do not release another tick owner's claim");
+        g_LvpTickBusy=0;
+    }
+    Ps4Power=PowerDeviceD0;
+    d.SourceVisible=0;
+    WddmLiverpoolVBlank(&d);
+    assert(hardwareTicks==1 && g_LvpVBlankTicks==1 && !g_LvpTickBusy &&
+           "Hidden D0 sources retain requested VSync");
+    g_LvpTickBusy=1;WddmLiverpoolVBlank(&d);
+    assert(hardwareTicks==1 && g_LvpTickBusy);g_LvpTickBusy=0;
+    w.VSyncArmed=0;WddmLiverpoolVBlank(&d);assert(hardwareTicks==1 && !g_LvpTickBusy);
+    w.VSyncArmed=1;d.FullWddm=0;WddmLiverpoolVBlank(&d);assert(hardwareTicks==1 && !g_LvpTickBusy);
+    d.FullWddm=1;d.Wddm=NULL;WddmLiverpoolVBlank(&d);assert(hardwareTicks==1 && !g_LvpTickBusy);d.Wddm=&w;
+    powerDuringHardwareTick=PowerDeviceD3;WddmLiverpoolVBlank(&d);
+    assert(hardwareTicks==2 && g_LvpVBlankTicks==2 && !g_LvpTickBusy && Ps4Power==PowerDeviceD3);
+    powerDuringHardwareTick=-1;Ps4Power=PowerDeviceD0;
+    WddmLiverpoolVBlank(&d);assert(hardwareTicks==3 && !g_LvpTickBusy);
+    d.SourceVisible=1;g_LvpVBlankLast=9000000;
+    puts("PASS hardware VBlank D1/D2/D3 refusal, hidden D0 VSync, competing ownership and release after power change");
 #ifdef CHECK_PRIMARY
     w.PrimaryAddress.QuadPart=4096;w.PrimarySequence=2;
+    // Hiding the source preserves VSync while preventing new scanout copies.
+    d.SourceVisible=0;
+    assert(Ps4TryTimerTick(&d));g_LvpTickBusy=0;
+    WddmLiverpoolFlipKick(&d,&w);
+    assert(!queued && !g_LvpFlipCopyBusy && "Hidden source must stay black");
+    d.SourceVisible=1;d.ModeActive=0;
+    WddmLiverpoolFlipKick(&d,&w);assert(!queued);
+    d.ModeActive=1;d.Started=0;
+    WddmLiverpoolFlipKick(&d,&w);assert(!queued);d.Started=1;
+    for(int power=PowerDeviceD1;power<=PowerDeviceD3;++power){
+        Ps4Power=power;
+        assert(!Ps4TryTimerTick(&d) && !g_LvpTickBusy);
+        WddmLiverpoolFlipKick(&d,&w);assert(!queued && !g_LvpFlipCopyBusy);
+    }
+    Ps4Power=PowerDeviceD0;
     Ps4LastPrimarySequence=-1;
     Ps4PresentedPrimary(&d,&w,1,4096);Ps4PresentedPrimary(&d,&w,2,8192);Ps4PresentedPrimary(&d,&w,4,4096);
     assert(!confirmed);

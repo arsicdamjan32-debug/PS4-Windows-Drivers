@@ -19,14 +19,15 @@ internal partial class Device {
     public bool Found {get{return Id.Length!=0;}}
     public bool Edk {get{return Found && Marker.Length>0 && !Ambiguous;}}
     public bool Liverpool {get{return Id=="9920" || Id=="9922" || Id=="9923";}}
-    internal const string BaseVersion="1.0.14.0", ProVersion="1.1.0.9", DisplayVersion="1.0.0.12";
+    internal const string BaseVersion="1.0.15.0", ProVersion="1.1.0.10", DisplayVersion="1.0.0.13";
     internal string RenderVersion {get{return Liverpool?BaseVersion:ProVersion;}}
     internal bool FullConfirmed;
     internal bool LatestRender {get{return !Excluded && (Liverpool || Id=="9924") &&
         Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && Version==RenderVersion;}}
-    // The 0.9.0 through 0.9.2 renderers use the same guard and recovery records.
+    // The 0.9.0 through 0.9.3 renderers use the same guard and recovery records.
     internal bool PreviousRender {get{return !Excluded && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) &&
-        (Liverpool?Version=="1.0.13.0":Id=="9924" && Version=="1.1.0.8");}}
+        (Liverpool?(Version=="1.0.13.0" || Version=="1.0.14.0"):
+         Id=="9924" && (Version=="1.1.0.8" || Version=="1.1.0.9"));}}
     internal bool HasRecoveryRecords {get{return LatestRender || PreviousRender;}}
     public bool Pro3D {get{return Id=="9924" && Service.Equals("ps4gpu",StringComparison.OrdinalIgnoreCase) && (Version=="1.1.0.0" || Version=="1.1.0.1" || Version=="1.1.0.2" || Version=="1.1.0.3" || Version=="1.1.0.4" || Version=="1.1.0.5" || Version=="1.1.0.6" || Version=="1.1.0.7" || PreviousRender || Version==ProVersion);}}
     public bool Wddm {get{return !Excluded && (Liverpool || Pro3D);}}
@@ -42,7 +43,7 @@ internal partial class Device {
     internal bool HasDriverKey;
     public bool CanInstallFresh3D {get{return (Liverpool || Id=="9924") && (Healthy || MissingPackage) && InstallReady &&
         ((!Bound && (Service=="" || Service.Equals("BasicDisplay",StringComparison.OrdinalIgnoreCase))) ||
-         (Id=="9924" && Bound && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.9" || Version=="1.0.0.10" || Version=="1.0.0.11")));}}
+         (Id=="9924" && Bound && Service.Equals("ps4dod",StringComparison.OrdinalIgnoreCase) && (Version=="1.0.0.9" || Version=="1.0.0.10" || Version=="1.0.0.11" || Version=="1.0.0.12")));}}
     public bool Select3D {get{return Id=="9924" && (ExplicitRender?CanInstallFresh3D:CanInstall3D || Pro3D);}}
     public string Payload {get{return Select3D?"9924-render":Id;}}
     internal const int CopyOnce=unchecked((int)0x99240301u);

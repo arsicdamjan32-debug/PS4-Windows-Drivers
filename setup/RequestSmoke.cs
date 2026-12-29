@@ -158,10 +158,15 @@ internal static class RequestSmoke {
     }
     static void Recovery(){
         Mode="recovery";
+        if(id=="9924"){
+            var display=ConsoleDevice();display.Bound=true;display.Service="ps4dod";display.Version="1.0.0.12";
+            Require(display.CanInstallFresh3D,"Released 0.9.3 display package can upgrade explicitly");
+        }
         var d=ConsoleDevice();d.Service="ps4gpu";d.DriverKey=DriverKey;d.Stage="8";
         d.Healthy=d.Bound=false;
         string previous=id=="9924"?"1.1.0.8":"1.0.13.0";
-        foreach(string version in new[]{previous,d.RenderVersion}){
+        string released=id=="9924"?"1.1.0.9":"1.0.14.0";
+        foreach(string version in new[]{previous,released,d.RenderVersion}){
             d.Version=version;
             foreach(uint code in new uint[]{10,31,39,43,52}){
                 d.DeviceProblem=code;
@@ -186,6 +191,8 @@ internal static class RequestSmoke {
         d.Stage="0";d.Generation=new string('a',32);d.EngineIdle=d.DesktopConfirmed=true;d.StartLevel=0;
         d.StartUtc=d.EngineUtc=DateTime.UtcNow.AddMinutes(-1);d.ObserveArm(null,null,null,null,0);
         Require(d.Upgrade && !Install.StageTarget(d,true),"Previous driver can only upgrade from stable Stage 0");
+        d.Version=released;
+        Require(d.Upgrade && !Install.StageTarget(d,true),"Released 0.9.3 driver can upgrade from stable Stage 0");
         d.Version=d.RenderVersion;
         Require(!d.Upgrade && Install.StageTarget(d,true),"Current renderer");
         d.EngineIdle=false;

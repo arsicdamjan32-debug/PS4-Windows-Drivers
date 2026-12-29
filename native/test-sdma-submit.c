@@ -79,9 +79,26 @@ int main(void){
     unresolved=0;
     assert(Ps4Node0Submit(&d,4096,8192,4096,&seq,0)==STATUS_GFX);
     g_FrameCopyClosed=0;
+    {
+        const ULONGLONG limit=1ull<<LVP_VM_VA_BITS;
+        const ULONG largest=0xFFFFFu*4u;
+        // Check the entire declared IB before choosing GFX or SDMA. A valid
+        // starting address alone must not let the command stream cross 64 GiB.
+        assert(Ps4Node0Submit(&d,4096,limit-4,8,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,0,32,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,limit,4,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,limit-32,64,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,limit-largest+4,largest,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,8192,0,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,8192,largest+4,&seq,0)==STATUS_INVALID_PARAMETER && !seq);
+        assert(Ps4Node0Submit(&d,4096,limit-4,4,&seq,0)==STATUS_GFX);
+        assert(Ps4Node0Submit(&d,4096,limit-32,32,&seq,0)==STATUS_GFX);
+        assert(Ps4Node0Submit(&d,4096,limit-largest,largest,&seq,0)==STATUS_GFX);
+        assert(Ps4Node0Submit(&d,4096,8192,largest,&seq,0)==STATUS_GFX);
+    }
     assert(Ps4Node0Submit(&d,4096,8196,4096,&seq,words)==STATUS_INVALID_PARAMETER);
     assert(Ps4Node0Submit(&d,4096,8192,32,&seq,words)==STATUS_INVALID_PARAMETER);
     assert(Ps4Node0Submit(&d,4096,(1ull<<LVP_VM_VA_BITS)-32,4096,&seq,words)==STATUS_INVALID_PARAMETER);
-    puts("PASS SDMA IB lengths, VA alignment, busy/terminal retries, GFX interleaving and closure");
+    puts("PASS SDMA IB lengths, GFX full VA range and exact limits, VA alignment, busy/terminal retries, GFX interleaving and closure");
     return 0;
 }

@@ -542,7 +542,7 @@ def package(root,out,pro):
         return
     base=root.parent/'PS4-Windows-Drivers/ps4gpu'
     inf=(base/'ps4gpu.inf').read_text()
-    inf=replace(inf,'12/19/2026,1.0.2.0','12/28/2026,'+engines['BASE_VERSION'])
+    inf=replace(inf,'12/19/2026,1.0.2.0','12/29/2026,'+engines['BASE_VERSION'])
     inf=replace(inf,'PCI 1002:9923','Fat and Slim').replace('stages 0 and 1','stages 0 to 8')
     inf='; Liverpool Fat and Slim, Stage 0 by default. Optional full WDDM at Stage 8.\n\n'+inf[inf.index('[Version]'):]
     # Remove the obsolete Zink-era routing comment from the pinned INF.

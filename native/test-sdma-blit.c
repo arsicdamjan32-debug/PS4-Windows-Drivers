@@ -24,6 +24,7 @@ typedef struct {
 } BC250_WDDM;
 typedef struct {
     BC250_WDDM* Wddm;
+    int Started,ModeActive,SourceVisible;
     int RuntimePostValid,RuntimeDisplayChanged,Liverpool,FullWddm,VramEnabled,VidPnFlipEnabled,DcnDiverged,DcnFirmwareKnown;
     DXGK_DISPLAY_INFORMATION Post,RuntimePost;
     UCHAR *Framebuffer,*RuntimeFramebuffer;
@@ -69,6 +70,8 @@ typedef struct {const ULONGLONG* pAllocationList;RECT SrcRect,DstRect;UINT SubRe
 #define ConnectorOperationAcquire(d) ((void)0)
 #define ConnectorOperationRelease(d) ((void)0)
 static int locked,confirmed,maps,ends,cpuRows,unsafe,stage,failAt,frameCalls,rectCalls,sdmaCalls,accelerate;
+enum { PowerDeviceD0, PowerDeviceD3 };
+static volatile LONG Ps4Power=PowerDeviceD0;
 static ULONGLONG scanned;
 static struct {int CpuBlits,SdmaBlits,FlipSkips,FlipCopies;} Ps4Stats;
 static UCHAR vram[4*4096];
@@ -129,13 +132,16 @@ static void DcnScanoutLock(BC250_DEVICE* dev){
     if(mutate==1)w.PrimarySequence+=2; // same address, new owner
     if(mutate==2)d.FramebufferLength=64;
     if(mutate==3)d.Post.PhysicAddress.QuadPart=0;
+    if(mutate==4)d.SourceVisible=0;
+    if(mutate==5)Ps4Power=PowerDeviceD3;
 }
 #include "flip-worker.inc"
 static void reset(void){
     assert(!locked);
     confirmed=maps=ends=cpuRows=unsafe=stage=failAt=frameCalls=rectCalls=sdmaCalls=scanned=accelerate=0;
+    Ps4Power=PowerDeviceD0;
     w=(BC250_WDDM){.Calls={2},.BlitGate=1,.PrimaryAddress={8192}};
-    d=(BC250_DEVICE){.Wddm=&w,.Liverpool=1,.FullWddm=1,.VramEnabled=1,.Post={16,16,64,{12288}},
+    d=(BC250_DEVICE){.Wddm=&w,.Started=1,.ModeActive=1,.SourceVisible=1,.Liverpool=1,.FullWddm=1,.VramEnabled=1,.Post={16,16,64,{12288}},
         .VramLength=sizeof(vram),.Framebuffer=vram+12288,.FramebufferLength=4096};
     ctx=(BC250_WDDM_OBJECT){.Device=&d,.AllocationListSize=3,.RootPhysical=4096};
     src.Allocation=dst.Allocation=(BC250_WDDM_ALLOCATION_PRIVATE){16,16,64,1,4096};
@@ -171,7 +177,20 @@ int main(void){
     assert(WddmPresentBlit(&ctx,&present) && !confirmed && cpuRows==16);
     reset();list[8]=0;src.Allocation.Format=2;
     assert(WddmPresentBlit(&ctx,&present) && confirmed==1 && cpuRows==16);
-    for(mutate=0;mutate<4;++mutate){
+    reset();mutate=0;d.SourceVisible=0;released=0;
+    WddmLiverpoolFlipCopyWork(&d);
+    assert(released==1 && !rectCalls && !confirmed && "Hidden worker must not repopulate the firmware surface");
+    reset();d.SourceVisible=0;
+    assert(WddmPresentBlit(&ctx,&present) && !confirmed && frameCalls==1);
+    reset();d.SourceVisible=0;present.pDstSubRects=&small;
+    assert(WddmPresentBlit(&ctx,&present) && !confirmed && rectCalls==1);
+    reset();d.SourceVisible=0;src.Allocation.Format=2;
+    assert(WddmPresentBlit(&ctx,&present) && !confirmed && cpuRows==16);
+    reset();d.SourceVisible=0;src.Allocation.Format=2;list[8]=0;
+    assert(WddmPresentBlit(&ctx,&present) && !confirmed && !cpuRows && !maps);
+    reset();mutate=0;Ps4Power=PowerDeviceD3;released=0;
+    WddmLiverpoolFlipCopyWork(&d);assert(released==1 && !rectCalls && !confirmed);
+    for(mutate=0;mutate<6;++mutate){
         reset();released=0;
         WddmLiverpoolFlipCopyWork(&d);
         assert(!locked && released==1 && !faults && rectCalls==!mutate && confirmed==!mutate);

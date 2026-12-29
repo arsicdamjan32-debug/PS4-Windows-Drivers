@@ -50,6 +50,12 @@ def _route(name,code,replace):
         else status = Ps4Node0Submit(Device, RootPhysical, GpuAddress, SizeBytes, Seq, CopyDwords);''')
         return replace(code,'    ProgressEnter(ProgressSiteGfxSubmit);   // before GartLock:',
                        '    if (CopyDwords) return STATUS_INVALID_PARAMETER;\n    ProgressEnter(ProgressSiteGfxSubmit);   // before GartLock:')
+    # Both engines must reject an IB that crosses the advertised GPU VA limit.
+    # Check the starting address first so the remaining-range subtraction is safe.
+    code=replace(code,'''        (RootPhysical & 0xFFFull) != 0 || (Va >> LVP_VM_VA_BITS) != 0)
+        return STATUS_INVALID_PARAMETER;''','''        (RootPhysical & 0xFFFull) != 0 || Va == 0 || (Va >> LVP_VM_VA_BITS) != 0 ||
+        Bytes > (1ull << LVP_VM_VA_BITS) - Va)
+        return STATUS_INVALID_PARAMETER;''')
     start=code.index('void LiverpoolMarkCopyIb(')
     end=code.index('static NTSTATUS Node0SubmitCopy(',start)
     code=code[:start]+code[end:]
@@ -72,8 +78,8 @@ def _route(name,code,replace):
         // A stale/malformed SDMA record must never run on the command processor
         // or use an address silently rounded down by the IB packet emitter.
         if (!hw->CopyOnSdma || !hw->SdmaRunning || g_FrameCopyClosed) return STATUS_DEVICE_NOT_READY;
-        if (!Va || (Va & 31u) || (Bytes & 31u) || (CopyDwords & 7u) || CopyDwords > Bytes / 4u ||
-            Bytes > (1ull << LVP_VM_VA_BITS) - Va) return STATUS_INVALID_PARAMETER;
+        if ((Va & 31u) || (Bytes & 31u) || (CopyDwords & 7u) || CopyDwords > Bytes / 4u)
+            return STATUS_INVALID_PARAMETER;
         return Node0SubmitCopy(hw, RootPhysical, Va, CopyDwords * 4u, Seq);
     }
 '''+code[end:]

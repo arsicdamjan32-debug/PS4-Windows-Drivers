@@ -83,7 +83,7 @@ def make_inf(root,did,folder):
     base=(root.parent/'PS4-Windows-Drivers/ps4gpu/ps4gpu.inf').read_text()
     defaults=base[base.index('[AmdgpuStateDefaults]\n'):base.index('[Strings]')]
     info=base[base.index('[Version]'):base.index('[SourceDisksFiles]')]
-    info=info.replace('ps4gpu.cat','ps4dod.cat').replace('12/19/2026,1.0.2.0','12/28/2026,1.0.0.1')
+    info=info.replace('ps4gpu.cat','ps4dod.cat').replace('12/19/2026,1.0.2.0','12/29/2026,1.0.0.1')
     info+='''[SourceDisksFiles]
 ps4dod.sys = 1
 

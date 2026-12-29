@@ -42,6 +42,7 @@ def check(folder):
         assert 'Ps4PresentedPrimary(' in wddm and 'Ps4LastPrimarySequence' in wddm
     (folder/'lifecycle.inc').write_text(span(ih, 'void LvpIhDrain(', 'void LvpIhStop(') +
         span(wddm, 'static BOOLEAN Ps4TryTimerTick(', 'static void WddmVSyncDpcRoutine(') +
+        span(wddm, 'void WddmLiverpoolVBlank(', '// On while a source is visible') +
         (('#define CHECK_PRIMARY 1\n'+span(wddm, 'static volatile LONG Ps4LastPrimarySequence;', 'static EX_RUNDOWN_REF g_LvpFlipReferences;')) if 'Ps4PresentedPrimary(' in wddm else '') +
         ((span(wddm, 'static void WddmLiverpoolFlipKick(_In_ BC250_DEVICE* Device, _In_ BC250_WDDM* Wddm)\n{',
                '// PASSIVE_LEVEL after the last VSync DPC').replace('#pragma warning(suppress: 4996)', '')) if 'Ps4PresentedPrimary(' in wddm else '') +

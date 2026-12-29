@@ -31,7 +31,7 @@
 +    if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return FALSE;
 +    wddm = (BC250_WDDM*)device->Wddm;
 +    last = InterlockedCompareExchange64(&g_LvpVBlankLast, 0, 0);
-+    if (!wddm || !wddm->VSyncArmed || WddmStopping(wddm) ||
++    if (!wddm || !wddm->VSyncArmed || WddmStopping(wddm) || Ps4Power != PowerDeviceD0 ||
 +        (last && (LONG64)KeQueryInterruptTime() - last < LVP_VBLANK_STALE_100NS)) {
 +        InterlockedExchange(&g_LvpTickBusy, 0);
 +        return FALSE;
@@ -50,7 +50,18 @@
          InterlockedIncrement(&g_LvpTimerTicks);
          ProgressEnter(ProgressSiteVSyncDpc);
          WddmVSyncDpcTick(Dpc, Context, Arg1, Arg2);
-@@ -3566,6 +3585,31 @@
+@@ -3546,7 +3565,9 @@
+ {
+     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+     InterlockedExchange64(&g_LvpVBlankLast, (LONG64)KeQueryInterruptTime());
+-    if (wddm == NULL || !Device->FullWddm || !wddm->VSyncArmed) return;     // as the timer: only while a source is visible
++    // A hidden D0 source still owes requested VSync. Reject other power
++    // states before claiming tick ownership or entering the reporting path.
++    if (wddm == NULL || !Device->FullWddm || !wddm->VSyncArmed || Ps4Power != PowerDeviceD0) return;
+     if (InterlockedCompareExchange(&g_LvpTickBusy, 1, 0) != 0) return;
+     InterlockedIncrement(&g_LvpVBlankTicks);
+     WddmVSyncDpcTick(NULL, Device, NULL, NULL);
+@@ -3566,6 +3587,31 @@
  // WDDM lock orders decisions against stop; DcnVsyncEnable then uses the graphics
  // interrupt-synchronization callback to serialize MMIO and armed state with ISR.
  // The synchronized callback never takes this WDDM lock (one-way lock order).
@@ -82,7 +93,7 @@
  static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
  {
      BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
-@@ -3599,20 +3643,15 @@
+@@ -3599,20 +3645,15 @@
      {
          wddm->VSyncArmed = On;
          changed = TRUE;
@@ -107,7 +118,7 @@
      else
          GuardLog("wddm: software vsync off after %ld ticks", wddm->VSyncTicks);
  }
-@@ -5097,6 +5136,11 @@
+@@ -5097,6 +5138,11 @@
      ExFreePoolWithTag(startup,BC250_WDDM_TAG);
      startup=NULL;
      // DPC readers may begin only after the complete CPU and GPU setup.
@@ -119,7 +130,7 @@
      InterlockedExchangePointer(&Device->Wddm,wddm);
      GuardLog("wddm: GPU initialized before adapter admission");
      // dxgkrnl fills DXGKRNL_INTERFACE to the size the declared version defines, and pnp.c copies only that much,
-@@ -5160,7 +5204,7 @@
+@@ -5160,7 +5206,7 @@
      // M15.14: the plane's format registers may change with its address. Unknown (NONE) makes the next flip
      // write the format, whatever it is, and keeps the CPU blit off the plane until then (dcn.c).
      if (Device->DcnPlaneFormats) Device->DcnPlaneFormat=BC250_PLANE_FORMAT_NONE;
@@ -128,7 +139,7 @@
      KeCancelTimer(&wddm->SubmitTimer);
      KeCancelTimer(&wddm->PagingSubmitTimer);
      KeCancelTimer(&wddm->PagingDrainTimer);  // the normal pause: no queued paging job; the forced one requeues at D0
-@@ -5298,7 +5342,7 @@
+@@ -5298,7 +5344,7 @@
          if (wddm->VSyncEnabled && !Device->VidPnFlipEnabled) {
              due.QuadPart=-((LONGLONG)BC250_WDDM_VSYNC_MS*10000);
              wddm->VSyncArmed=TRUE;
@@ -137,7 +148,7 @@
          }
          // The forced pause removed the DPCs that owed a report or a paging drain: they run again now.
          if (lost & (BC250_POWER_BUSY_REPORT|BC250_POWER_BUSY_COMPLETION|BC250_POWER_BUSY_PREEMPTION|
-@@ -5383,7 +5427,7 @@
+@@ -5383,7 +5429,7 @@
      // (Level Three, see WddmSummary).
      KeAcquireSpinLock(&wddm->Lock, &irql);
      wddm->Stopping = TRUE;
@@ -146,7 +157,7 @@
      if (Device->DcnVsyncArmed != 0) (void)DcnVsyncEnable(Device, FALSE);
      KeReleaseSpinLock(&wddm->Lock, irql);
      // KMD196: after Stopping, before anything is freed. A held submission wakes, sees Stopping and drops its own
-@@ -5392,7 +5436,7 @@
+@@ -5392,7 +5438,7 @@
      // moved past its snapshot and retests instead of waiting, and WddmSubmitHardware then refuses it.
      GfxRetireSignal(Device);
  
@@ -155,7 +166,7 @@
      KeCancelTimer(&wddm->SubmitTimer);
      KeCancelTimer(&wddm->PagingSubmitTimer);
      KeCancelTimer(&wddm->PagingDrainTimer);
-@@ -5403,6 +5447,12 @@
+@@ -5403,6 +5449,12 @@
      KeRemoveQueueDpc(&wddm->ComputeDpc);
      KeRemoveQueueDpc(&wddm->VSyncDpc);
      KeRemoveQueueDpc(&wddm->ReportDpc);
@@ -168,7 +179,7 @@
      InterlockedExchangePointer(&Device->Wddm, NULL);
      KeFlushQueuedDpcs();                // join readers admitted before detach, even while IH remains enabled
      // Liverpool: the VSync DPC that kicks the flip copy is joined; the copy it may have queued ends before the free.
-@@ -10335,10 +10385,35 @@
+@@ -10335,10 +10387,35 @@
      return Format == D3DDDIFMT_A8B8G8R8 || Format == D3DDDIFMT_X8B8G8R8;
  }
  
@@ -204,7 +215,7 @@
      for (i = 0; i < Bytes; i += 4)
      {
          Dst[i] = Src[i + 2]; Dst[i + 1] = Src[i + 1];
-@@ -10355,6 +10430,10 @@
+@@ -10355,6 +10432,10 @@
      ULONG row;
      if (!DcnSurfaceBytes(Width,Height,SourcePitch,&srcBytes) || srcBytes>SourceBytes ||
          !DcnSurfaceBytes(Width,Height,DestinationPitch,&dstBytes) || dstBytes>DestinationBytes) return FALSE;
@@ -215,7 +226,7 @@
      for (row=0;row<Height;row++)
          RtlCopyMemory((UCHAR*)Destination+(SIZE_T)row*DestinationPitch,
              (const UCHAR*)Source+(SIZE_T)row*SourcePitch,(SIZE_T)Width*4);
-@@ -10404,7 +10483,7 @@
+@@ -10404,7 +10485,7 @@
      RECT whole;
      const RECT* rects;
      UINT count, i, rows = 0;
@@ -224,7 +235,7 @@
      const char* why = NULL;
      UCHAR* dst;                          // where the copy lands: Device->Framebuffer, or the flipped surface below
      SIZE_T dstLength;
-@@ -10422,8 +10501,9 @@
+@@ -10422,8 +10503,9 @@
      else if (KeGetCurrentIrql() != PASSIVE_LEVEL) why = "IRQL";
      else if (Context->RootPhysical == 0) why = "context has no root";
      else if (framebuffer == NULL || framebufferLength == 0) why = "no framebuffer";
@@ -236,7 +247,7 @@
      if (why != NULL)
      {
          if (InterlockedIncrement(&wddm->BlitSkips) <= BC250_WDDM_LOG_CALLS) GuardLog("wddm: blit skipped: %s", why);
-@@ -10563,12 +10643,13 @@
+@@ -10563,12 +10645,13 @@
              if (dstSegment == BC250_WDDM_SEGMENT_VRAM &&
                  DcnTranslateCardAddress(raw[10], device->VramMcBase, (ULONGLONG)device->VramPhysical.QuadPart,
                                          device->VramLength, &cpuPhysical) &&
@@ -251,7 +262,7 @@
          if (refused != NULL)
          {
              static volatile LONG refusedLogs;
-@@ -10658,21 +10739,23 @@
+@@ -10658,21 +10741,23 @@
      else if (toFlip)
      {
          rects = &whole;
@@ -279,7 +290,7 @@
          WddmRedFirst(alloc->Format) == destinationRedFirst)
      {
          const ULONGLONG vram = (ULONGLONG)device->VramPhysical.QuadPart, mc = device->VramMcBase;
-@@ -10724,6 +10807,8 @@
+@@ -10724,6 +10809,8 @@
          if (bottom > (LONG)dstHeight) bottom = (LONG)dstHeight;
          if (left + dx < 0 || top + dy < 0 || right + dx > (LONG)alloc->Width || bottom + dy > (LONG)alloc->Height) continue;
          if (right <= left || bottom <= top) continue;
@@ -288,7 +299,7 @@
          // Liverpool: the rectangle on SDMA1, whatever its place and the two pitches (LiverpoolRectCopy). The CPU loop
          // below stays for a byte-order change, a flip target and a start whose SDMA1 path closed.
          if (device->Liverpool && device->FullWddm && !toFlip && device->VramEnabled &&
-@@ -10736,7 +10821,7 @@
+@@ -10736,7 +10823,7 @@
              const ULONG bytes = (ULONG)(right - left) * 4u, n = (ULONG)(bottom - top);
              const ULONGLONG srcOff = (ULONGLONG)(top + dy) * alloc->Pitch + (ULONGLONG)(left + dx) * 4;
              const ULONGLONG dstOff = (ULONGLONG)top * dstPitch + (ULONGLONG)left * 4;
@@ -297,7 +308,7 @@
              if (target != 0 && first >= vram &&
                  srcOff + (ULONGLONG)(n - 1) * alloc->Pitch + bytes <= alloc->Size &&
                  dstOff + (ULONGLONG)(n - 1) * dstPitch + bytes <= dstLength &&
-@@ -10762,7 +10847,7 @@
+@@ -10762,7 +10849,7 @@
              if (dstOff + bytes > dstLength || src + bytes > alloc->Size) break;
              WddmCopyColorRow(dst + dstOff, map + src, bytes,
                  WddmRedFirst(alloc->Format) != destinationRedFirst);
@@ -306,7 +317,7 @@
                  right <= (LONG)post->Width && y < (LONG)post->Height)
              {
                  SIZE_T postOffset = (SIZE_T)y * post->Pitch + (SIZE_T)left * 4;
-@@ -12111,16 +12196,9 @@
+@@ -12111,16 +12198,9 @@
  static DXGKDDI_PRESENT Bc250WddmPresent;
  static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
  {
@@ -325,7 +336,7 @@
      return status;
  }
  
-@@ -14071,7 +14149,9 @@
+@@ -14071,7 +14151,9 @@
      // plausible answer rather than a measured one - it is here because a driver claiming FlipOnVSyncMmIo that
      // leaves GetScanLine NULL leaves dxgkrnl no way to ask where the beam is.
      now = KeQueryPerformanceCounter(&frequency);
