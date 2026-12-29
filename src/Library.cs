@@ -302,7 +302,7 @@ partial class Dashboard {
             bool undo=HasSoftwareReceipt(file);
             bool supported=HardwareReady(dev,live) && type=="64-bit" && Available && !undo;
             bool local=type=="64-bit" && ImportsOpenGl(detail) && Available;
-            bool softwarePass=Passed(5);
+            bool softwarePass=Passed(CpuGlTest);
             int choice=0;
             using(var d=new Form{Text="Check game",ClientSize=new Size(650,492),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
                 Caption(d,name+"     /     "+type,18,10,618,36,13,white,true);
@@ -346,7 +346,7 @@ partial class Dashboard {
     }
     // The order matches the hardware rows in GraphicsTests. A game may import
     // multiple APIs. Don't infer the API from its title or an unrelated DLL.
-    const int GlRoute=1,VkRoute=2,DxRoute=4,Dx12Route=8;
+    const int GlRoute=1,VkRoute=2,DxRoute=4,Dx12Route=8,Dx9Route=16;
     static int DirectRoutes(string report){
         const string prefix="Direct imports    ";
         if(!report.StartsWith(prefix,StringComparison.Ordinal))return 0;
@@ -357,19 +357,20 @@ partial class Dashboard {
                 case "vulkan-1.dll":routes|=VkRoute;break;
                 case "d3d11.dll":routes|=DxRoute;break;
                 case "d3d12.dll":routes|=Dx12Route;break;
+                case "d3d9.dll":routes|=Dx9Route;break;
             }
         }
         return routes;
     }
     int ChooseRoute(){
         int route=0;
-        using(var dialog=new Form{Text="Choose the game's API",ClientSize=new Size(679,163),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
-            Caption(dialog,"The executable does not directly import a supported graphics API. Choose the one the game uses, or cancel if unsure. This runs a GPU test before launch.",16,7,649,76,10,white);
+        using(var dialog=new Form{Text="Choose the game's API",ClientSize=new Size(815,163),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=bg,StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.None}){
+            Caption(dialog,"The executable does not directly import a supported graphics API. Choose the one the game uses, or cancel if unsure. This runs a GPU test before launch.",16,7,783,76,10,white);
             for(int i=0;i<HardwareTests;i++){
                 int id=i;
                 ActionButton(dialog,apiNames[i],16+i*134,99,126,delegate{route=1<<id;dialog.Close();});
             }
-            dialog.CancelButton=ActionButton(dialog,"Cancel",552,99,111,delegate{dialog.Close();});
+            dialog.CancelButton=ActionButton(dialog,"Cancel",686,99,111,delegate{dialog.Close();});
             dialog.ShowDialog(this);
         }
         return route;
@@ -392,8 +393,8 @@ partial class Dashboard {
         if(architecture=="32-bit" && (routes&Dx12Route)!=0)throw new InvalidOperationException("The PS4 Direct3D 12 driver is x64 only. Select the 64-bit game binary.");
         if(HasSoftwareReceipt(file))throw new InvalidOperationException("Use Check game > Undo CPU OpenGL before testing the PS4 GPU.");
         string dir=Path.GetDirectoryName(file);
-        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","ps4gpu_gl32.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll"}){
-            int api=dll=="vulkan-1.dll"?VkRoute:dll=="dxgi.dll"?(DxRoute|Dx12Route):dll=="d3d11.dll"?DxRoute:dll=="d3d12.dll"?Dx12Route:GlRoute;
+        foreach(string dll in new[]{"opengl32.dll","ps4gpu_gl.dll","ps4gpu_gl32.dll","vulkan-1.dll","dxgi.dll","d3d11.dll","d3d12.dll","d3d9.dll"}){
+            int api=dll=="vulkan-1.dll"?VkRoute:dll=="dxgi.dll"?(DxRoute|Dx12Route):dll=="d3d11.dll"?DxRoute:dll=="d3d12.dll"?Dx12Route:dll=="d3d9.dll"?Dx9Route:GlRoute;
             if((routes&api)!=0 && File.Exists(Path.Combine(dir,dll)))
                 throw new InvalidOperationException("The game's local "+dll+" can override the verified GPU route. Use Check game to review local files. Clean launch skips GPU verification.");
         }
@@ -437,10 +438,14 @@ partial class Dashboard {
         }catch{held.Dispose();throw;}
     }
     void CheckGpuLaunch(string root,Action<bool,string> check){
-        check(profiles[1][5]==1 && HardwareTests==4 && apiCodes[2]=="dx" && apiCodes[3]=="dx12" && apiCodes[4]=="warp","Balanced requests hardware and CPU comparisons stay opt-in");
+        check(profiles[1][5]==1 && HardwareTests==5 && apiCodes[2]=="dx" && apiCodes[3]=="dx12" && apiCodes[4]=="dx9" && apiCodes[WarpTest]=="warp","Balanced requests hardware and CPU comparisons stay opt-in");
         check(DirectRoutes("Direct imports    opengl32.dll, fmod.dll\nMissing d3d11.dll")==GlRoute &&
             DirectRoutes("Direct imports    vulkan-1.dll, d3d11.dll, d3d12.dll")== (VkRoute|DxRoute|Dx12Route) &&
             DirectRoutes("Direct imports    dxgi.dll, libGLESv2.dll")==0,"Match complete direct API imports only");
+        check(DirectRoutes("Direct imports    msvcr100.dll, d3d9.dll, d3dx9_43.dll")==Dx9Route &&
+            DirectRoutes("Direct imports    D3D9.DLL, d3d11.dll")== (Dx9Route|DxRoute),"Use the game's actual D3D9 preflight instead of a D3D11 comparison");
+        check(!ProbeSucceeded(4,"Passed    D3D11 WARP (software)") && !ProbeSucceeded(4,"Passed    Host D3D9 HAL / 230400 pixels verified / accepted 4 presents") &&
+            ProbeSucceeded(4,"Passed    PS4 D3D9 HAL / 230400 pixels verified / accepted 4 presents"),"D3D9 requires its own physical PS4 draw and presentation evidence");
         check(!ProbeSucceeded(0,"Passed    CPU rendering only") && !ProbeSucceeded(2,"Passed    D3D11 WARP (software)") &&
             !ProbeSucceeded(1,"Timeout    GPU readback passed") && ProbeSucceeded(2,"Passed    D3D11 via DXVK + RADV / 1843200 pixels / accepted 12 presents"),"Reject software or stale results at GPU launch");
         check(!ProbeSucceeded(3,"Passed    Host D3D12 / 230400 pixels verified") && !ProbeSucceeded(3,"Passed    D3D12 via VKD3D + RADV") &&

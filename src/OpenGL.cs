@@ -282,6 +282,8 @@ internal sealed class GlProbe : Form {
     internal static string AdapterFailure(string probe,string text){
         if(probe=="dx12")text=text.Replace("PS4 D3D11 needs full WDDM.","PS4 D3D12 needs full WDDM.")
             .Replace("Check D3D11 driver registration.","Check D3D12 driver registration.");
+        if(probe=="dx9")text=text.Replace("PS4 D3D11 needs full WDDM.","PS4 D3D9 needs full WDDM.")
+            .Replace("Check D3D11 driver registration.","Check D3D9 driver registration.");
         // The native 512-WCHAR result can end partway through an adapter name,
         // especially when a private Vulkan loader also reported a Win32 error.
         int list=text.LastIndexOf(" / DXGI [",StringComparison.Ordinal);
@@ -311,6 +313,8 @@ internal sealed class GlProbe : Form {
             case "--probe-dx12": result=Gpu.Dx12Test(0,msg);break;
             case "--probe-dx12-host": result=Gpu.Dx12Test(1,msg);break;
             case "--probe-dx12-warp": result=Gpu.Dx12Test(2,msg);break;
+            case "--probe-dx9": result=Gpu.Dx9Test(0,msg);break;
+            case "--probe-dx9-host": result=Gpu.Dx9Test(1,msg);break;
             case "--probe-warp": result=Gpu.PresentTest(2,msg);break;
             default:return 7;
         }
@@ -348,8 +352,8 @@ internal sealed class GlProbe : Form {
     }
     internal static string RunChild(string probe="gl",ProcessStartInfo game=null,bool wow=false){
         if(!wow)return probe=="gl-soft"?Software():Execute(new ProcessStartInfo(Application.ExecutablePath,"--probe-"+probe),probe,game);
-        if(probe!="gl" && probe!="vk" && probe!="dx" && probe!="gl-host" && probe!="vk-host" && probe!="dx-host")
-            return "Unavailable. 32-bit probes cover OpenGL, Vulkan and Direct3D 11.";
+        if(probe!="gl" && probe!="vk" && probe!="dx" && probe!="dx9" && probe!="gl-host" && probe!="vk-host" && probe!="dx-host" && probe!="dx9-host")
+            return "Unavailable. 32-bit probes cover OpenGL, Vulkan, Direct3D 11 and Direct3D 9.";
         string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Win32");
         string[] names={"Probe.exe","LiverpoolGpu.dll"};
         var held=new FileStream[names.Length];
@@ -379,7 +383,7 @@ internal sealed class GlProbe : Form {
         RenderOptions.Clean(info);
         if(software || gl)Game.ConfigureGl(info,probe=="gl");
         if(game!=null && !software)RenderOptions.CopyToProbe(game,info);
-        if(probe=="dx" || probe=="dx12" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
+        if(probe=="dx" || probe=="dx12" || probe=="dx9" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
         using(var proc=Process.Start(info)){
             var output=proc.StandardOutput.ReadToEndAsync();
             var errors=software?proc.StandardError.ReadToEndAsync():null;

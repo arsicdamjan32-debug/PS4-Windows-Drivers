@@ -2,6 +2,7 @@
 #pragma once
 // Run only in the bounded diagnostic child. D3D12 is optional on minimal images.
 #include <d3d12.h>
+#include "PatternCheck.h"
 namespace {
 struct ProbeWindow12 {
     HWND hwnd{};
@@ -156,24 +157,28 @@ API int Dx12Test(int host,wchar_t* msg){
         CHECK12(L"fence registration",fence->SetEventOnCompletion(point,win.done));
         DWORD waited=WaitForSingleObject(win.done,3000);
         if(waited!=WAIT_OBJECT_0)return fail(L"fence wait",waited==WAIT_TIMEOUT?DXGI_ERROR_WAIT_TIMEOUT:HRESULT_FROM_WIN32(GetLastError()));
-        if(fence->GetCompletedValue()!=point)return fail(L"fence value",E_UNEXPECTED);
+        const UINT64 completed=fence->GetCompletedValue();
+        if(completed!=point)return fail(L"fence value",E_UNEXPECTED);
         if(present!=S_OK)return fail(L"Present(1,0)",present);
         CHECK12(L"present count",swap->GetLastPresentCount(i?&last:&first));
         D3D12_RANGE range{0,SIZE_T(bytes)},unused{};void* memory=nullptr;
         CHECK12(L"map readback",result->Map(0,&range,&memory));
-        bool valid=memory!=nullptr;UINT badX=0,badY=0;
-        const unsigned mask=(i&1)?255:0;
-        for(unsigned y=0;valid && y<height;++y){
-            auto row=static_cast<const unsigned char*>(memory)+SIZE_T(y)*pitch;
-            for(unsigned x=0;x<width;++x){
-                auto px=row+4*x;
-                if(px[0]!=((x&255)^mask) || px[1]!=((y&255)^mask) || px[2]!=(((x>>8)|((y>>8)<<3))^165^mask) || px[3]!=255){
-                    valid=false;badX=x;badY=y;break;
-                }
-            }
-        }
+        const auto checked=LiverpoolPattern::Check(memory,SIZE_T(bytes),width,height,pitch,(i&1)!=0);
         result->Unmap(0,&unused);
-        if(!valid){swprintf_s(msg,512,L"%s / pixel mismatch on draw %u at (%u,%u)",route,i+1,badX,badY);return 0;}
+        if(!checked.layoutValid)return fail(L"mapped readback layout",E_UNEXPECTED);
+        if(!checked.passed()){
+            // Keep byte-exact rejection. The first bad coordinate alone cannot
+            // distinguish swizzling, stale data, a bad row stride or corruption.
+            swprintf_s(msg,512,L"%s / pixel mismatch on draw %u at (%u,%u) / expected RGBA %02X,%02X,%02X,%02X / actual %02X,%02X,%02X,%02X / %llu of %llu pixels wrong / rows %u-%u (%u) / pitch %u, row bytes %llu, readback %llu, buffer %u / fence %llu/%llu / removed 0x%08X",
+                route,i+1,checked.firstX,checked.firstY,
+                checked.expected[0],checked.expected[1],checked.expected[2],checked.expected[3],
+                checked.actual[0],checked.actual[1],checked.actual[2],checked.actual[3],
+                static_cast<unsigned long long>(checked.mismatches),static_cast<unsigned long long>(checked.pixels),
+                checked.firstY,checked.lastY,checked.badRows,pitch,
+                static_cast<unsigned long long>(rowBytes),static_cast<unsigned long long>(bytes),index,
+                static_cast<unsigned long long>(completed),static_cast<unsigned long long>(point),UINT(device->GetDeviceRemovedReason()));
+            return 0;
+        }
     }
     if(last-first!=passes-1)return fail(L"present progress",E_UNEXPECTED);
     CHECK12(L"device after presentation",device->GetDeviceRemovedReason());

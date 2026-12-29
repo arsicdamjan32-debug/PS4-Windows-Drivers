@@ -272,6 +272,7 @@ API void Sample(Monitor* m,int* deciC,int* load){
 }
 
 #include "DxProbe.h"
+#include "Dx9Probe.h"
 #include "PatternShaders.h"
 #include "Dx12Probe.h"
 

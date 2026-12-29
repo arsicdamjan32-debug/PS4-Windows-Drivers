@@ -98,6 +98,8 @@ internal static class Checks {
         check(Dashboard.RateLabel(new Dashboard.Mode{N=1,D=1})=="Refresh unspecified" && Dashboard.RateLabel(new Dashboard.Mode{N=60,D=0})=="Refresh unspecified","Reject sentinel and invalid rates");
         check(Dashboard.RateLabel(new Dashboard.Mode{N=60000,D=1001})=="59.94 Hz","Preserve fractional target rate");
         check(Dashboard.GameType(Application.ExecutablePath)=="64-bit","Detect game process architecture");
+        check(Dashboard.WowTestAvailable(0) && Dashboard.WowTestAvailable(1) && Dashboard.WowTestAvailable(2) &&
+            Dashboard.WowTestAvailable(4) && !Dashboard.WowTestAvailable(3) && !Dashboard.WowTestAvailable(5),"Exercise x86 D3D9 while preserving x64-only D3D12 and optional CPU comparisons");
         check(Dashboard.ExitDetail(0,1).Contains("handoff") && Dashboard.ExitDetail(0,30).Contains("normally"),"Short-lived launchers");
         check(Dashboard.ExitDetail(unchecked((int)0xc0000135),0.5).Contains("0xC0000135") && Dashboard.ExitDetail(unchecked((int)0xc000007b),1).Contains("architecture"),"Missing and invalid DLL status");
         string fault="<Event><EventData><Data Name='AppName'>GeometryDash.exe</Data><Data Name='ModuleName'>ps4gpu_gl.dll</Data><Data Name='ExceptionCode'>c0000005</Data><Data Name='AppPath'>private</Data></EventData></Event>";
@@ -553,7 +555,7 @@ internal static class Checks {
         using(var compact=new Dashboard(true,true))using(var image=new Bitmap(compact.ClientSize.Width,compact.ClientSize.Height)){
             compact.StartPosition=FormStartPosition.Manual;compact.Location=new Point(-10000,-10000);compact.ShowInTaskbar=false;compact.Opacity=0;compact.Show();
             compact.SelectPage(2);Capture(compact,image,output+".compact.png");compact.CheckProfileControls(check,delegate{Capture(compact,image,output+".small-options.png");});
-            compact.SelectPage(7);check(Has(compact,"CPU OpenGL") && Has(compact,"Startup details"),"Small-screen diagnostic actions");compact.Hide();
+            compact.SelectPage(7);check(Has(compact,"Direct3D 9") && Has(compact,"CPU OpenGL") && Has(compact,"Startup details"),"Small-screen diagnostic actions");compact.Hide();
         }
         check(true,"Pro UI fixture render");
         string cpuGl=GlProbe.RunChild("gl-soft");check(cpuGl.StartsWith("Passed") && cpuGl.Contains("softpipe"),cpuGl);
@@ -577,11 +579,11 @@ internal static class Checks {
         check(glChild.EnvironmentVariables["GALLIUM_DRIVER"]=="radeonsi" && !glChild.EnvironmentVariables.ContainsKey("MESA_LOADER_DRIVER_OVERRIDE") &&
             !glChild.EnvironmentVariables.ContainsKey("WGL_FORCE_MSAA"),"Use the same OpenGL child environment for probe and game");
         string gl=GlProbe.RunChild("gl-host");check(gl.Contains("Pixel readback and swap calls passed") && gl.Contains("OpenGL x64"),gl);
-        foreach(var probe in new[]{"vk-host","dx-host","warp","dx12-host","dx12-warp"}){
+        foreach(var probe in new[]{"vk-host","dx-host","dx9-host","warp","dx12-host","dx12-warp"}){
             string value=GlProbe.RunChild(probe);check(value.StartsWith("Passed"),probe+"   "+value);
         }
-        foreach(var probe in new[]{"gl","vk","dx","dx12","draw"})check(GlProbe.RunChild(probe).StartsWith("Failed"),"Reject development GPU in PS4 "+probe+" mode");
-        foreach(var api in new[]{"gl","vk","dx"}){
+        foreach(var probe in new[]{"gl","vk","dx","dx9","dx12","draw"})check(GlProbe.RunChild(probe).StartsWith("Failed"),"Reject development GPU in PS4 "+probe+" mode");
+        foreach(var api in new[]{"gl","vk","dx","dx9"}){
             string result32=GlProbe.RunChild(api+"-host",null,true);
             check(api=="gl"?result32.Contains("OpenGL x86") && result32.StartsWith("Pixel readback"):result32.StartsWith("Passed") && result32.Contains("pixels"),"x86 "+api+"    "+result32);
             check(GlProbe.RunChild(api,null,true).StartsWith("Failed"),"Reject development GPU in x86 "+api+" console mode");

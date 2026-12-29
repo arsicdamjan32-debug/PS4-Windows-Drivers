@@ -8,8 +8,8 @@ using System.Web.Script.Serialization;
 [assembly: AssemblyTitle("Liverpool Graphics")]
 [assembly: AssemblyProduct("Liverpool Graphics")]
 [assembly: AssemblyCompany("Liverpool community project")]
-[assembly: AssemblyVersion("0.9.3.0")]
-[assembly: AssemblyFileVersion("0.9.3.0")]
+[assembly: AssemblyVersion("0.9.4.0")]
+[assembly: AssemblyFileVersion("0.9.4.0")]
 
 // The wizard runs this read-only check before offering shortcuts. Results are
 // for navigation only. Driver consent always starts a fresh hardware scan.
