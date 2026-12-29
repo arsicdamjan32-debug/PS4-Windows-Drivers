@@ -1,4 +1,4 @@
-"""Build the PS4 Pro-only distribution from the verified v0.9.4 driver binaries."""
+"""Build the PS4 Pro-only distribution from the verified v0.9.5 driver binaries."""
 from hashlib import sha256
 import os
 from pathlib import Path
@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path(__file__).resolve().parents[1]
-source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.9.4-test.1.zip'
-output = root / 'Liverpool-PS4-Pro-ONLY-v0.9.4-pro.1.zip'
+source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'Liverpool-v0.9.5-test.1.zip'
+output = root / 'Liverpool-PS4-Pro-ONLY-v0.9.5-pro.1.zip'
 
 
 
@@ -35,6 +35,8 @@ def package():
             if name.startswith(('ps4gpu/licenses/', 'Panel/Vulkan/', 'Panel/Win32/', 'SoftwareGL/')) or name in (
                 'Panel/LiverpoolGpu.dll', 'ps4gpu/set-stage.cmd', 'THIRD-PARTY.md',
                 'native/SOURCES.md', 'native/ps4_frame_channel.h', 'native/gladius-gl.patch', 'native/gladius-radv.patch',
+                'native/collect-startup.ps1', 'native/collect-startup.cmd',
+                'ps4gpu/uninstall.cmd', 'ps4gpu/uninstall.ps1',
                 'ps4gpu/NOTICE.txt', 'ps4gpu/NOTICE', 'ps4gpu/LICENSE.md', 'ps4gpu/THIRD-PARTY.md'):
                 files[name] = base.read(name)
         files['ps4gpu/set-stage.ps1'] = pro_stage(base.read('ps4gpu/set-stage.ps1'))
@@ -55,6 +57,9 @@ def package():
         raise ValueError('Incomplete PS4 Pro package')
     files['Panel/Compact.exe'] = (root / 'build/CompactPro.exe').read_bytes()
     files['README.md'] = (root / 'PS4-PRO.md').read_bytes()
+    for name in ('INSTALL.md', 'ACCELERATION.md', 'PS4-PRO.md',
+                 'docs/VALIDATION-0.9.5.md', 'docs/CHANGES-0.9.5.md'):
+        files[name] = (root / name).read_bytes()
     csc = Path(os.environ['SystemRoot']) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     with TemporaryDirectory() as tmp:
         manifest = Path(tmp) / 'payload.sha256'

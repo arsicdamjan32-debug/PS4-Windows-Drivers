@@ -125,7 +125,7 @@ function Remove-ItemProperty($LiteralPath, $Name) {
 }
 function Write-Host($Message) {}
 
-function Test-StagePlan($ids, $stage, $should, $version='1.0.15.0', $service='ps4gpu', $fault='') {
+function Test-StagePlan($ids, $stage, $should, $version='1.0.16.0', $service='ps4gpu', $fault='') {
     $mock = @{
         Router=@{ DwmForceCpu=0; RequireKmdSwitches=0; DirectFlipFront=0 }
         Driver=@{DriverVersion=$version; Ps4GpuStage=0; Ps4GpuStageArm=91}
@@ -229,7 +229,7 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.15.0', $service='ps
             if ($mock.Driver.Ps4GpuStage -ne 0 -or !$mock.Removed.Count) { throw "$label did not attempt recovery" }
         } elseif ($mock.Writes.Count -or $mock.Removed.Count) { throw "$label unexpected registry changes" }
     } elseif ($stage -eq 0) {
-        $restore=([Environment]::Is64BitProcess -and $ids -eq '9924' -and $version -in '1.1.0.8','1.1.0.9','1.1.0.10' -and $fault -notin 'partial','missingState')
+        $restore=([Environment]::Is64BitProcess -and $ids -eq '9924' -and $version -in '1.1.0.8','1.1.0.9','1.1.0.10','1.1.0.11' -and $fault -notin 'partial','missingState')
         if (($mock.Router.DwmForceCpu -eq 1) -ne $restore) { throw "$label incorrect desktop recovery" }
         $matched=$fault -in '','stageOnly','stale','failedPnp'
         $expected='Ps4GpuStage,Ps4GpuResetTime'
@@ -249,68 +249,68 @@ function Test-StagePlan($ids, $stage, $should, $version='1.0.15.0', $service='ps
     $script:checks++
 }
 
-Test-StagePlan '9924' 5 $false '1.1.0.10' -fault 'diagnostic'
+Test-StagePlan '9924' 5 $false '1.1.0.11' -fault 'diagnostic'
 foreach ($fault in 'resetNow','resetType','resetZero','resetFuture') {
-    foreach ($level in 1,7,8) { Test-StagePlan '9924' $level $false '1.1.0.10' -fault $fault }
+    foreach ($level in 1,7,8) { Test-StagePlan '9924' $level $false '1.1.0.11' -fault $fault }
 }
 foreach ($fault in 'noDisplay','noEngine','badDisplay','badEngine','short','notBinary','wrongPci','wrongEngine','pending','badPitch',
     'copyCount','badStart','notZero','busyEngine','errEngine','staleBoot','futureBoot','outOfOrder','resetChanged','startChanged',
     'flush1','flush2','restorePrev','replaceToken','afterCommit') {
-    Test-StagePlan '9924' 8 $false '1.1.0.10' -fault $fault
+    Test-StagePlan '9924' 8 $false '1.1.0.11' -fault $fault
 }
-Test-StagePlan '9924' 8 $true '1.1.0.10' -fault 'resetOld'
-Test-StagePlan '9924' 8 $true '1.1.0.10' -fault 'archive'
+Test-StagePlan '9924' 8 $true '1.1.0.11' -fault 'resetOld'
+Test-StagePlan '9924' 8 $true '1.1.0.11' -fault 'archive'
 foreach ($id in '9920','9922','9923') {
     Test-StagePlan $id 0 (!$ProKit)
     Test-StagePlan $id 8 (!$ProKit)
-    Test-StagePlan $id 8 $false '1.1.0.10'
-    Test-StagePlan $id 0 $false '1.0.16.0'
-    Test-StagePlan $id 8 $false '1.0.16.0'
+    Test-StagePlan $id 8 $false '1.1.0.11'
+    Test-StagePlan $id 0 $false '1.0.17.0'
+    Test-StagePlan $id 8 $false '1.0.17.0'
     if (!$ProKit) {
-        foreach ($minor in 2..14) {
+        foreach ($minor in 2..15) {
             Test-StagePlan $id 8 $false "1.0.$minor.0"
             Test-StagePlan $id 0 ($minor -gt 2 -or $id -eq '9923') "1.0.$minor.0"
         }
     }
 }
-foreach ($minor in 0..9) {
+foreach ($minor in 0..10) {
     Test-StagePlan '9924' 8 $false "1.1.0.$minor"
     Test-StagePlan '9924' 0 $true "1.1.0.$minor"
 }
-Test-StagePlan '9924' 8 $false '1.1.0.10' -fault 'failedPnp'
+Test-StagePlan '9924' 8 $false '1.1.0.11' -fault 'failedPnp'
 Test-StagePlan '9924' 0 $true '1.1.0.8' -fault 'failedPnp'
-Test-StagePlan '9924' 0 $false '1.0.15.0'
+Test-StagePlan '9924' 0 $false '1.0.16.0'
 Test-StagePlan '9920' 0 $false '1.1.0.8'
-Test-StagePlan '9924' 0 $false '1.1.0.11'
-Test-StagePlan '9924' 8 $false '1.1.0.11'
+Test-StagePlan '9924' 0 $false '1.1.0.12'
+Test-StagePlan '9924' 8 $false '1.1.0.12'
 Test-StagePlan '9923' 0 (!$ProKit) '1.0.2.1'
 Test-StagePlan '9924' 1 $false '1.1.0.4'
 Test-StagePlan '9924' 8 $false '1.1.0.5'
 Test-StagePlan '9924' 0 $true '1.1.0.5'
-Test-StagePlan '9924' 8 $false '1.0.15.0'
+Test-StagePlan '9924' 8 $false '1.0.16.0'
 Test-StagePlan '9924' 8 $false '1.0.0.10' 'ps4dod'
 Test-StagePlan '9924' 0 $false '1.0.0.10' 'ps4dod'
-Test-StagePlan @('9920','9924') 8 $false '1.1.0.10'
+Test-StagePlan @('9920','9924') 8 $false '1.1.0.11'
 Test-StagePlan @('9920','9923') 8 $false
 Test-StagePlan '9921' 8 $false
 Test-StagePlan '99230' 8 $false
-Test-StagePlan '9922' 8 $false '1.0.15.0' 'ps4dod'
-foreach ($level in 0..8) { Test-StagePlan '9924' $level $true '1.1.0.10' }
+Test-StagePlan '9922' 8 $false '1.0.16.0' 'ps4dod'
+foreach ($level in 0..8) { Test-StagePlan '9924' $level $true '1.1.0.11' }
 foreach ($fault in 'busy','badKey','repeat','diagnostic','stageType','stageAbsent','missingState','badActive','switch',
         'wrongSchema','schemaType','countAbsent','countType','unconfirmed','fullArm','trying','tryingArm','handled',
         'zeroToken','sameToken','driverChanged','pairChanged','stageChanged','guardChanged') {
-    Test-StagePlan '9924' 8 $false '1.1.0.10' -fault $fault
+    Test-StagePlan '9924' 8 $false '1.1.0.11' -fault $fault
 }
 foreach ($name in 'Ps4GpuStageArm','Ps4GpuRequestTime','Ps4GpuRequestArm','Ps4GpuStage') {
-    Test-StagePlan '9924' 8 $false '1.1.0.10' -fault "type-$name"
-    Test-StagePlan '9924' 8 $false '1.1.0.10' -fault "value-$name"
+    Test-StagePlan '9924' 8 $false '1.1.0.11' -fault "type-$name"
+    Test-StagePlan '9924' 8 $false '1.1.0.11' -fault "value-$name"
 }
-Test-StagePlan '9924' 7 $false '1.1.0.10' -fault 'handled'
+Test-StagePlan '9924' 7 $false '1.1.0.11' -fault 'handled'
 Test-StagePlan '9924' 0 $true '1.1.0.4' -fault 'missingState'
 Test-StagePlan '9924' 0 $false '1.1.0.4' -fault 'disarmFailed'
 foreach ($fault in 'partial','foreign','badLevel','stringLevel','negative','stageOnly','stale','badActive','switch','wrongSchema') {
-    Test-StagePlan '9924' 0 $true '1.1.0.10' -fault $fault
+    Test-StagePlan '9924' 0 $true '1.1.0.11' -fault $fault
 }
-Test-StagePlan '9924' 8 $true '1.1.0.10' -fault 'stale'
-Test-StagePlan '9924' 8 $false '1.1.0.10' -fault 'install'
+Test-StagePlan '9924' 8 $true '1.1.0.11' -fault 'stale'
+Test-StagePlan '9924' 8 $false '1.1.0.11' -fault 'install'
 Write-Output "PASS $checks simulated stage changes and refusals"

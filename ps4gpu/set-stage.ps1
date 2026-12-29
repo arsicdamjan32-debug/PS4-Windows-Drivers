@@ -87,13 +87,13 @@ function Get-StageTarget {
     $path = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$driver"
     $values = Get-ItemProperty -LiteralPath $path
     $pro = $gpu.InstanceId -match 'DEV_9924(?:&|\\|$)'
-    $expected = if ($pro) { '1.1.0.10' } else { '1.0.15.0' }
+    $expected = if ($pro) { '1.1.0.11' } else { '1.0.16.0' }
     # A failed start can still be disarmed. Scope that exception to known
     # PS4 renderers and keep the Slim-only 1.0.2 series on its own PCI ID.
     if ($Stage -eq 0) {
         $version = $values.DriverVersion
-        $known = if ($pro) { $version -match '\A1\.1\.0\.([0-9]|10)\z' } else {
-            $version -match '\A1\.0\.([3-9]|1[0-5])\.0\z' -or
+        $known = if ($pro) { $version -match '\A1\.1\.0\.([0-9]|1[01])\z' } else {
+            $version -match '\A1\.0\.([3-9]|1[0-6])\.0\z' -or
                 ($gpu.InstanceId -match 'DEV_9923(?:&|\\|$)' -and $version -in '1.0.2.0','1.0.2.1')
         }
         if ($version -isnot [string] -or !$known) { throw 'Unknown driver for this PS4. Check Device Manager and save a report.' }
@@ -237,7 +237,7 @@ try {
         # Leave custom router policies alone. Only restore the Pro package's
         # CPU desktop after Stage 0 and its disarm have already been verified.
         if ([Environment]::Is64BitProcess -and $target.Instance -match 'DEV_9924(?:&|\\|$)' -and
-            $target.Values.DriverVersion -in '1.1.0.8','1.1.0.9','1.1.0.10') {
+            $target.Values.DriverVersion -in '1.1.0.8','1.1.0.9','1.1.0.10','1.1.0.11') {
             $router = 'HKLM:\SOFTWARE\amdgpu-wddm\DesktopRouter'
             if (Test-Path -LiteralPath $router) {
                 $cfg = Get-ItemProperty -LiteralPath $router

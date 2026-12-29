@@ -14,7 +14,7 @@ BUILD = ROOT / 'build'
 SETUP = ROOT / 'setup'
 KIT = 'Liverpool-v0.9.0-test.1.zip'
 BASE_SHA = 'ba2e833fbc2efcb4b42ca832468c2d1d7329577c0a68a0f4a436a038d4c5f441'
-NAME = 'Liverpool-Setup-v0.9.4-x64'
+NAME = 'Liverpool-Setup-v0.9.5-x64'
 
 
 def digest(path):
@@ -124,6 +124,11 @@ def local_files(old, current):
     if sha256(script).hexdigest().upper() not in (ROOT / 'src/Driver.cs').read_text(encoding='utf-8-sig'):
         raise ValueError('Update the stage script pin in Driver.cs')
     files[stage_script] = script
+    stage_cmd = 'ps4gpu/set-stage.cmd'
+    command = (ROOT/stage_cmd).read_bytes()
+    if sha256(command).hexdigest().upper() not in (ROOT/'src/Driver.cs').read_text(encoding='utf-8-sig'):
+        raise ValueError('Update the stage launcher pin in Driver.cs')
+    files[stage_cmd] = command
     for name, machine in NATIVE_PANEL.items():
         files[name] = validate_native_panel(ROOT/name, machine, name)
     return files
@@ -145,7 +150,7 @@ def stage(kit, out):
             data = archive.read(name)
             if sha256(data).hexdigest() != expected:
                 raise ValueError(name)
-            if name in ('src/Sign.ps1', 'ps4gpu/set-stage.cmd') and (ROOT / name).read_bytes() != data:
+            if name == 'src/Sign.ps1' and (ROOT / name).read_bytes() != data:
                 raise ValueError('Source differs from the locked driver kit: ' + name)
             if name.startswith(('Panel/', 'ps4gpu/', 'Gladius/', 'SoftwareGL/')) and name != 'Panel/Liverpool.exe':
                 target = out / name
@@ -159,9 +164,13 @@ def stage(kit, out):
             raise ValueError(device + ' ' + name)
     for name in ('THIRD-PARTY.md', 'ACCELERATION.md', 'PS4-PRO.md', 'ENGINEERING.md', 'INSTALL.md'):
         (out / name).write_bytes((ROOT / name).read_bytes())
-    collector = out / 'native/collect-startup.ps1'
-    collector.parent.mkdir(exist_ok=True)
-    collector.write_bytes((ROOT / 'native/collect-startup.ps1').read_bytes())
+    for name in ('native/collect-startup.ps1', 'native/collect-startup.cmd',
+                 'docs/VALIDATION-0.9.5.md', 'docs/CHANGES-0.9.5.md'):
+        target = out/name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT/name).read_bytes())
+    for name in ('uninstall.ps1', 'uninstall.cmd'):
+        (out/'ps4gpu'/name).write_bytes((ROOT/'native'/name).read_bytes())
 
 
 def compile_panel(work, out):
@@ -240,7 +249,7 @@ if __name__ == '__main__':
     cli = ArgumentParser(description=__doc__)
     cli.add_argument('--kit', type=Path, default=ROOT / KIT)
     cli.add_argument('--iscc', type=Path, default=BUILD / 'inno711/ISCC.exe')
-    cli.add_argument('--out', type=Path, default=BUILD / 'setup94')
+    cli.add_argument('--out', type=Path, default=BUILD / 'setup95')
     cli.add_argument('--smoke', action='store_true', help='also build a private, non-admin test installer')
     cli.add_argument('--smoke-only', action='store_true', help='build only the private installer')
     build(cli.parse_args())

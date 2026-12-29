@@ -27,11 +27,18 @@
     <Exec Command="build\python\python.exe native\test-models.py" />
     <Exec Command="build\python\python.exe native\test-render.py" />
     <Exec Command="build\python\python.exe native\test-lifecycle.py" />
+    <Exec Command="build\python\python.exe native\test-stage-record.py" />
+    <Exec Command="build\python\python.exe native\test-teardown.py" />
     <Exec Command="build\python\python.exe native\test-sdma.py" />
+    <Exec Command="build\python\python.exe native\test-node0.py" />
     <Exec Command="build\python\python.exe setup\test-request.py" />
     <Exec Command="native\test.cmd" />
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-stage-plan.ps1" />
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-signing-plan.ps1" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-collect-startup.ps1" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-collect-power-events.ps1" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-uninstall-plan.ps1" />
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\test-stage-launcher.ps1" />
     <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File native\verify.ps1" />
   </Target>
 </Project>

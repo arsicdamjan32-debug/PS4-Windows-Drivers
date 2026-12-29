@@ -190,29 +190,83 @@ function Read-LiverpoolGuardSnapshots {
         } finally { $generations.Dispose() }
     } finally { $state.Dispose() }
 }
-function Read-LiverpoolSystemEvents {
+function Read-LiverpoolSystemEvents([DateTime] $EndTime = [DateTime]::Now) {
     # Event metadata is enough to correlate a recovery or forced shutdown.
     # Do not export localized messages, insertion strings or raw event XML.
+    # Provider/ID pairs follow Microsoft's shutdown and reboot event guide.
+    # https://learn.microsoft.com/troubleshoot/windows-server/performance/troubleshoot-unexpected-reboots-system-event-logs
+    # https://learn.microsoft.com/powershell/module/microsoft.powershell.diagnostics/get-winevent?view=powershell-5.1
+    $end = $EndTime.ToUniversalTime()
+    $start = $end.AddDays(-7)
+    $timeFormat = 'yyyy-MM-dd HH:mm:ss.fff'
+    $records = New-Object 'System.Collections.Generic.List[object]'
+    $status = New-Object 'System.Collections.Generic.List[string]'
     $filters = @(
         @{ ProviderName = 'Display'; Id = @(4101) },
         @{ ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = @(1001) },
         @{ ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = @(41) },
-        @{ ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = @(1, 17, 18, 19, 20, 46, 47) }
+        @{ ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = @(1, 17, 18, 19, 20, 46, 47) },
+        @{ ProviderName = 'User32'; Id = @(1074) },
+        @{ ProviderName = 'Microsoft-Windows-Kernel-General'; Id = @(12, 13) },
+        @{ ProviderName = 'EventLog'; Id = @(6005, 6006, 6008, 6009) }
     )
+    'System event timeline / UTC / newest 16 per provider / oldest first'
+    'Window ' + $start.ToString($timeFormat, [Globalization.CultureInfo]::InvariantCulture) + 'Z through ' +
+        $end.ToString($timeFormat, [Globalization.CultureInfo]::InvariantCulture) + 'Z'
+    'Times show when Windows logged each event. Events 41 and 6008 can be logged at the next startup.'
+    'Shutdown events describe Windows progress and do not establish that the console physically powered off.'
     foreach ($filter in $filters) {
         $provider = $filter.ProviderName
         $filter.LogName = 'System'
-        $filter.StartTime = [DateTime]::Now.AddDays(-7)
+        $filter.StartTime = $start
+        $filter.EndTime = $end
+        $seen = $invalid = 0
+        $failed = $false
         try {
-            $events = @(Get-WinEvent -FilterHashtable $filter -MaxEvents 16 -ErrorAction Stop)
-            foreach ($event in $events) {
+            # Process each record immediately so a later reader failure cannot
+            # discard already captured metadata or leave its handles open.
+            Get-WinEvent -FilterHashtable $filter -MaxEvents 16 -ErrorAction Stop | ForEach-Object {
+                $event = $_
                 try {
-                    if ($event.ProviderName -ne $provider -or $event.Id -notin $filter.Id -or $null -eq $event.TimeCreated) { continue }
-                    $provider + ' / event ' + [int] $event.Id + ' / ' + $event.TimeCreated.ToUniversalTime().ToString('u')
-                } finally { if ($event -is [IDisposable]) { $event.Dispose() } }
+                    $seen++
+                    if ($seen -gt 16) { return }
+                    $time = $event.TimeCreated
+                    $id = $event.Id
+                    if ($event.ProviderName -ne $provider -or $id -isnot [int] -or $id -notin $filter.Id -or
+                        $time -isnot [DateTime]) { $invalid++; return }
+                    $utc = $time.ToUniversalTime()
+                    if ($utc -lt $start -or $utc -gt $end) { $invalid++; return }
+                    $record = $event.RecordId
+                    $recordText = 'unavailable'
+                    $sortRecord = 0L
+                    if (($record -is [long] -or $record -is [int]) -and $record -ge 0) {
+                        $sortRecord = [long] $record
+                        $recordText = $sortRecord.ToString([Globalization.CultureInfo]::InvariantCulture)
+                    }
+                    $records.Add([pscustomobject] @{
+                        TimeCreated = $utc
+                        RecordId = $sortRecord
+                        Text = $provider + ' / event ' + $id + ' / ' +
+                            $utc.ToString($timeFormat, [Globalization.CultureInfo]::InvariantCulture) + 'Z / record ' + $recordText
+                    })
+                } catch { $invalid++ }
+                finally { if ($event -is [IDisposable]) { $event.Dispose() } }
             }
-        } catch { $provider + ' / no matching accessible events in the last seven days' }
+        } catch {
+            $failed = $true
+            if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') {
+                $status.Add($provider + ' / no matching events in the last seven days')
+            } else {
+                $status.Add($provider + ' / event query unavailable')
+            }
+        }
+        if (-not $failed -and $seen -eq 0) {
+            $status.Add($provider + ' / no matching events in the last seven days')
+        }
+        if ($invalid) { $status.Add($provider + ' / skipped invalid event metadata ' + $invalid) }
     }
+    foreach ($record in ($records | Sort-Object TimeCreated, RecordId)) { $record.Text }
+    $status
 }
 if ($FunctionsOnly) { return }
 $ErrorActionPreference = 'Stop'
