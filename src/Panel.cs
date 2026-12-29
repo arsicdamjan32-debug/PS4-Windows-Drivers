@@ -119,17 +119,30 @@ partial class Dashboard:Form {
         Poll();UpdateBootLabels();
     }
     async void QueueCopy(){
-        bool enable=!dev.PendingCopy;copyTest.Enabled=false;
+        await QueueCopyRequest(enable=>Task.Run(()=>{
+            using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,enable?"--copy-once":"--cancel-copy"){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
+                p.WaitForExit();return p.ExitCode;
+            }
+        }),RefreshDevice);
+    }
+    internal async Task QueueCopyRequest(Func<bool,Task<int>> change,Action refresh){
+        if(installing || probing || drawing || active!=null){notice.Text="Finish the game, installation or test first.";return;}
+        if(!dev.CanCopy && !dev.PendingCopy)return;
+        bool enable=!dev.PendingCopy;installing=true;LaunchState();
+        copyTest.Enabled=install.Enabled=arm.Enabled=reset.Enabled=test.Enabled=false;
         try{
-            int exit=await Task.Run(()=>{
-                using(var p=Process.Start(new ProcessStartInfo(Application.ExecutablePath,enable?"--copy-once":"--cancel-copy"){UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory})){
-                    p.WaitForExit();return p.ExitCode;
-                }
-            });
-            RefreshDevice();
+            int exit=await change(enable);
+            if(IsDisposed || Disposing)return;
+            refresh();
             if(exit==1)result.Text="Could not change the Pro test. Check driver, firmware and last probe.";
             else if(exit==0 && !enable)result.Text="Pending SDMA test cancelled.";
-        }catch(Exception e){Error(e);}finally{copyTest.Enabled=dev.CanCopy || dev.PendingCopy;}
+        }catch(Exception e){if(!IsDisposed && !Disposing)Error(e);}finally{
+            installing=false;
+            if(!IsDisposed && !Disposing){
+                LaunchState();copyTest.Enabled=dev.CanCopy || dev.PendingCopy;install.Enabled=dev.Reason=="";
+                arm.Enabled=Install.StageTarget(dev,true);reset.Enabled=Install.StageTarget(dev,false) && !dev.ResetPending;test.Enabled=!drawing && dev.CanRender;
+            }
+        }
     }
     void InstallDriver(){
         if(installing || probing || drawing || active!=null){notice.Text="Close the game or finish the test first.";return;}
@@ -158,7 +171,7 @@ partial class Dashboard:Form {
         using(var dialog=new SaveFileDialog{Title="Save graphics report",Filter="Diagnostics ZIP (*.zip)|*.zip|Text report (*.txt)|*.txt",FileName="Liverpool-report.zip"}){
             if(dialog.ShowDialog(this)!=DialogResult.OK)return;
             var report=new StringBuilder();
-            report.AppendLine((Device.ProOnly?"Liverpool v0.9.4-pro.1 PS4 Pro only    ":"Liverpool v0.9.4-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
+            report.AppendLine((Device.ProOnly?"Liverpool v0.9.5-pro.1 PS4 Pro only    ":"Liverpool v0.9.5-test.1 graphics    ")+DateTime.UtcNow.ToString("u"));
             report.AppendLine(dev.Name);report.AppendLine(dev.Summary());
             report.AppendLine("Display service   "+dev.Service);
             if(lastInstall!="")report.AppendLine(lastInstall);
@@ -182,6 +195,7 @@ partial class Dashboard:Form {
                 report.AppendLine("Stage advice    "+dev.StartupAdvice(live.Caps,live.Power));
             }
             report.AppendLine("Vulkan system loaders    "+LoaderState());
+            report.AppendLine(GraphicsEnvironment.Describe(Environment.GetEnvironmentVariable));
             if(inventory!="")report.AppendLine("Adapter inventory    "+inventory);
             report.AppendLine(result.Text);
             if(lastDraw!="")report.AppendLine("Last draw test this session    "+lastDraw);

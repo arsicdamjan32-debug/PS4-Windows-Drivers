@@ -81,14 +81,14 @@ partial class Dashboard {
             stageNotes[i]=Caption(tile,"",12,36,214,39,13,white,true);
             milestones[i]=Card(tile,0,89,234,3);
         }
-        string[] names={"Driver startup","Game compatibility","Vulkan Runtime"};
-        string[] actions={"Open Home","Game library","Save report"};
+        string[] names={"Driver startup","Game compatibility","Runtime and environment"};
+        string[] actions={"Open Home","Game library","Runtime details"};
         for(int i=0;i<3;i++){
             int item=i;
             var row=Card(p,0,195+115*i,960,109);var title=Card(row,0,0,217,109);title.BackColor=raised;
             Caption(title,names[i],15,6,196,96,11,white,true);
             advice[i]=Caption(row,"",235,4,534,98,10,muted);
-            ActionButton(row,actions[i],790,37,151,delegate{if(item==2)Report();else SelectPage(item);});
+            ActionButton(row,actions[i],790,37,151,delegate{if(item==2)ShowGraphicsEnvironment();else SelectPage(item);});
         }
     }
     bool Passed(int i,bool wow=false){
@@ -116,7 +116,7 @@ partial class Dashboard {
         advice[1].Text=!wddm?"Confirm live Stage 8 before testing a GPU game. WARP and CPU OpenGL only verify software rendering.":
             outcomes[0]!=null && !Passed(0)?"Open the OpenGL test result. In Games > Check game, undo any local CPU OpenGL override and run the GPU test again.":
             "Run the GPU tests for the game's graphics API. Check game shows detected libraries and recent crash details.";
-        advice[2].Text=LoaderState()+". Run GPU tests for x64 or Run x86 for older games. Verified launches can try the bundled loader when a system file is missing.";
+        advice[2].Text=GraphicsEnvironment.Advice(LoaderState(),Environment.GetEnvironmentVariable);
     }
     internal void CheckNavigation(Action<bool,string> check){
         if(!preview)throw new InvalidOperationException();

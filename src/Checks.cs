@@ -31,6 +31,30 @@ internal static class Checks {
         if(level!=8){Word(data,40,581);Word(data,48,1020);Word(data,56,724);Word(data,64,123*1024*1024);}
         return data;
     }
+    internal static void CheckStartupFailures(Action<bool,string> check){
+        foreach(string did in new[]{"9920","9922","9923","9924"}){
+            var d=Device.Identify(@"PCI\VEN_1002&DEV_"+did+@"\1");
+            if(d.Excluded)continue;
+            d.Service="ps4gpu";d.Version=d.RenderVersion;d.Stage="8";d.Marker="PS4F";
+            d.Bound=d.Healthy=d.Firmware=d.SupportedOS=d.TestMode=true;
+            foreach(int state in new[]{4,6}){
+                var failed=StartRecord(did,8);Word(failed,8,state);Word(failed,12,unchecked((int)0xc0000185));
+                d.ReadStart(failed);d.EngineUtc=d.StartUtc.AddMilliseconds(-1);
+                check(d.CurrentStart && d.StartupProblem,"Current failed startup fixture "+did);
+                string advice=d.StartupAdvice(7,1),status=d.BootStatus(7,1);
+                check(advice.Contains("Save a report") && advice.Contains("Stage 0") && !advice.Contains("Run GPU tests"),
+                    "Current startup failure overrides live test advice "+did+" / "+state);
+                check(status.StartsWith("Live WDDM Stage 8") && status.Contains("Save a report") && !status.Contains("Verify with Draw test"),
+                    "Retain live state and failed startup guidance "+did+" / "+state);
+            }
+            d.ReadStart(StartRecord(did,8));d.EngineUtc=d.StartUtc.AddMilliseconds(-1);d.EngineProblem=true;
+            check(d.StartupAdvice(7,1).Contains("Save a report") && d.BootStatus(7,1).Contains("Stage 0") && !d.BootStatus(7,1).Contains("Verify with Draw test"),
+                "Current engine failure overrides live test advice "+did);
+            d.StartUtc=d.EngineUtc=DateTime.MinValue;
+            check(d.StartupAdvice(7,1).Contains("Run GPU tests") && d.BootStatus(7,1).Contains("Verify with Draw test"),
+                "Previous startup failure cannot override current live state "+did);
+        }
+    }
     static bool Has(Control root,string label,bool enabled=false){
         if(!root.Visible)return false;
         if(root.Text==label && (!enabled || root.Enabled))return true;
@@ -95,6 +119,8 @@ internal static class Checks {
     internal static int Run(string output){
         var log=new StringBuilder();
         Action<bool,string> check=(ok,name)=>{log.AppendLine((ok?"PASS  ":"FAIL  ")+name); File.WriteAllText(output,log.ToString());if(!ok)throw new Exception(name);};
+        CheckStartupFailures(check);
+        GraphicsEnvironmentChecks.Run(check);
         check(Dashboard.RateLabel(new Dashboard.Mode{N=1,D=1})=="Refresh unspecified" && Dashboard.RateLabel(new Dashboard.Mode{N=60,D=0})=="Refresh unspecified","Reject sentinel and invalid rates");
         check(Dashboard.RateLabel(new Dashboard.Mode{N=60000,D=1001})=="59.94 Hz","Preserve fractional target rate");
         check(Dashboard.GameType(Application.ExecutablePath)=="64-bit","Detect game process architecture");
@@ -507,6 +533,7 @@ internal static class Checks {
             form.DisplayDevice(pro);Capture(form,bmp,output+".png");
             CheckSetupDialog(form.InstallOptions(pro),output+".install.png","Install + Stage 8",check);
             check(Has(form,"Gladius display") && !Has(form,"Game profiles") && Has(form,"Test 2D once",true),"Pro diagnostics on Home");
+            form.CheckCopyLifecycle(pro,check);
             pro.Service="ps4gpu";pro.Version="1.1.0.5";pro.Stage="8";
             pro.EngineIdle=true;pro.EngineUtc=pro.StartUtc.AddMilliseconds(-1);pro.ObserveArm(42,null,null,null,0);
             pro.ReadReceipt(42,42,DateTime.UtcNow.ToFileTimeUtc());

@@ -175,6 +175,7 @@ internal partial class Device {
         }
     }
     internal string StartupAdvice(uint caps,uint power){
+        if((CurrentEngine && EngineProblem) || (CurrentStart && StartupProblem))return StageAdvice;
         if(Stage=="8" && Bound && Wddm){
             if((caps&4)!=0)return (caps&2)!=0 && power==1?
                 "Stage 8 is active. Run Draw test, then Run GPU tests. Check the result for the API your game uses.":
@@ -191,8 +192,9 @@ internal partial class Device {
             (caps&1)!=0?"Live display only":CurrentStart && FullStart?"Stage 8 recorded, live state unknown":
             CurrentStart && StartupProblem?"Startup failed":CurrentStart && StartLevel==0?"Display-only startup recorded":"Live state unconfirmed";
         string next=SavedStage;
-        if(Stage=="8" && (caps&4)!=0)next=(caps&2)!=0 && power==1?"Verify with Draw test":"Check GPU power";
-        else if(Stage=="8" && (caps&1)!=0 && CurrentStart && FullStart)next="Stage 8 saved / Save a report";
+        bool failed=(CurrentEngine && EngineProblem) || (CurrentStart && StartupProblem);
+        if(Stage=="8" && (caps&4)!=0 && !failed)next=(caps&2)!=0 && power==1?"Verify with Draw test":"Check GPU power";
+        else if(Stage=="8" && (caps&1)!=0 && CurrentStart && FullStart && !failed)next="Stage 8 saved / Save a report";
         return active+"   /   "+next+"   /   "+Service+" "+Version;
     }
 }

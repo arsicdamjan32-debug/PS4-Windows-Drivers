@@ -88,7 +88,8 @@ internal sealed class DriverProgress : Form {
     }
 
     static readonly Color Accent=Color.FromArgb(230,14,60),Muted=Color.FromArgb(188,188,194),Success=Color.FromArgb(65,204,151);
-    readonly Label heading,details;
+    readonly Label heading;
+    readonly TextBox details;
     readonly Panel[] bars=new Panel[3];
     readonly Button done,report;
     bool completed;
@@ -113,7 +114,10 @@ internal sealed class DriverProgress : Form {
             int x=24+i*209;bars[i]=new Panel{Bounds=new Rectangle(x,103,201,4)};Controls.Add(bars[i]);
             Line(names[i],x,112,200,25,14,Muted,true);
         }
-        details=Line("",24,148,620,88,15,Color.White,false);
+        details=new TextBox{Bounds=new Rectangle(24,148,620,82),ReadOnly=true,Multiline=true,ScrollBars=ScrollBars.Vertical,AccessibleName="Installation details",
+            ForeColor=Color.White,BackColor=BackColor,BorderStyle=BorderStyle.None,Font=new Font("Segoe UI",15,FontStyle.Regular,GraphicsUnit.Pixel)};
+        Controls.Add(details);
+        Line("Select text and press Ctrl+C to copy.",24,233,620,17,12,Muted,false);
         report=Command("Save report",347,DialogResult.Retry,Color.FromArgb(54,54,58));report.Visible=false;
         done=Command("Done",501,DialogResult.OK,Accent);
         FormClosing+=delegate(object sender,FormClosingEventArgs e){

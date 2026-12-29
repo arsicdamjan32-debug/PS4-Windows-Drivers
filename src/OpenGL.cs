@@ -375,15 +375,19 @@ internal sealed class GlProbe : Form {
         catch(Win32Exception e){return "Failed to run x86 probe. Check WOW64 and .NET Framework. Win32 error "+e.NativeErrorCode+".";}
         finally{foreach(var f in held)if(f!=null)f.Dispose();}
     }
+    internal static void PrepareEnvironment(ProcessStartInfo info,string probe,ProcessStartInfo game=null){
+        bool software=probe=="gl-soft",gl=probe=="gl" || probe=="gl-host";
+        RenderOptions.Clean(info);
+        if(software || gl)Game.ConfigureGl(info,probe=="gl");
+        if(game!=null && !software)RenderOptions.CopyToProbe(game,info);
+        if(probe=="dx" || probe=="dx12" || probe=="dx9" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
+    }
     static string Execute(ProcessStartInfo info,string probe,ProcessStartInfo game=null){
         bool software=probe=="gl-soft";
         info.UseShellExecute=false;info.RedirectStandardOutput=true;info.RedirectStandardError=software;
         info.WorkingDirectory=Environment.SystemDirectory;info.CreateNoWindow=true;
         bool gl=probe=="gl" || probe=="gl-host";
-        RenderOptions.Clean(info);
-        if(software || gl)Game.ConfigureGl(info,probe=="gl");
-        if(game!=null && !software)RenderOptions.CopyToProbe(game,info);
-        if(probe=="dx" || probe=="dx12" || probe=="dx9" || probe=="draw")info.EnvironmentVariables["AMDGPU_WDDM_RENDER_ON_CPU"]="0";
+        PrepareEnvironment(info,probe,game);
         using(var proc=Process.Start(info)){
             var output=proc.StandardOutput.ReadToEndAsync();
             var errors=software?proc.StandardError.ReadToEndAsync():null;
