@@ -1,6 +1,6 @@
 ; Build through setup/build.py. Only files from the verified manifest are included.
 #define Product "Liverpool Graphics"
-#define PanelVersion "0.9.3"
+#define PanelVersion "0.9.4"
 #define Repo "https://github.com/arsicdamjan32-debug/PS4-Windows-Drivers"
 #ifdef Smoke
   #define Location "{src}\PrivateInstall"

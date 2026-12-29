@@ -14,7 +14,7 @@ BUILD = ROOT / 'build'
 SETUP = ROOT / 'setup'
 KIT = 'Liverpool-v0.9.0-test.1.zip'
 BASE_SHA = 'ba2e833fbc2efcb4b42ca832468c2d1d7329577c0a68a0f4a436a038d4c5f441'
-NAME = 'Liverpool-Setup-v0.9.3-x64'
+NAME = 'Liverpool-Setup-v0.9.4-x64'
 
 
 def digest(path):
@@ -31,6 +31,15 @@ KERNELS = {
     'Gladius/9924': ('9924', 'ps4dod', 'pro', VERSIONS['DOD_VERSION']),
     'Gladius/9924/Render': ('9924-render', 'ps4gpu', 'pro3d', VERSIONS['PRO_VERSION']),
 }
+# Keep graphics engines pinned independently. These three small application
+# helpers implement the current source's P/Invoke ABI and must be rebuilt.
+NATIVE_PANEL = {
+    'Panel/LiverpoolGpu.dll': 0x8664,
+    'Panel/Win32/LiverpoolGpu.dll': 0x14c,
+    'Panel/Win32/Probe.exe': 0x14c,
+}
+PANEL_EXPORTS = {'Dx9Test', 'Dx12Test', 'DrawTest', 'PresentTest', 'DxInventory',
+                 'VulkanTest', 'OpenMonitor', 'ReadDiagnostics'}
 
 
 def catalog(data):
@@ -75,6 +84,28 @@ def validate_machine(image, machine, name, native=False):
         raise ValueError('Unexpected Windows binary for ' + name)
 
 
+def validate_native_panel(path, machine, name):
+    image = path.read_bytes()
+    validate_machine(image, machine, name)
+    if name.endswith('.dll'):
+        readobj = BUILD / 'llvm-mingw-20261215-ucrt-x86_64/bin/llvm-readobj.exe'
+        report = sp.check_output([readobj, '--coff-exports', path], text=True, timeout=30)
+        exports = set(re.findall(r'^\s*Name: (\S+)\s*$', report, re.M))
+        if not PANEL_EXPORTS <= exports:
+            raise ValueError('Rebuild the current native panel exports for '+name)
+        if path.read_bytes() != image:
+            raise ValueError('Native panel file changed during validation: '+name)
+    elif any(option.encode('utf-16le') not in image for option in ('--probe-dx9', '--probe-dx9-host')):
+        raise ValueError('Rebuild the current x86 probe dispatch for '+name)
+    return image
+
+
+def build_native_panel():
+    # Build.cmd compiles both native bitnesses and the managed x86 dispatcher.
+    # A failed rebuild stops packaging before any old helper can be reused.
+    sp.run(['cmd.exe', '/d', '/c', 'Build.cmd'], cwd=ROOT, check=True)
+
+
 def local_files(old, current):
     validate_changes(old, current)
     files = {}
@@ -93,6 +124,8 @@ def local_files(old, current):
     if sha256(script).hexdigest().upper() not in (ROOT / 'src/Driver.cs').read_text(encoding='utf-8-sig'):
         raise ValueError('Update the stage script pin in Driver.cs')
     files[stage_script] = script
+    for name, machine in NATIVE_PANEL.items():
+        files[name] = validate_native_panel(ROOT/name, machine, name)
     return files
 
 
@@ -126,6 +159,9 @@ def stage(kit, out):
             raise ValueError(device + ' ' + name)
     for name in ('THIRD-PARTY.md', 'ACCELERATION.md', 'PS4-PRO.md', 'ENGINEERING.md', 'INSTALL.md'):
         (out / name).write_bytes((ROOT / name).read_bytes())
+    collector = out / 'native/collect-startup.ps1'
+    collector.parent.mkdir(exist_ok=True)
+    collector.write_bytes((ROOT / 'native/collect-startup.ps1').read_bytes())
 
 
 def compile_panel(work, out):
@@ -152,6 +188,9 @@ def build(args):
     dist = args.out.resolve()
     dist.mkdir(parents=True, exist_ok=True)
     BUILD.mkdir(exist_ok=True)
+    if digest(args.kit) != BASE_SHA:
+        raise ValueError('Expected the original GitHub release asset ' + KIT)
+    build_native_panel()
     with TemporaryDirectory(prefix='installer-', dir=BUILD) as temp:
         work = Path(temp)
         out = work / 'app'
@@ -201,7 +240,7 @@ if __name__ == '__main__':
     cli = ArgumentParser(description=__doc__)
     cli.add_argument('--kit', type=Path, default=ROOT / KIT)
     cli.add_argument('--iscc', type=Path, default=BUILD / 'inno711/ISCC.exe')
-    cli.add_argument('--out', type=Path, default=BUILD / 'setup93')
+    cli.add_argument('--out', type=Path, default=BUILD / 'setup94')
     cli.add_argument('--smoke', action='store_true', help='also build a private, non-admin test installer')
     cli.add_argument('--smoke-only', action='store_true', help='build only the private installer')
     build(cli.parse_args())

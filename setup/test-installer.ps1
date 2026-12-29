@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([string]$OutputDirectory, [switch]$PanelChecks)
 $ErrorActionPreference = 'Stop'
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup93' }
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) 'build\setup94' }
 $dir = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $exe = Join-Path $dir 'Smoke-Liverpool.exe'
 $root = Join-Path $dir 'PrivateInstall'
@@ -52,7 +52,7 @@ Test-LiverpoolFiles
 if ($PanelChecks) {
     # Exercise the exact compiled panel in the public manifest. A second
     # compiler invocation can give the same sources a new module ID.
-    $published = Join-Path $dir 'Liverpool-Setup-v0.9.3-x64.manifest'
+    $published = Join-Path $dir 'Liverpool-Setup-v0.9.4-x64.manifest'
     if ((Get-FileHash -LiteralPath $list).Hash -ne (Get-FileHash -LiteralPath $published).Hash) {
         throw 'Private test payload differs from the release payload.'
     }

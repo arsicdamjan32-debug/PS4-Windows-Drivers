@@ -52,11 +52,30 @@ if __name__ == '__main__':
             reject('truncated binary', verify, device, name, version, inf, image[:32])
             reject('wrong models', verify, device, name, version, inf.replace(b'DEV_99', b'DEV_77'), image)
             reject('invalid service', verify, device, 'ps4other', version, inf, image)
+        # A new C# panel can compile against an old P/Invoke declaration while
+        # its native DLL silently comes from the pinned engine archive. Check
+        # the actual native files and reject the previous probe generation.
+        native = builder.get('NATIVE_PANEL')
+        assert native is not None, 'The installer must replace its native panel helpers with current builds'
+        validate_panel = builder['validate_native_panel']
+        with TemporaryDirectory(dir=root/'build') as temp:
+            for name, machine in native.items():
+                fresh = (root/name).read_bytes()
+                validate_panel(root/name, machine, name)
+                reject('wrong native helper architecture '+name, validate_panel, root/name,
+                       0x14c if machine==0x8664 else 0x8664, name)
+                old_file = Path(temp)/Path(name).name
+                old_file.write_bytes(archive.read(name))
+                reject('old native panel helper '+name, validate_panel, old_file, machine, name)
+                old_file.write_bytes(fresh[:32])
+                reject('truncated native helper '+name, validate_panel, old_file, machine, name)
         with TemporaryDirectory(dir=root/'build') as temp:
             out=Path(temp)/'app'
             builder['stage'](kit,out)
             assert all((out/folder/(name+'.sys')).read_bytes() == (root/folder/(name+'.sys')).read_bytes()
                        for folder, (_,name,_,_) in builder['KERNELS'].items())
             assert (out/'ps4gpu/set-stage.ps1').read_bytes()==(root/'ps4gpu/set-stage.ps1').read_bytes()
+            assert (out/'native/collect-startup.ps1').read_bytes()==(root/'native/collect-startup.ps1').read_bytes()
+            assert all((out/name).read_bytes()==(root/name).read_bytes() for name in native)
             assert not any(p.suffix in ('.cat','.pfx','.pem','.log','.pdb') for p in out.rglob('*'))
-    print('PASS all 102 payload entries, 3 kernel packages, stale, foreign, duplicate and incomplete input rejection')
+    print('PASS all 102 payload entries, 3 kernel packages, 3 current native panel helpers, stale, foreign, duplicate and incomplete input rejection')

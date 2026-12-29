@@ -35,6 +35,10 @@ for f in ['telemetry.patch','adl.patch','adl.cmd','test.cmd','kit.py','pro-kit.p
 for f in ['lifecycle.py','ps4_sdma.h','test-lifecycle.py','test-lifecycle.c','test-sdma.py',
           'test-sdma-blit.c','test-sdma-paging.c','test-sdma-recover.c','test-sdma-submit.c']:
     files['native/'+f]=root/'native'/f
+for f in ['collect-startup.ps1','test-collect-startup.ps1','test-source-patch.py',
+          'test-visibility.py','test-visibility.c','test-game-launch.ps1',
+          'test-dx9-pixels.cpp','test-pattern-check.cpp']:
+    files['native/'+f]=root/'native'/f
 for f in ['Liverpool.exe','LiverpoolGpu.dll','Compact.exe']:files['Panel/'+f]=root/'Panel'/f
 for f in ['vulkan-1.dll','NOTICE.txt']:
     name='Panel/Vulkan/'+f
@@ -70,7 +74,7 @@ files['ACCELERATION.md']=root/'ACCELERATION.md'
 files['PS4-PRO.md']=root/'PS4-PRO.md'
 files['THIRD-PARTY.md']=root.parent/'PS4-Windows-Drivers/THIRD-PARTY.md'
 # Never overwrite the pinned 0.9.0 installer input with a portable build.
-path=root/'Liverpool-v0.9.3-test.1.zip'
+path=root/'Liverpool-v0.9.4-test.1.zip'
 manifest={}
 with ZipFile(path.with_suffix('.tmp'),'w',ZIP_DEFLATED,compresslevel=3) as z:
     for key,file in sorted(files.items()):
